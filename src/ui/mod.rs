@@ -1476,7 +1476,6 @@ fn top_bar(s: &App, _drop_h: Option<f32>, _stage_w: Option<f32>) -> El {
         .center_y()
         .child(brand(s))
         .child(device_picker(s))
-        .child(Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit()))
 }
 
 /// The caret that opens or closes the gallery: a rotated chevron in a small box. Closing turns it
@@ -1498,6 +1497,26 @@ fn fold_button(closing: bool, w: f32) -> El {
         .on_press(move |s: &mut App| if closing { s.close_drawer() } else { s.toggle_drawer() })
 }
 
+fn caret(open: bool, key: &'static str, toggle: fn(&mut App)) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .focusable(true)
+        .label(if open { "Collapse" } else { "Expand" })
+        .size(32.0, 26.0)
+        .center()
+        .radius(8.0)
+        .child(icon(&glyphs::CHEVRON_DOWN, 14.0).color(dim()).rotate(if open { std::f32::consts::PI } else { 0.0 }).a11y_hidden())
+        .on_press(move |s: &mut App| toggle(s))
+}
+
+fn fold_panel(title: &str, open: bool, key: &'static str, toggle: fn(&mut App), body: El) -> El {
+    let mut panel = col().w_full().gap(ROW_GAP).child(row().w_full().center_y().gap(8.0)
+        .child(caption(title).grow(1.0).min_w(0.0))
+        .child(caret(open, key, toggle)));
+    if open { panel = panel.child(body); }
+    panel
+}
 /// One mode of the shut gallery's rail: the mode's own word in a square tile, coral when it is the
 /// one on screen. Pressing it opens the gallery on that mode.
 fn mode_tile(mode: Mode, selected: bool) -> El {
@@ -1568,7 +1587,6 @@ fn themes_panel(s: &App) -> El {
         .w_full()
         .gap(SECTION_GAP)
         .child(body)
-        .child(field("Colour", palette_chips(s)))
         .pb(SCROLL_FOOT);
     col()
         .key("themes-panel")
@@ -1595,8 +1613,11 @@ fn right_panels(s: &App) -> El {
         .padding(PAD)
         .gap(SECTION_GAP)
         .justify_start()
-        .child(settings_strip(s))
-        .child(print_options(s))
+        .child(fold_panel("Theme settings", s.theme_settings_open, "theme-settings-fold", App::toggle_theme_settings, settings_strip(s)))
+        .child(fold_panel("Print settings", s.print_settings_open, "print-settings-fold", App::toggle_print_settings, print_options(s)))
+        .child(fold_panel("App settings", s.app_settings_open, "app-settings-fold", App::toggle_app_settings, col().w_full().gap(ROW_GAP)
+            .child(field("Colour", palette_chips(s)))
+            .child(row_label("FX", ink(), Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit())))))
 }
 
 /// Size of the printer picture (`assets/printer.svg`) and where its parts sit in it. The live parts
