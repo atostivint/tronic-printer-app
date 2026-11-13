@@ -31,8 +31,20 @@ const RULE_THICK: usize = 2;
 /// The sizes a big line tries, largest first. A word that does not fit is set smaller, never cut
 /// in two (`KITCHEN` as `KITC` / `HEN` is unreadable from a shelf).
 const BIG_SIZES: [f32; 5] = [40.0, 34.0, 28.0, 22.0, 18.0];
+/// The sizes a hero word tries, largest first. A tag is read for one word, so that word takes as
+/// much of the 112 design rows as the paper allows: 56 px sets about 76 rows, the rest is for the
+/// small line under it.
+const HERO_SIZES: [f32; 8] = [56.0, 50.0, 44.0, 40.0, 34.0, 28.0, 22.0, 18.0];
+/// The largest hero a tag that also carries a [`ICON_BIG`] and a [`Label::sub`] can take: those two
+/// parts cost 28 + 19 of the 112 rows, which leaves 65, and 44 px sets about 60 of them, so the
+/// three parts still have air around them instead of touching the cut edge.
+pub const HERO_SHARED_MAX: f32 = 44.0;
+/// A sub-line's face, in dots: the date or the sender under the hero, a third of its height.
+const SUB_PX: f32 = 14.0;
 /// The square an icon is drawn in, in dots.
 pub const ICON_BOX: usize = 24;
+/// The square a big icon is drawn in: an icon that is the second thing read on the tag.
+pub const ICON_BIG: usize = 28;
 /// A frame's pen: two dots, like a rule, because one dot is faint once the head bleeds.
 const FRAME_THICK: usize = 2;
 /// Half a dot, in the dots a pen is measured in: a dot of the head covers its own square but a
@@ -80,7 +92,19 @@ pub enum Icon {
     Heart,
     Leaf,
     Snowflake,
+    Flame,
+    Drop,
+    Bottle,
+    Box,
+    Thermometer,
+    Tag,
 }
+
+impl Icon {
+    /// Every icon, for the tests that check each one inks.
+    pub const ALL: [Icon; 10] = [Icon::Star, Icon::Heart, Icon::Leaf, Icon::Snowflake, Icon::Flame, Icon::Drop, Icon::Bottle, Icon::Box, Icon::Thermometer, Icon::Tag];
+}
+
 
 /// Something drawn on the design page itself rather than stacked with the text: a frame has to
 /// sit at the edge of the tag whatever the text does, so it cannot be a part.
@@ -147,18 +171,53 @@ impl Label {
         self.put(s, Self::opts(Self::big_px(s), FontChoice::Sans, Align::Center, MARGIN))
     }
 
+    /// The hero word of a tag: the whole tag is read for this one word, so it is set at the
+    /// largest face (up to [`HERO_SIZES`]'s 56 dots) at which it still stands on one line. Bold,
+    /// because it is the only thing on the paper that has to be read from far off.
+    pub fn hero(self, s: &str) -> Label {
+        self.hero_within(HERO_SIZES[0], s)
+    }
+
+    /// [`Label::hero`] at most `max_px` tall. A tag that also stacks an [`Label::icon_big`] and a
+    /// [`Label::sub`] asks for [`HERO_SHARED_MAX`]: the three parts share the 112 design rows, and
+    /// a hero that took all of them would push the small line off the cut edge.
+    pub fn hero_within(self, max_px: f32, s: &str) -> Label {
+        self.put(s, Self::opts(Self::hero_px(s, max_px), FontChoice::Bold, Align::Center, MARGIN))
+    }
+
+    /// The small line under the hero: a date, who a present is from. 14 px, one line, centred.
+    pub fn sub(self, s: &str) -> Label {
+        self.put(s, Self::opts(SUB_PX, FontChoice::Sans, Align::Center, MARGIN))
+    }
+
     /// The largest size of [`BIG_SIZES`] at which `s` still sets on one line across the design
     /// page, or the smallest of them when even that is too wide (the word is then cut by
     /// [`finish`]).
     fn big_px(s: &str) -> f32 {
-        BIG_SIZES.into_iter().find(|px| Self::one_line(s, *px)).unwrap_or(BIG_SIZES[BIG_SIZES.len() - 1])
+        Self::fit_px(s, &BIG_SIZES, FontChoice::Sans)
+    }
+
+    /// The largest of [`HERO_SIZES`] no bigger than `max_px` at which `s` still sets on one line.
+    fn hero_px(s: &str, max_px: f32) -> f32 {
+        let sizes: Vec<f32> = HERO_SIZES.into_iter().filter(|px| *px <= max_px).collect();
+        Self::fit_px(s, &sizes, FontChoice::Bold)
+    }
+
+    /// The first size of `sizes` (largest first) at which `s` stands on one line, else the
+    /// smallest: shrinking stops somewhere rather than looping.
+    fn fit_px(s: &str, sizes: &[f32], font: FontChoice) -> f32 {
+        sizes.iter().copied().find(|px| Self::one_line_in(s, *px, font)).unwrap_or_else(|| sizes.last().copied().unwrap_or(SUB_PX))
     }
 
     /// True when `s` stands on one line at `px`: the same number of rows it would take on paper
     /// wide enough never to wrap. The heights are compared instead of measuring the glyphs, so
     /// this holds whatever face the machine actually has.
     fn one_line(s: &str, px: f32) -> bool {
-        let opts = Self::opts(px, FontChoice::Sans, Align::Center, MARGIN);
+        Self::one_line_in(s, px, FontChoice::Sans)
+    }
+
+    fn one_line_in(s: &str, px: f32, font: FontChoice) -> bool {
+        let opts = Self::opts(px, font, Align::Center, MARGIN);
         match (text::text_at(LABEL_PAGE_W, s, opts), text::text_at(LABEL_PAGE_W * 64, s, opts)) {
             (Ok(fitted), Ok(unbounded)) => fitted.height == unbounded.height,
             _ => false,
@@ -294,7 +353,13 @@ impl Label {
 
     /// A small drawing on its own row, centred across the tag.
     pub fn icon(mut self, kind: Icon) -> Label {
-        self.parts.push(icon_part(kind));
+        self.parts.push(icon_part(kind, ICON_BOX));
+        self
+    }
+
+    /// The same drawing, a size up: the second thing a tag is read for after the hero word.
+    pub fn icon_big(mut self, kind: Icon) -> Label {
+        self.parts.push(icon_part(kind, ICON_BIG));
         self
     }
 
@@ -534,33 +599,41 @@ fn corner_brackets(page: &mut Bitmap, inset: usize, len: usize, t: usize) {
     }
 }
 
-/// One icon as a part: a [`ICON_BOX`]-tall band of paper, the drawing centred across the page.
-/// Every shape is built from lines and discs, so it stays crisp at one bit.
-fn icon_part(kind: Icon) -> Bitmap {
-    let mut b = Bitmap::blank_at(LABEL_PAGE_W, ICON_BOX);
-    let (cx, cy) = ((LABEL_PAGE_W / 2) as i32, (ICON_BOX / 2) as i32);
+/// One icon as a part: a band `size` dots tall of paper, the drawing centred across the page.
+/// Every shape is built from lines and discs, so it stays crisp at one bit. The coordinates below
+/// are the ones of the [`ICON_BOX`] box; `k` scales them to the box actually asked for, so `icon`
+/// and `icon_big` share one set of shapes.
+fn icon_part(kind: Icon, size: usize) -> Bitmap {
+    let mut b = Bitmap::blank_at(LABEL_PAGE_W, size);
+    let (cx, cy) = ((LABEL_PAGE_W / 2) as i32, (size / 2) as i32);
+    let k = size as f32 / ICON_BOX as f32;
+    // A nominal offset in the 24-dot box, in dots of this one. A pen never goes below one dot:
+    // a half-dot line inks nothing at all.
+    let r = |v: f32| (v * k).round() as i32;
+    let pen = r(2.0).max(1);
     let pi = std::f32::consts::PI;
     match kind {
         Icon::Star => {
             // Five points, alternating long and short radii, joined by a 2-dot pen.
             let mut pts = [(0i32, 0i32); 10];
             for (i, p) in pts.iter_mut().enumerate() {
-                let r = if i % 2 == 0 { 11.0 } else { 4.4 };
+                let rad = if i % 2 == 0 { 11.0 * k } else { 4.4 * k };
                 let a = -pi / 2.0 + i as f32 * pi / 5.0;
-                *p = (cx + (r * a.cos()).round() as i32, cy + (r * a.sin()).round() as i32);
+                *p = (cx + (rad * a.cos()).round() as i32, cy + (rad * a.sin()).round() as i32);
             }
             for i in 0..10 {
                 let (a, z) = (pts[i], pts[(i + 1) % 10]);
-                draw::line(&mut b, a.0, a.1, z.0, z.1, 2);
+                draw::line(&mut b, a.0, a.1, z.0, z.1, pen);
             }
-            draw::disc(&mut b, cx, cy, 2, None);
+            draw::disc(&mut b, cx, cy, r(2.0).max(1), None);
         }
         Icon::Heart => {
             // The classic implicit heart, scaled to the box: filled, so it reads at arm's length.
-            for yy in -11i32..=11 {
-                for xx in -11i32..=11 {
-                    let x = xx as f32 / 10.0 * 1.2;
-                    let y = -(yy as f32) / 10.0 * 1.2 + 0.3;
+            let n = r(11.0);
+            for yy in -n..=n {
+                for xx in -n..=n {
+                    let x = xx as f32 / (10.0 * k) * 1.2;
+                    let y = -(yy as f32) / (10.0 * k) * 1.2 + 0.3;
                     let t = x * x + y * y - 1.0;
                     if t * t * t - x * x * y * y * y <= 0.0 {
                         draw::put(&mut b, cx + xx, cy + yy, true);
@@ -570,33 +643,111 @@ fn icon_part(kind: Icon) -> Bitmap {
         }
         Icon::Leaf => {
             // An almond: rows narrow towards the tip, with a slanted midrib cleared out of it.
-            for dyy in -10i32..=10 {
-                let t = dyy as f32 / 10.0;
-                let half = (6.0 * (1.0 - t * t).max(0.0).sqrt()).round() as i32;
+            let n = r(10.0).max(1);
+            for dyy in -n..=n {
+                let t = dyy as f32 / n as f32;
+                let half = (6.0 * k * (1.0 - t * t).max(0.0).sqrt()).round() as i32;
+                if half < 1 {
+                    continue;
+                }
                 draw::hline(&mut b, (cy + dyy) as usize, (cx - half) as usize, (cx + half) as usize, 1, (0, 0));
             }
-            for dyy in -8i32..=8 {
+            for dyy in -(n - 2)..=(n - 2) {
                 let off = (dyy as f32 * 0.35).round() as i32;
                 draw::clear(&mut b, (cx + off) as usize, (cy + dyy) as usize);
             }
             // A stem below the leaf, and one diagonal vein to show which way it grows.
-            draw::line(&mut b, cx, cy + 9, cx + 2, cy + 11, 1);
+            draw::line(&mut b, cx, cy + r(9.0), cx + r(2.0), cy + r(11.0), 1);
         }
         Icon::Snowflake => {
             // Three axes at 60°, each with a pair of branches near its ends.
-            for k in 0..3 {
-                let a = k as f32 * pi / 3.0;
-                let (dx, dy) = ((a.cos() * 10.0).round() as i32, (a.sin() * 10.0).round() as i32);
-                draw::line(&mut b, cx - dx, cy - dy, cx + dx, cy + dy, 2);
+            for k3 in 0..3 {
+                let a = k3 as f32 * pi / 3.0;
+                let (dx, dy) = ((a.cos() * 10.0 * k).round() as i32, (a.sin() * 10.0 * k).round() as i32);
+                draw::line(&mut b, cx - dx, cy - dy, cx + dx, cy + dy, pen);
             }
-            for k in 0..6 {
-                let a = k as f32 * pi / 3.0;
-                let (ex, ey) = (cx + (a.cos() * 7.0).round() as i32, cy + (a.sin() * 7.0).round() as i32);
+            for k3 in 0..6 {
+                let a = k3 as f32 * pi / 3.0;
+                let (ex, ey) = (cx + (a.cos() * 7.0 * k).round() as i32, cy + (a.sin() * 7.0 * k).round() as i32);
                 for s in [-1.0f32, 1.0] {
                     let ba = a + s * 0.9;
-                    draw::line(&mut b, ex, ey, ex + (ba.cos() * 4.0).round() as i32, ey + (ba.sin() * 4.0).round() as i32, 2);
+                    draw::line(&mut b, ex, ey, ex + (ba.cos() * 4.0 * k).round() as i32, ey + (ba.sin() * 4.0 * k).round() as i32, pen);
                 }
             }
+        }
+        Icon::Flame => {
+            // A flame: a cone that widens from a point to a round belly, with the tip leaning a
+            // dot so it reads as fire rather than as a drop. The belly is a filled disc, and a
+            // cleared tongue of paper inside keeps the two halves from welding into one blob.
+            let (tip, base) = (cy - r(11.0), cy + r(3.0));
+            let hw = r(6.0).max(1);
+            for y in tip.max(0)..=base {
+                let t = (y - tip) as f32 / (base - tip).max(1) as f32;
+                let half = (hw as f32 * t).round() as i32;
+                let x = cx + (1.0 - t).round() as i32;
+                draw::hline(&mut b, y as usize, (x - half) as usize, (x + half) as usize, 1, (0, 0));
+            }
+            draw::disc(&mut b, cx, base, hw, None);
+            draw::clear(&mut b, (cx + r(1.0)) as usize, (cy + r(1.0)) as usize);
+            draw::clear(&mut b, (cx + r(1.0)) as usize, (cy + r(2.0)) as usize);
+        }
+        Icon::Drop => {
+            // The same belly, but drawn hollow with a straight point above it: the outline is what
+            // tells a drop from the flame at this size, where a fill would look the same.
+            let (tip, base) = (cy - r(11.0), cy + r(3.0));
+            let hw = r(6.0).max(1);
+            draw::disc(&mut b, cx, base, hw, Some(pen));
+            for y in tip.max(0)..base {
+                let t = (y - tip) as f32 / (base - tip).max(1) as f32;
+                let half = (hw as f32 * t).round() as i32;
+                draw::put(&mut b, cx - half, y, true);
+                draw::put(&mut b, cx + half, y, true);
+            }
+            // One dot of paper where the light falls, so the inside is not a hole.
+            draw::clear(&mut b, (cx - r(2.0)) as usize, (cy + r(2.0)) as usize);
+        }
+        Icon::Bottle => {
+            // A bottle in silhouette: body, shoulder, neck and cap, all filled — at one bit an
+            // outline of this shape fills in once the head bleeds.
+            let (x0, x1) = (cx - r(5.0), cx + r(5.0));
+            draw::fill_rect(&mut b, x0 as usize, (cy - r(1.0)) as usize, x1 as usize, (cy + r(10.0)) as usize);
+            draw::fill_rect(&mut b, (cx - r(2.0)) as usize, (cy - r(7.0)) as usize, (cx + r(2.0)) as usize, (cy - r(1.0)) as usize);
+            draw::fill_rect(&mut b, (cx - r(3.0)) as usize, (cy - r(10.0)) as usize, (cx + r(3.0)) as usize, (cy - r(7.0)) as usize);
+            // The label band, cleared, so the body is not one black rectangle.
+            draw::clear_rect(&mut b, (x0 + 1).max(0) as usize, (cy + r(2.0)) as usize, (x1 - 1).max(0) as usize, (cy + r(6.0)) as usize);
+        }
+        Icon::Box => {
+            // A parcel: a box outline with the tape down the middle and across, which is what
+            // makes a square read as something wrapped rather than as a frame.
+            let (x0, y0, x1, y1) = ((cx - r(9.0)).max(0) as usize, (cy - r(8.0)).max(0) as usize, (cx + r(9.0)) as usize, (cy + r(8.0)) as usize);
+            draw::rect(&mut b, x0, y0, x1, y1, pen as usize);
+            draw::vline(&mut b, (cx - pen / 2) as usize, y0, y1, pen as usize, (0, 0));
+            let mid = (cy - r(2.0)) as usize;
+            draw::hline(&mut b, mid, x0, x1, pen as usize, (0, 0));
+        }
+        Icon::Thermometer => {
+            // A tube with a bulb at its foot, and three ticks up the right: the ticks are what
+            // say "thermometer" rather than "pin".
+            let (top, foot) = (cy - r(9.0), cy + r(4.0));
+            draw::vline(&mut b, (cx - r(1.0)) as usize, top.max(0) as usize, foot as usize, pen as usize, (0, 0));
+            draw::disc(&mut b, cx, cy + r(7.0), r(4.0).max(1), Some(pen));
+            for dy in [-5.0f32, -1.0, 3.0] {
+                let y = (cy + r(dy)) as usize;
+                draw::hline(&mut b, y, (cx + r(3.0)) as usize, (cx + r(6.0)) as usize, 1, (0, 0));
+            }
+        }
+        Icon::Tag => {
+            // A luggage tag: a pointed body with a hole on the point, drawn in outline so the
+            // paper inside it stays white.
+            let (x0, x1) = (cx - r(4.0), cx + r(10.0));
+            let (y0, y1, tip) = (cy - r(7.0), cy + r(7.0), cx - r(10.0));
+            let t = pen;
+            draw::hline(&mut b, y0.max(0) as usize, x0 as usize, x1 as usize, t as usize, (0, 0));
+            draw::hline(&mut b, y1.max(0) as usize, x0 as usize, x1 as usize, t as usize, (0, 0));
+            draw::vline(&mut b, x1 as usize, y0.max(0) as usize, y1.max(0) as usize, t as usize, (0, 0));
+            draw::line(&mut b, x0, y0, tip, cy, t);
+            draw::line(&mut b, x0, y1, tip, cy, t);
+            draw::punch(&mut b, cx - r(1.0), cy, r(1.5).max(1));
         }
     }
     b
@@ -696,18 +847,21 @@ mod tests {
     #[test]
     #[ignore]
     fn print_label_heights() {
+        // The stacks the label themes are built from, drawn with their hints, so the 112-row page
+        // can be checked without looking at a picture. The test that fails when one of them grows
+        // past the page is `every_label_theme_fits_on_its_tag`, in `theme.rs`.
         let stacks: [(&str, Label); 8] = [
-            ("address", Label::new().line("TO").line("A. Person").line("12 Rue du Pain").line("75001 Paris").rule()),
-            ("gift", Label::new().line("TO").big("Alex").line("FROM").line("Me").icon(Icon::Heart)),
-            ("gift-title", Label::new().title("TO").big("Alex").line("FROM").line("Me").icon(Icon::Heart)),
-            ("shelf", Label::new().band("MILK", SAFETY_MARGIN).line("2026-11").icon(Icon::Star)),
-            ("name", Label::new().line("HELLO, MY NAME IS").big("Alex").line("Say hello").icon(Icon::Star)),
-            ("parcel", Label::new().line("TO").line("A. Person").line("12 Rue du Pain").band("FRAGILE", SAFETY_MARGIN)),
-            ("freezer", Label::new().icon(Icon::Snowflake).big("CHILI").line("2026-11")),
-            ("plant", Label::new().icon(Icon::Leaf).big("BASIL").line("Water weekly")),
+            ("address", Label::new().dashed().line("A. Person").line("12 Rue du Pain").line("75001 Paris")),
+            ("gift", Label::new().hero_within(HERO_SHARED_MAX, "Alex").icon_big(Icon::Heart).sub("from Me")),
+            ("shelf", Label::new().hero("MILK").sub("2026-01-01")),
+            ("name", Label::new().hero_within(HERO_SHARED_MAX, "Alex").sub("Say hello").icon_big(Icon::Star)),
+            ("parcel", Label::new().double_frame(SAFETY_MARGIN, 2, 1).hero("FRAGILE").sub("A. Person")),
+            ("freezer", Label::new().hero_within(HERO_SHARED_MAX, "CHILI").sub("2026-01-01").icon_big(Icon::Snowflake)),
+            ("plant", Label::new().hero_within(HERO_SHARED_MAX, "BASIL").sub("Water weekly").icon_big(Icon::Leaf)),
+            ("stamp", Label::new().perforated(SAFETY_MARGIN, 3).hero("1.20").sub("TRONIC POST")),
         ];
         for (name, l) in stacks {
-            println!("{name}: {}", l.stack_height());
+            println!("{name}: {} of {LABEL_PAGE_H}", l.stack_height());
         }
     }
 
@@ -790,6 +944,73 @@ mod tests {
         // When even the smallest size wraps, the smallest is used and the word overflows the tag,
         // clipped at its edge: shrinking stops somewhere rather than looping.
         assert_eq!(Label::big_px(&"M".repeat(40)), BIG_SIZES[BIG_SIZES.len() - 1], "nothing fits: the smallest size is used");
+    }
+
+    #[test]
+    fn the_hero_word_fills_the_tag() {
+        // The hero is the whole tag: the largest face of `HERO_SIZES` at which the word still
+        // stands on one line, and no smaller. `MILK` fits at the top size, so it is set there.
+        assert_eq!(Label::hero_px("MILK", HERO_SIZES[0]), HERO_SIZES[0], "a short word is set smaller than the tag allows");
+        let part = Label::new().hero("MILK").parts.remove(0);
+        let top = text::text_at(LABEL_PAGE_W, "MILK", Label::opts(HERO_SIZES[0], FontChoice::Bold, Align::Center, MARGIN)).unwrap();
+        assert_eq!(part.height, top.height, "the hero is not drawn at the size it chose");
+        // And it is the biggest thing a tag can set: well above `big`, whose top size is 40.
+        assert!(HERO_SIZES[0] > BIG_SIZES[0], "the hero is no bigger than the big line");
+        // A word too wide for the paper shrinks instead of breaking, and then it does fill it:
+        // `SOURDOUGH` is set at the size whose line is the widest that still fits between the
+        // margins, so its ink runs most of the way across the tag.
+        assert!(Label::hero_px("SOURDOUGH", HERO_SIZES[0]) < HERO_SIZES[0], "the word fits at the top size: nothing to fill");
+        let part = Label::new().hero("SOURDOUGH").parts.remove(0);
+        let (x0, _, x1, _) = draw::ink_box(&part).expect("the hero drew nothing");
+        assert!(x1 - x0 + 1 >= 190, "the hero covers {} dots of {LABEL_PAGE_W}", x1 - x0 + 1);
+        // A tag that also carries an icon and a sub-line asks for a smaller cap, and gets it.
+        let shared = Label::new().hero_within(HERO_SHARED_MAX, "MILK").parts.remove(0);
+        assert!(shared.height < part.height.max(top.height), "the capped hero is as tall as the free one");
+        assert!(shared.height > 0);
+    }
+
+    #[test]
+    fn a_sub_line_is_one_small_line() {
+        // The sub-line is the second thing read on a tag: 14 dots, one line, centred. A date or
+        // "from Alex" has to come out as a single line of small print, not as a second heading.
+        assert_eq!(SUB_PX, 14.0, "the sub-line is 14 px");
+        assert!(SUB_PX * 2.0 < HERO_SIZES[0], "the sub-line is not a third of the hero's face");
+        for s in ["2026-11-13", "from Alex", "Water weekly", "Best before November"] {
+            assert!(Label::one_line_in(s, SUB_PX, FontChoice::Sans), "{s:?} wraps at {SUB_PX} px");
+            let part = Label::new().sub(s).parts.remove(0);
+            let one = text::text_at(LABEL_PAGE_W, s, Label::opts(SUB_PX, FontChoice::Sans, Align::Center, MARGIN)).unwrap();
+            assert_eq!(part.height, one.height, "{s:?} is not drawn on one line");
+        }
+    }
+
+    #[test]
+    fn every_icon_inks_a_shape_of_its_own() {
+        // Every icon, at both sizes: a shape of its own (no two the same), inside the box it was
+        // given, and enough ink to survive the head bleeding a dot.
+        let sizes = [(ICON_BOX, false), (ICON_BIG, true)];
+        let mut seen: Vec<(Icon, Bitmap)> = Vec::new();
+        for kind in Icon::ALL {
+            for (box_size, big) in sizes {
+                let part = icon_part(kind, box_size);
+                assert_eq!(part.height, box_size, "{kind:?}: not the box it was asked for");
+                let (x0, y0, x1, y1) = draw::ink_box(&part).unwrap_or_else(|| panic!("{kind:?} ({box_size}): drew nothing"));
+                assert!(y1 - y0 + 1 <= box_size && x1 - x0 + 1 <= box_size, "{kind:?} ({box_size}): {x0},{y0}..{x1},{y1} leaves its box");
+                let ink: u32 = part.data.iter().map(|b| b.count_ones()).sum();
+                assert!(ink > 20, "{kind:?} ({box_size}): {ink} dots of ink is not a shape");
+                // Centred across the tag, like every other part.
+                let mid = LABEL_PAGE_W / 2;
+                assert!(x0 < mid && x1 > mid, "{kind:?} ({box_size}): {x0}..{x1} is off centre");
+                if !big {
+                    assert!(seen.iter().all(|(k, b)| *k == kind || b.data != part.data), "{kind:?}: looks exactly like an earlier icon");
+                    seen.push((kind, part));
+                }
+                // And it really lands on the printed tag, at the size it asked for.
+                let page = if big { Label::new().icon_big(kind) } else { Label::new().icon(kind) }.finish();
+                assert_ne!(page.data, Label::new().finish().data, "{kind:?}: drew nothing on the page");
+                assert!(ink_in(&page, 0, 0, LABEL_WIDTH - 1, LABEL_HEIGHT - 1) > 20, "{kind:?}: barely any ink on the page");
+            }
+        }
+        assert_eq!(seen.len(), Icon::ALL.len(), "one shape per icon");
     }
 
     #[test]

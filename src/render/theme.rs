@@ -22,7 +22,7 @@ mod world;
 use std::collections::BTreeMap;
 
 use super::draw::{self, Rng};
-use super::label::{Icon, Label, SAFETY_MARGIN};
+use super::label::{HERO_SHARED_MAX, Icon, Label, SAFETY_MARGIN};
 use super::presets;
 use super::text::{self, Align, FontChoice, TextOpts};
 use super::{CodeKind, CodeOpts};
@@ -1040,172 +1040,150 @@ impl<'a> Ctx<'a> {
 }
 
 /// The seventeen label tags: 14 × 30 mm, so they are stacked at the tag printer's own width (112 ×
-/// 240 dots, see [`Label`]) instead of on a [`Page`]. Only the fields are drawn: a tag has room
-/// for a few short lines and nothing else. They read their fields through [`Ctx::field`], like
-/// the pocket themes, so an empty field shows its hint and `today` becomes the date.
+/// 240 dots, see [`Label`]) instead of on a [`Page`]. Only the fields are drawn, and a tag says one
+/// thing: a hero word, an icon, and at most one line under them — the way the label app that ships
+/// with the printer lays them out. They read their fields through [`Ctx::field`], like the pocket
+/// themes, so an empty field shows its hint and `today` becomes the date.
 ///
-/// A design page is 112 rows tall and a line of type takes 24 of them (an 18 px face sets about
-/// 1.33 × px rows), a big word 54, an icon 24, a band 31: four lines is already 96, so the parts
-/// below were trimmed to what actually fits between the frame and the edge. Each function
-/// returns the [`Label`] so the tests can measure the stack before it is cut.
+/// A design page is 112 rows tall: a hero word takes up to 76 of them (56 px), a sub-line 19 (14
+/// px), a big icon 28, an 18 px line 24, a band 31. A theme that stacks a hero, an icon and a
+/// sub-line keeps the hero at [`HERO_SHARED_MAX`] (44 px, about 60 rows); one that has the tag to
+/// itself lets it run to the top size. Each function returns the [`Label`] so the tests can measure
+/// the stack before it is cut.
 fn label_address(ctx: &Ctx<'_>) -> Label {
-    // A dashed frame and corner marks make the tag read as a card rather than a scrap: the frame
-    // says "this is the whole address", the marks are the registration marks of a printed label.
-    // `TO` is a `line`, not a `title`: four lines and the rule have to fit inside the frame.
+    // The one tag that keeps three lines, because an address is not a word: losing the town would
+    // make it useless. A dashed frame says "this is the whole label", and nothing else is drawn —
+    // no `TO`, no registration marks: whoever finds the parcel knows which end to read.
     Label::new()
         .dashed()
-        .corner_marks(10)
-        .line("TO")
         .line(&ctx.field(Theme::LabelAddress, "to"))
         .line(&ctx.field(Theme::LabelAddress, "line1"))
         .line(&ctx.field(Theme::LabelAddress, "line2"))
-        .rule()
 }
 
 fn label_gift(ctx: &Ctx<'_>) -> Label {
-    // A heart, then the name big, then who it is from: a present tag. `TO` has no line of its
-    // own — a heart over a name says it, and the page has no room for a fourth part at this size.
-    // `FROM` and the sender share a line for the same reason.
-    Label::new()
-        .dashed()
-        .icon(Icon::Heart)
-        .big(&ctx.field(Theme::LabelGift, "to"))
-        .line(&format!("FROM {}", ctx.field(Theme::LabelGift, "from")))
+    // A present tag: the name takes the tag, a heart under it, and "from …" only when there is a
+    // sender — a tag that prints "FROM" on its own is a form, not a present. The line is left out
+    // entirely when the field is empty, rather than reserved blank.
+    let from = ctx.field_or(Theme::LabelGift, "from", "");
+    let label = Label::new().hero_within(HERO_SHARED_MAX, &ctx.field(Theme::LabelGift, "to")).icon_big(Icon::Heart);
+    if from.is_empty() { label } else { label.sub(&format!("from {from}")) }
 }
 
 fn label_shelf(ctx: &Ctx<'_>) -> Label {
-    // The name is knocked out of a black band: a tag is read from a shelf, at a glance, and white
-    // on black wins over a small line of type. The date goes through `date_of` so the empty field
-    // prints today's date rather than the word "today", and a star says it is a maker's label.
-    Label::new().band(&ctx.field(Theme::LabelShelf, "name"), SAFETY_MARGIN).line(&date_of(ctx, Theme::LabelShelf)).icon(Icon::Star)
+    // What the thing is, and the day it goes off: the hero is read from the shelf, the date up
+    // close. `date_of` turns the empty field's "today" into the date, never the word.
+    Label::new().hero(&ctx.field(Theme::LabelShelf, "name")).sub(&date_of(ctx, Theme::LabelShelf))
 }
 
 fn label_name(ctx: &Ctx<'_>) -> Label {
-    // A name badge in the order it is read: what it is, the name as big as the tag allows, and
-    // the line under it (a role, a team, anything the holder wants written), all inside a frame.
-    // The heading is a `line`, not a `title`: at 26 px it wrapped to two rows and the stack then
-    // ran past the 112 design rows, which cut the note off the bottom of the tag.
+    // A name badge: the name fills it, the note under it, and a star says it is a badge rather
+    // than a shopping list. No "HELLO, MY NAME IS": at 18 px it took a quarter of the tag for
+    // words nobody reads twice.
     Label::new()
-        .framed()
-        .line("HELLO, MY NAME IS")
-        .big(&ctx.field(Theme::LabelName, "name"))
-        .line(&ctx.field(Theme::LabelName, "note"))
+        .hero_within(HERO_SHARED_MAX, &ctx.field(Theme::LabelName, "name"))
+        .sub(&ctx.field(Theme::LabelName, "note"))
+        .icon_big(Icon::Star)
 }
 
 fn label_parcel(ctx: &Ctx<'_>) -> Label {
-    // A double frame (a thick one and a hairline inside it) says "parcel", and the black band at
-    // the bottom shouts the note — `FRAGILE` unless the user typed something else there. `TO`
-    // has no line of its own: the name and the address under it already say where it goes, and
-    // the third line would run into the inner frame.
-    Label::new()
-        .frame(SAFETY_MARGIN, 3)
-        .frame(SAFETY_MARGIN + 4, 1)
-        .line(&ctx.field(Theme::LabelParcel, "to"))
-        .line(&ctx.field(Theme::LabelParcel, "address"))
-        .band(&ctx.field(Theme::LabelParcel, "note"), SAFETY_MARGIN)
+    // A parcel tag: FRAGILE is the word the whole tag is for, the name goes under it, and the
+    // double frame says "parcel". The note field is that word, so it can be changed ("THIS WAY
+    // UP") without moving anything else.
+    let word = ctx.field_or(Theme::LabelParcel, "note", "FRAGILE");
+    Label::new().double_frame(SAFETY_MARGIN, 2, 1).hero(&word).sub(&ctx.field(Theme::LabelParcel, "to"))
 }
 
 fn label_freezer(ctx: &Ctx<'_>) -> Label {
-    // The snowflake first, then the contents big, the date under it: `date_of` turns the empty
-    // field's "today" into the date it went in, never the word.
-    Label::new().dashed().icon(Icon::Snowflake).big(&ctx.field(Theme::LabelFreezer, "name")).line(&date_of(ctx, Theme::LabelFreezer))
+    // Contents, the day they went in, and a snowflake: three parts on 112 rows, so the hero keeps
+    // the cap that leaves the small line its room.
+    Label::new()
+        .hero_within(HERO_SHARED_MAX, &ctx.field(Theme::LabelFreezer, "name"))
+        .sub(&date_of(ctx, Theme::LabelFreezer))
+        .icon_big(Icon::Snowflake)
 }
 
 fn label_plant(ctx: &Ctx<'_>) -> Label {
-    // The leaf says it is a plant tag, the name is read from a pot at arm's length, and its care
-    // comes under it.
-    Label::new().dashed().icon(Icon::Leaf).big(&ctx.field(Theme::LabelPlant, "name")).line(&ctx.field(Theme::LabelPlant, "care"))
+    // A plant tag read from a pot at arm's length: the name, how to care for it, a leaf.
+    Label::new()
+        .hero_within(HERO_SHARED_MAX, &ctx.field(Theme::LabelPlant, "name"))
+        .sub(&ctx.field(Theme::LabelPlant, "care"))
+        .icon_big(Icon::Leaf)
 }
 
 fn label_stamp(ctx: &Ctx<'_>) -> Label {
-    // A stamp is cut with a perforated edge all the way round, the value is what the eye reads
-    // first, and the post's name is fixed: it changes with the stamp, not with what was typed.
-    // The note is the one line the sender gets.
-    Label::new()
-        .perforated(SAFETY_MARGIN, 3)
-        .big(&ctx.field(Theme::LabelStamp, "value"))
-        .line("TRONIC POST")
-        .line(&ctx.field(Theme::LabelStamp, "note"))
+    // A stamp is cut with a perforated edge all the way round: the value fills it, and the post's
+    // name is fixed — it changes with the stamp, not with what was typed. The note field is not
+    // printed: at this size it was a third line competing with the value.
+    Label::new().perforated(SAFETY_MARGIN, 3).hero(&ctx.field(Theme::LabelStamp, "value")).sub("TRONIC POST")
 }
 
 fn label_ticket(ctx: &Ctx<'_>) -> Label {
-    // The double frame says "official", the event tops it, then the tear line, and below it the
-    // stub: the seat set big, its serial under it. `Label::finish` centres the stack on the 112-row
-    // page, so the tear line cannot be a fixed row — it would cut through the seat as soon as the
-    // event wrapped. It is read back from the parts: the rows above the gap, plus the blank rows
-    // that centre them.
-    let event = ctx.field(Theme::LabelTicket, "event");
-    let mut label = Label::new().double_frame(SAFETY_MARGIN, 2, 1).line(&event).gap(2);
-    let head = label.stack_height();
-    label = label.big(&ctx.field(Theme::LabelTicket, "seat")).line(&ctx.field(Theme::LabelTicket, "serial"));
-    let top = crate::render::label::LABEL_PAGE_H.saturating_sub(label.stack_height()) / 2;
-    label.tear_line(top + head)
+    // The stub of a ticket: the event fills it (ADMIT ONE when nothing is typed, like a stamp's
+    // post), the serial is the small line under it, and the double frame is what makes it read as
+    // a ticket rather than as a note.
+    Label::new()
+        .double_frame(SAFETY_MARGIN, 2, 1)
+        .hero(&ctx.field_or(Theme::LabelTicket, "event", "ADMIT ONE"))
+        .sub(&ctx.field(Theme::LabelTicket, "serial"))
 }
 
 fn label_jar(ctx: &Ctx<'_>) -> Label {
-    // A hairline frame, then the contents knocked out of a black band: a jar on a shelf is read
-    // from its band at arm's length, and the date under it is what has to be read closely. The
-    // date goes through `date_of` so an empty field prints today's date, not the word "today".
-    Label::new().frame(SAFETY_MARGIN, 2).band(&ctx.field(Theme::LabelJar, "name"), SAFETY_MARGIN).line(&date_of(ctx, Theme::LabelJar))
+    // Contents and the day they were jarred: the name is read from a shelf, the date up close.
+    Label::new().hero(&ctx.field(Theme::LabelJar, "name")).sub(&date_of(ctx, Theme::LabelJar))
 }
 
 fn label_danger(ctx: &Ctx<'_>) -> Label {
-    // Hazard tape all the way round, then the word big: the border says "careful" before the
-    // letters are close enough to read, and the note is the one line that says what to do.
-    Label::new().hazard(SAFETY_MARGIN, 2).big("FRAGILE").line(&ctx.field(Theme::LabelDanger, "note"))
+    // Hazard tape all the way round, then FRAGILE as big as the tag allows: the border says
+    // "careful" before the letters are close enough to read, and the note is the one line under
+    // it. The word is fixed, not a field: this tag is a warning, not a note.
+    Label::new().hazard(SAFETY_MARGIN, 2).hero("FRAGILE").sub(&ctx.field(Theme::LabelDanger, "note"))
 }
 
 fn label_price(ctx: &Ctx<'_>) -> Label {
     // A punched hole at the top so the tag can hang from a hook, the price as big as the tag
-    // allows, and what it is for under it: a price tag is read from the shelf.
-    Label::new().hole(4).big(&ctx.field(Theme::LabelPrice, "price")).line(&ctx.field(Theme::LabelPrice, "note"))
+    // allows, and what it is for under it. The blank rows keep the price off the ring: the hole is
+    // a decoration, drawn over the stack, so the two overlap unless room is left for it.
+    Label::new()
+        .hole(4)
+        .gap(10)
+        .hero(&ctx.field(Theme::LabelPrice, "price"))
+        .sub(&ctx.field(Theme::LabelPrice, "note"))
 }
 
 fn label_exlibris(ctx: &Ctx<'_>) -> Label {
-    // Two hairline brackets in each corner are what a bookplate is printed with; `EX LIBRIS` is
-    // fixed, like an issuer's name, and the owner is the one thing set big.
-    Label::new().corner_ornaments(SAFETY_MARGIN, 10).line("EX LIBRIS").big(&ctx.field(Theme::LabelExlibris, "name"))
+    // A bookplate is two hairline brackets in each corner and the owner's name: the name is the
+    // plate, so it takes the tag. No "EX LIBRIS" line — the corners say whose book it is.
+    Label::new().corner_ornaments(SAFETY_MARGIN, 10).hero(&ctx.field(Theme::LabelExlibris, "name"))
 }
 
 fn label_financial(ctx: &Ctx<'_>) -> Label {
-    // The amount is what the tag is read for; the arrow then points to what the band says about
-    // it. An arrow is a decoration, drawn over the stack, and its head spans 13 rows: the two
-    // parts are separated by a row more than that and the row is read back from the centring,
-    // like the ticket's tear line. A fixed row would cut through either the amount or the band as
-    // soon as one of them wrapped.
-    const ARROW_ROOM: usize = 14;
-    let mut label = Label::new().big(&ctx.field(Theme::LabelFinancial, "title"));
-    let head = label.stack_height();
-    label = label.gap(ARROW_ROOM).band(&ctx.field(Theme::LabelFinancial, "note"), SAFETY_MARGIN);
-    let top = crate::render::label::LABEL_PAGE_H.saturating_sub(label.stack_height()) / 2;
-    // The gap's first row plus six: the head extends five rows above the shaft's row and seven
-    // from it, so the shaft sits one row down in the fourteen rows of paper.
-    label.arrow(top + head + 6)
+    // The amount is what the tag is read for; the note is knocked out of a black band under it,
+    // because white on black is what wins at arm's length on a sticker this small.
+    Label::new().hero(&ctx.field(Theme::LabelFinancial, "title")).band(&ctx.field(Theme::LabelFinancial, "note"), SAFETY_MARGIN)
 }
 
 fn label_soy(ctx: &Ctx<'_>) -> Label {
-    // A soy sauce bottle tag: the printed brackets of a bottle label in each corner (the same
-    // ornament as a bookplate), the contents big, and the date under it. `date_of` turns the empty
-    // field's "today" into the day it was bottled, never the word.
+    // A soy sauce bottle tag: the printed brackets of a bottle label in each corner, the contents
+    // filling the tag, the date under it.
     Label::new()
         .corner_ornaments(SAFETY_MARGIN, 10)
-        .big(&ctx.field(Theme::LabelSoy, "name"))
-        .line(&date_of(ctx, Theme::LabelSoy))
+        .hero(&ctx.field(Theme::LabelSoy, "name"))
+        .sub(&date_of(ctx, Theme::LabelSoy))
 }
 
 fn label_salt(ctx: &Ctx<'_>) -> Label {
-    // A dashed frame reads as a pantry note rather than as a card: the name big, then the date
-    // knocked out of a band, which is what is read closely when the jar is opened.
+    // A dashed frame reads as a pantry note rather than as a card: the name fills it, the date is
+    // the small line under it.
     Label::new()
         .dashed_frame(SAFETY_MARGIN, 5)
-        .big(&ctx.field(Theme::LabelSalt, "name"))
-        .band(&date_of(ctx, Theme::LabelSalt), SAFETY_MARGIN)
+        .hero(&ctx.field(Theme::LabelSalt, "name"))
+        .sub(&date_of(ctx, Theme::LabelSalt))
 }
 
 fn label_frozen(ctx: &Ctx<'_>) -> Label {
-    // An oval, so the tag reads as a cut-out plaque in the freezer; the contents big, the date
-    // under it, from `date_of` so an empty field prints the day, not "today".
-    Label::new().oval(SAFETY_MARGIN).big(&ctx.field(Theme::LabelFrozen, "name")).line(&date_of(ctx, Theme::LabelFrozen))
+    // An oval, so the tag reads as a cut-out plaque in the freezer: contents, then the date.
+    Label::new().oval(SAFETY_MARGIN).hero(&ctx.field(Theme::LabelFrozen, "name")).sub(&date_of(ctx, Theme::LabelFrozen))
 }
 
 /// Draw `body` as `theme`. `base` is what the Plain theme uses (font, size, alignment…); the others
@@ -2382,9 +2360,10 @@ mod tests {
             let ctx = Ctx::new(theme.sample(), &fields).with_theme(theme);
             let stack = build(&ctx).stack_height();
             assert!(stack <= crate::render::label::LABEL_PAGE_H, "{}: {stack} rows on a 112-row tag", theme.id());
-            // A frame sits 3 dots in and is 2 dots thick, so its inner edge is at row 5: a tag
-            // that draws one must leave that much air around its lines.
-            if matches!(theme, Theme::LabelAddress | Theme::LabelGift | Theme::LabelName | Theme::LabelFreezer | Theme::LabelPlant) {
+            // A frame sits at the safety margin (6) and is 2 dots thick, so its inner edge is at
+            // row 7: a tag that draws one must leave that much air around its lines. The tags
+            // without a frame may use the whole page, and do — the hero is the tag.
+            if matches!(theme, Theme::LabelAddress | Theme::LabelSalt | Theme::LabelFrozen) {
                 assert!(stack <= crate::render::label::LABEL_PAGE_H - 8, "{}: {stack} rows leaves no air inside the frame", theme.id());
             }
             // And the same fields drawn twice make the same tag.
