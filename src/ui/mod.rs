@@ -11,7 +11,7 @@ use rune::tok::{motion, type_};
 use rune::{Color, Cx, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Progress, ScrollBar, SegmentedControl, Switch, TextInput, glyphs};
 
-use crate::app::{App, DrawerSpace, Link, Mode};
+use crate::app::{App, DrawerSpace, Link, Mode, RightSection};
 use crate::fx;
 use crate::jobs::clamp_copies;
 use crate::protocol;
@@ -94,10 +94,10 @@ fn field(title: &str, body: El) -> El {
     col().gap(8.0).child(caption(title)).child(body)
 }
 
-/// A group of controls: the padding and the grouping, nothing drawn round it. The window's
-/// panels used to wear a translucent card; the page is the panel now, so only the spacing stays.
+/// A real card: padding, rounded corners, the panel fill and a faint border. The same card the
+/// gallery's tiles wear, so the right drawer reads as a stack of cards.
 fn card(body: El) -> El {
-    col().w_full().padding(PAD).child(body)
+    col().w_full().padding(12.0).radius(14.0).fill(panel()).border(1.0, Color::WHITE.alpha(0.06)).child(body)
 }
 
 /// One setting on one line: its name at the left, its control at the right. The label takes the
@@ -1497,7 +1497,7 @@ fn fold_button(closing: bool, w: f32) -> El {
         .on_press(move |s: &mut App| if closing { s.close_drawer() } else { s.toggle_drawer() })
 }
 
-fn caret(open: bool, key: &'static str, toggle: fn(&mut App)) -> El {
+fn caret(open: bool, key: &'static str, toggle: impl Fn(&mut App) + 'static) -> El {
     row()
         .key(key)
         .role("button")
@@ -1605,6 +1605,29 @@ fn themes_panel(s: &App) -> El {
 /// page, not to the drawer of galleries — so the stage keeps its counterpart on the right
 /// whether the drawer is open or not. No scroll: the column is short enough at the smallest
 /// window, and a scrolling child of a full-height column settles at its foot instead of its top.
+fn section(s: &App, title: &str, which: RightSection, body: El) -> El {
+    let open = s.right_open == Some(which);
+    let key = match which {
+        RightSection::Theme => "right-caret-theme",
+        RightSection::Print => "right-caret-print",
+        RightSection::App => "right-caret-app",
+    };
+    card(
+        col()
+            .w_full()
+            .gap(ROW_GAP)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(caption(title).grow(1.0).min_w(0.0))
+                    .child(caret(open, key, move |s: &mut App| s.toggle_right(which))),
+            )
+            .child(if open { body } else { col() }),
+    )
+}
+
 fn right_panels(s: &App) -> El {
     col()
         .key("right-panels")
@@ -1613,9 +1636,9 @@ fn right_panels(s: &App) -> El {
         .padding(PAD)
         .gap(SECTION_GAP)
         .justify_start()
-        .child(fold_panel("Theme settings", s.theme_settings_open, "theme-settings-fold", App::toggle_theme_settings, settings_strip(s)))
-        .child(fold_panel("Print settings", s.print_settings_open, "print-settings-fold", App::toggle_print_settings, print_options(s)))
-        .child(fold_panel("App settings", s.app_settings_open, "app-settings-fold", App::toggle_app_settings, col().w_full().gap(ROW_GAP)
+        .child(section(s, "Theme settings", RightSection::Theme, settings_strip(s)))
+        .child(section(s, "Print settings", RightSection::Print, print_options(s)))
+        .child(section(s, "App settings", RightSection::App, col().w_full().gap(ROW_GAP)
             .child(field("Colour", palette_chips(s)))
             .child(row_label("FX", ink(), Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit())))))
 }
