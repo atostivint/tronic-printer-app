@@ -29,7 +29,7 @@ const SIDE_PANEL_W: f32 = 340.0;
 /// Width of the mode rail on the left, in points, when the gallery is shut: four square tiles and
 /// a caret, and nothing else. It takes the old left spacer's place — the stage is no longer centred
 /// while it stands, it is as wide as the window leaves it.
-const RAIL_W: f32 = 64.0;
+const RAIL_W: f32 = 72.0;
 /// The rail's padding: a tile is `RAIL_W - 2 * RAIL_PAD` on a side, so the tiles are squares with
 /// a little of the rail's fill showing either side of them.
 const RAIL_PAD: f32 = 6.0;
@@ -37,7 +37,7 @@ const RAIL_PAD: f32 = 6.0;
 /// (the density and the copies on one line, the Scan key beside its caption), so the extra 20 pt
 /// bought it nothing, and at 300 the row asked for more than the smallest window holds — the Scan
 /// key was cut off at the right edge. Every point given back here goes to the stage.
-const SETTINGS_PANEL_W: f32 = 280.0;
+const SETTINGS_PANEL_W: f32 = 320.0;
 /// The room the galleries column takes from the stage beyond what the right one does, given back to
 /// the stage on its right (a child of the row, see `view`) so the printer and its ticket stay in the
 /// middle of the window instead of drifting 60 pt towards the galleries. Only the open gallery has
@@ -102,20 +102,27 @@ fn card(body: El) -> El {
 
 /// One setting on one line: its name at the left, its control at the right. The label takes the
 /// room the control leaves and wraps inside it rather than running under the control or being cut.
-fn row_label(title: &str, tint: Color, control: El) -> El {
-    row()
-        .w_full()
-        .gap(ROW_GAP)
-        .center_y()
-        .child(text(title.to_string()).font(type_::BODY).color(tint).wrap().grow(1.0).min_w(0.0))
-        .child(control)
+fn row_label(title: &str, tint: Color, control: El, stacked: bool) -> El {
+    if stacked {
+        col()
+            .gap(4.0)
+            .child(text(title.to_string()).font(type_::BODY).color(tint))
+            .child(control.w_full())
+    } else {
+        row()
+            .w_full()
+            .gap(ROW_GAP)
+            .center_y()
+            .child(text(title.to_string()).font(type_::BODY).color(tint).wrap().grow(1.0).min_w(0.0))
+            .child(control)
+    }
 }
 
 /// A switch and its name. The kit draws the switch's own label in its small faint style, glued to
 /// the track, which read as a stray caption; hidden, it stays for the screen reader and the row
 /// draws the name whole in the body face.
 fn switch_row(title: &str, checked: bool, toggle: fn(&mut App)) -> El {
-    row_label(title, ink(), Switch::new(checked).label(title).hide_label().on_toggle(toggle).build(kit()))
+    row_label(title, ink(), Switch::new(checked).label(title).hide_label().on_toggle(toggle).build(kit()), false)
 }
 
 /// A segmented choice that takes only the room its labels need, so several of them fit on one
@@ -127,18 +134,25 @@ fn choice_fit(labels: &[&str], selected: Option<usize>, pick: fn(&mut App, usize
 /// One setting of the strip: its name in the small label face, its control right beside it. The
 /// strip is narrow now (it lives in the settings column), so a control wider than the room its
 /// name leaves wraps under the name rather than running off the column's right edge.
-fn strip_item(title: &str, control: El) -> El {
-    row()
-        .gap(8.0)
-        .center_y()
-        .flex_wrap()
-        .child(text(title.to_string()).font(type_::LABEL).color(dim()))
-        .child(control)
+fn strip_item(title: &str, control: El, stacked: bool) -> El {
+    if stacked {
+        col()
+            .gap(4.0)
+            .child(text(title.to_string()).font(type_::LABEL).color(dim()))
+            .child(control.w_full())
+    } else {
+        row()
+            .gap(8.0)
+            .center_y()
+            .flex_wrap()
+            .child(text(title.to_string()).font(type_::LABEL).color(dim()))
+            .child(control)
+    }
 }
 
 /// A switch and its name on one line of the strip, without the row growing to the stage's width.
 fn strip_switch(title: &str, checked: bool, toggle: fn(&mut App)) -> El {
-    strip_item(title, Switch::new(checked).label(title).hide_label().on_toggle(toggle).build(kit()))
+    strip_item(title, Switch::new(checked).label(title).hide_label().on_toggle(toggle).build(kit()), false)
 }
 
 /// Size of a theme's picture in the gallery, in points.
@@ -333,6 +347,7 @@ fn avatar_pick(s: &App) -> Option<El> {
                         .max_w(120.0)
                         .truncate(),
                 ),
+        false,
         ),
     )
 }
@@ -379,6 +394,7 @@ fn text_settings(s: &App) -> El {
                     s.text_opts.font = FontChoice::ALL[i];
                     s.touch();
                 }),
+                true,
             ))
             .child(strip_item(
                 "Size",
@@ -386,6 +402,7 @@ fn text_settings(s: &App) -> El {
                     s.text_opts.px = [22.0, 32.0, 48.0, 72.0][i];
                     s.touch();
                 }),
+                true,
             ))
             .child(strip_item(
                 "Align",
@@ -393,6 +410,7 @@ fn text_settings(s: &App) -> El {
                     s.text_opts.align = [Align::Left, Align::Center, Align::Right][i];
                     s.touch();
                 }),
+                true,
             ))
             .child(strip_switch("White on black", o.invert, |s: &mut App| {
                 s.text_opts.invert = !s.text_opts.invert;
@@ -583,6 +601,7 @@ fn slider_inline(key: &'static str, title: &str, value: f32, set: fn(&mut App, f
             .center_y()
             .child(slider_track(key, title, value, set, W))
             .child(text(format!("{:+.0}%", value * 100.0)).font(type_::LABEL).color(dim()).w(32.0).truncate()),
+        true,
     )
 }
 
@@ -611,6 +630,7 @@ fn image_settings(s: &App) -> El {
                 s.pic_opts.dither = LOOKS[i].1;
                 s.touch();
             }),
+            true,
         ))
         .child(slider_inline("brightness", "Brightness", o.brightness, |s, v| {
             s.pic_opts.brightness = v;
@@ -639,7 +659,8 @@ fn image_settings(s: &App) -> El {
                     s.pic_opts.space_before = [0u8, 5, 10, 20][i];
                     s.touch();
                 })),
-        ));
+        true,
+    ));
     }
     out = out.child(
         row()
@@ -698,6 +719,7 @@ fn image_settings(s: &App) -> El {
         out = out.child(strip_item(
             "Place",
             text("Drag the picture on the paper to place it").font(type_::LABEL).color(dim()).wrap(),
+            false,
         ));
     }
     out
@@ -719,6 +741,7 @@ fn code_settings(s: &App) -> El {
                 s.code_opts.kind = CodeKind::ALL[i];
                 s.touch();
             }),
+            true,
         ));
     if o.kind == CodeKind::Qr {
         out = out.child(strip_item(
@@ -727,6 +750,7 @@ fn code_settings(s: &App) -> El {
                 s.code_opts.ec = EcLevel::ALL[i];
                 s.touch();
             }),
+            true,
         ));
     }
     out.child(strip_switch("Text underneath", o.caption, |s: &mut App| {
@@ -749,6 +773,7 @@ fn terminal_settings(s: &App) -> El {
                 s.term.size = i;
                 s.touch();
             }),
+            true,
         ))
         .child(strip_switch("Print live output", s.term.auto, |s: &mut App| {
             s.term.auto = !s.term.auto;
@@ -854,6 +879,7 @@ fn terminal_info(s: &App) -> El {
                 s.term.clear();
                 s.touch();
             }).build(kit()),
+            false,
         ))
 }
 
@@ -1016,7 +1042,7 @@ fn print_options(s: &App) -> El {
     // A label is cut at its edge, so there is no paper to leave below it: the row is the pocket
     // printer's alone.
     if !s.on_a_label_printer() {
-        body = body.child(row_label("Space after", dim(), space_after_control(s)));
+        body = body.child(row_label("Space after", dim(), space_after_control(s), false));
     }
     card(body)
 }
@@ -1171,53 +1197,45 @@ fn status_pill(s: &App) -> El {
         .help(help)
 }
 
-/// The printers panel folded under the scene: a column with a header row (the connection pill and
-/// a caret) and, when open, the printers panel itself.
-fn printer_fold(s: &App) -> El {
-    let caret_label = if s.printers_open { "Close the printers" } else { "Open the printers" };
-    let mut col = col()
-        .key("printer-fold")
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(status_pill(s))
-                .child(
-                    row()
-                        .key(if s.printers_open { "printer-fold-shut" } else { "printer-fold-open" })
-                        .role("button")
-                        .label(caret_label)
-                        .help(caret_label)
-                        .focusable(true)
-                        .size(FOLD_W, FOLD_H)
-                        .center()
-                        .radius(10.0)
-                        .fill(panel())
-                        .border(1.0, Color::WHITE.alpha(0.08))
-                        .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(dim()).rotate(if s.printers_open { std::f32::consts::PI } else { 0.0 }).a11y_hidden())
-                        .on_press(|s: &mut App| s.toggle_printers()),
-                ),
-        );
-    if s.printers_open {
-        col = col.child(printers_panel(s));
-    }
-    col
-}
 
 /// The connection pill and the Print key as a plain footer row under the stage: pill on the left,
 /// key on the right. No absolute placement, no scaling with the case.
 fn print_footer(s: &App) -> El {
     let label = if s.printing.is_busy() { "Printing." } else { "Print" };
-    row()
-        .key("stage-footer")
-        .w_full()
-        .gap(CONTROLS_GAP)
-        .center_y()
-        .child(printer_fold(s))
-        .child(row().grow(1.0))
-        .child(hero_button(s, label.to_string(), false))
+    let caret_label = if s.printers_open { "Close the printers" } else { "Open the printers" };
+    let mut out = col().w_full().gap(8.0).child(
+        row()
+            .key("stage-footer")
+            .w_full()
+            .gap(CONTROLS_GAP)
+            .center_y()
+            .child(
+                row()
+                    .gap(0.0)
+                    .radius(999.0)
+                    .fill(panel())
+                    .border(1.0, Color::WHITE.alpha(0.08))
+                    .child(status_pill(s))
+                    .child(
+                        row()
+                            .key(if s.printers_open { "printer-fold-shut" } else { "printer-fold-open" })
+                            .role("button")
+                            .label(caret_label)
+                            .help(caret_label)
+                            .focusable(true)
+                            .size(FOLD_W, FOLD_H)
+                            .center()
+                            .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(dim()).rotate(if s.printers_open { std::f32::consts::PI } else { 0.0 }).a11y_hidden())
+                            .on_press(|s: &mut App| s.toggle_printers()),
+                    ),
+            )
+            .child(row().grow(1.0))
+            .child(hero_button(s, label.to_string(), false)),
+    );
+    if s.printers_open {
+        out = out.child(printers_panel(s));
+    }
+    out
 }
 
 /// The machine's controls on a label stage: the connection pill and then the Print key, upright
@@ -1530,7 +1548,7 @@ fn mode_tile(mode: Mode, selected: bool) -> El {
         .center()
         .radius(12.0)
         .fill(if selected { coral() } else { panel() })
-        .child(text(mode.label().to_string()).font(type_::LABEL).color(if selected { ink() } else { dim() }).wrap_anywhere().w_full().align(rune::Align::Center))
+        .child(text(mode.label().to_string()).font(type_::LABEL).color(if selected { Color::BLACK } else { dim() }).wrap_anywhere().w_full().align(rune::Align::Center))
         .on_press(move |s: &mut App| {
             if !s.drawer_open {
                 s.toggle_drawer();
@@ -1569,6 +1587,7 @@ fn themes_panel(s: &App) -> El {
                 "Out of ideas?",
                 dim(),
                 Button::new("Surprise me").variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.surprise_me()).build(kit()),
+                false,
             ));
             if let Some(switches) = form_switches(s) {
                 body = body.child(card(switches));
@@ -1640,7 +1659,7 @@ fn right_panels(s: &App) -> El {
         .child(section(s, "Print settings", RightSection::Print, print_options(s)))
         .child(section(s, "App settings", RightSection::App, col().w_full().gap(ROW_GAP)
             .child(field("Colour", palette_chips(s)))
-            .child(row_label("FX", ink(), Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit())))))
+            .child(row_label("FX", ink(), Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit()), false))))
 }
 
 /// Size of the printer picture (`assets/printer.svg`) and where its parts sit in it. The live parts
@@ -2017,8 +2036,7 @@ fn title_card(s: &App, fit: f32) -> El {
         .w_full()
         .gap(12.0)
         .center_y()
-        .child(size)
-        .child(text(device_line(s).unwrap_or_else(|| "No printer connected".to_string())).font(type_::LABEL).color(dim()).truncate());
+        .child(size);
     card(col().gap(6.0).child(head).child(sub)).w(preview_w(s))
 }
 
@@ -2228,7 +2246,10 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     if armed {
         stage = stage.gradient(coral().alpha(0.16), pink().alpha(0.10)).border(2.0, coral());
     }
-    stage = stage.child(title_card(s, fit)).child(drop_zone);
+    if s.mode == Mode::Text {
+        stage = stage.child(title_card(s, fit));
+    }
+    stage = stage.child(drop_zone);
     if let Some(bar) = write_bar_el {
         stage = stage.child(bar);
     }
@@ -2421,15 +2442,15 @@ mod tests {
     fn the_themes_panel_is_wider_than_the_settings_panel() {
         // The galleries column frames the stage on the left and is wider than the printer/settings
         // column on the right: the thumbnails were squeezed there. The printer/settings column
-        // keeps its 280 (its controls wrap; at 300 it asked for more than the window's row held),
-        // so nothing is taken from the stage to give the galleries more.
+        // keeps its 320 because its segmented controls overflowed at 280; the leftover 20 pt keeps
+        // the stage centred, so nothing is taken from the stage to give the galleries more.
         assert_eq!(SIDE_PANEL_W, 340.0);
-        assert_eq!(SETTINGS_PANEL_W, 280.0);
+        assert_eq!(SETTINGS_PANEL_W, 320.0);
         assert!(SIDE_PANEL_W > SETTINGS_PANEL_W, "the galleries column is the wider one");
         // The extra it takes is handed back on the stage's right, so the paper stays in the middle
         // of the window: the room on either side of the stage is the same, to the row's gap (the
         // spacer is a child of the row, which spaces every child — see the test below).
-        assert_eq!(SCENE_SPACER_W, 60.0);
+        assert_eq!(SCENE_SPACER_W, 20.0);
         let left = SIDE_PANEL_W;
         let right = SETTINGS_PANEL_W + SCENE_SPACER_W;
         assert!((left - right).abs() < 1e-6, "the stage is off centre: {left} pt left, {right} pt right");
@@ -2451,7 +2472,7 @@ mod tests {
         const FRAME: f32 = 24.0; // the window's own padding, in `view()`
         const GAP: f32 = 16.0; // the gap between the row's children, in `view()`
         let inner = WINDOW - 2.0 * FRAME;
-        assert_eq!((SIDE_PANEL_W, SCENE_SPACER_W, SETTINGS_PANEL_W), (340.0, 60.0, 280.0), "the columns, as the brief fixes them");
+        assert_eq!((SIDE_PANEL_W, SCENE_SPACER_W, SETTINGS_PANEL_W), (340.0, 20.0, 320.0), "the columns, as the brief fixes them");
         // The settings column is always on the right now. With the drawer open the row is
         // galleries, gap, stage, gap, spacer, gap, settings; shut, the rail takes the galleries'
         // place on the left and the stage keeps the whole middle of the window. The open row is the
@@ -2492,16 +2513,16 @@ mod tests {
         assert!(right > left, "the spacer is gone: the stage drifts {left} left, {right} right");
         // Either way the stage's middle is within 16 pt of the window's.
         assert!(((left - right) / 2.0).abs() <= 16.0, "the open stage is off centre");
-        // The shut stage is not measured here any more: with the rail shut (64 pt) against the
-        // settings column's 280 it leans 108 pt right of the window's middle — the shape the rail's
+        // The shut stage is not measured here any more: with the rail shut (72 pt) against the
+        // settings column's 320 it leans 248 pt right of the window's middle — the shape the rail's
         // row asks for, and the one the stage gives way to.
     }
 
     #[test]
     fn the_left_column_is_the_rail_or_the_gallery() {
-        assert_eq!(left_column_w(false), 64.0);
+        assert_eq!(left_column_w(false), 72.0);
         assert_eq!(left_column_w(true), 340.0);
-        assert_eq!(rail_tile_side(), 52.0);
+        assert_eq!(rail_tile_side(), 60.0);
         assert!(TABS_W + 8.0 + FOLD_W <= SIDE_PANEL_W - 2.0 * PAD, "the tabs and the caret do not fit the panel's head");
     }
 
