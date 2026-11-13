@@ -128,7 +128,28 @@ fn switch_row(title: &str, checked: bool, toggle: fn(&mut App)) -> El {
 /// A segmented choice that takes only the room its labels need, so several of them fit on one
 /// line of the settings strip. It may have nothing picked (the value lies between its choices).
 fn choice_fit(labels: &[&str], selected: Option<usize>, pick: fn(&mut App, usize)) -> El {
-    SegmentedControl::new(labels, selected).fit().on_pick(move |s: &mut App, i, _| pick(s, i)).build(kit())
+    if labels.len() <= 4 {
+        return SegmentedControl::new(labels, selected).fit().on_pick(move |s: &mut App, i, _| pick(s, i)).build(kit());
+    }
+    let mut r = row().w_full().flex_wrap().gap(6.0);
+    for (i, l) in labels.iter().enumerate() {
+        let on = selected == Some(i);
+        let chip = row()
+            .key(format!("choice-{}", i))
+            .role("button")
+            .label(l.to_string())
+            .focusable(true)
+            .px(10.0)
+            .py(4.0)
+            .radius(10.0)
+            .center()
+            .fill(if on { coral() } else { panel() })
+            .border(1.0, if on { coral() } else { Color::WHITE.alpha(0.08) })
+            .child(text(l.to_string()).font(type_::LABEL).color(if on { style::on_accent() } else { dim() }))
+            .on_press(move |s: &mut App| pick(s, i));
+        r = r.child(chip);
+    }
+    r
 }
 
 /// One setting of the strip: its name in the small label face, its control right beside it. The
@@ -1044,7 +1065,7 @@ fn print_options(s: &App) -> El {
     if !s.on_a_label_printer() {
         body = body.child(row_label("Space after", dim(), space_after_control(s), false));
     }
-    card(body)
+body
 }
 
 /// Blank paper below the pocket ticket, 0 to [`render::MAX_SPACE_MM`], in 5 mm steps: enough to
@@ -1148,7 +1169,7 @@ fn label_online(s: &App) -> bool {
 /// The connection pill: the battery gauge, its percentage and the signal's bars, or the link's
 /// state when there is nothing to show yet. Pressing it looks for the printer, or lets it go. The
 /// tooltip keeps what the bar's chip used to say: model, firmware and signal.
-fn status_pill(s: &App) -> El {
+fn status_pill(s: &App, bare: bool) -> El {
     let label = match &s.link {
         Link::Offline => "Offline".to_string(),
         Link::Connecting => "Connecting…".to_string(),
@@ -1181,8 +1202,8 @@ fn status_pill(s: &App) -> El {
         .gap(6.0)
         .center_y()
         .radius(PILL_H / 2.0)
-        .fill(Color::BLACK.alpha(0.55))
-        .border(1.0, Color::WHITE.alpha(0.2))
+        .fill(if bare { Color::TRANSPARENT } else { Color::BLACK.alpha(0.55) })
+        .border(if bare { 0.0 } else { 1.0 }, Color::WHITE.alpha(if bare { 0.0 } else { 0.2 }))
         .child(battery_gauge(if matches!(s.link, Link::Online(_)) { s.battery } else { None }))
         .child(text(label).font(type_::LABEL).color(ink()).truncate().grow(1.0).min_w(0.0))
         .child(signal(s.rssi))
@@ -1215,7 +1236,7 @@ fn print_footer(s: &App) -> El {
                     .radius(999.0)
                     .fill(panel())
                     .border(1.0, Color::WHITE.alpha(0.08))
-                    .child(status_pill(s))
+                    .child(status_pill(s, true))
                     .child(
                         row()
                             .key(if s.printers_open { "printer-fold-shut" } else { "printer-fold-open" })
@@ -1247,7 +1268,7 @@ fn label_controls(s: &App) -> El {
         .h(PRINT_H)
         .gap(CONTROLS_GAP)
         .center_y()
-        .child(status_pill(s))
+        .child(status_pill(s, false))
         .child(hero_button(s, label.to_string(), false))
 }
 
