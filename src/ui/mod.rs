@@ -269,7 +269,7 @@ fn theme_gallery(s: &App) -> El {
     let mut grid = col().w_full().gap(12.0);
     let favorites: Vec<Theme> = s.favorite_themes().into_iter().filter(|t| t.target() == target).collect();
     if !favorites.is_empty() {
-        let mut tiles = row().flex_wrap().gap(10.0);
+        let mut tiles = row().w_full().flex_wrap().gap(10.0);
         for theme in &favorites {
             tiles = tiles.child(theme_tile(s, *theme, "fav-"));
         }
@@ -284,7 +284,7 @@ fn theme_gallery(s: &App) -> El {
             continue;
         }
         let themes: Vec<Theme> = available.iter().copied().filter(|t| t.family() == Some(family)).collect();
-        let mut tiles = row().flex_wrap().gap(10.0);
+        let mut tiles = row().w_full().flex_wrap().gap(10.0);
         let mut label = family.label().to_string();
         if plain_left {
             tiles = tiles.child(theme_tile(s, Theme::Plain, ""));
@@ -542,14 +542,14 @@ fn gallery_section(s: &App) -> El {
         let recent = g.recent_entries();
         let mut grid = col().w_full().gap(14.0);
         if !favorites.is_empty() {
-            let mut tiles = row().flex_wrap().gap(12.0);
+            let mut tiles = row().w_full().flex_wrap().gap(12.0);
             for e in &favorites {
                 tiles = tiles.child(tile(e, "fav-"));
             }
             grid = grid.child(text("★  Favorites".to_string()).font(type_::LABEL).color(amber())).child(tiles);
         }
         if !recent.is_empty() {
-            let mut tiles = row().flex_wrap().gap(12.0);
+            let mut tiles = row().w_full().flex_wrap().gap(12.0);
             for e in &recent {
                 tiles = tiles.child(tile(e, ""));
             }
@@ -685,6 +685,7 @@ fn image_settings(s: &App) -> El {
     }
     out = out.child(
         row()
+            .w_full()
             .gap(8.0)
             .center_y()
             .flex_wrap()
