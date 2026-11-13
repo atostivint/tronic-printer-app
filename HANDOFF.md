@@ -29,12 +29,12 @@ Update it when you finish something; keep it short and true.
 - Branches `tp-svglabels` and `tp-layout` are merged into `feat/fx-revamp` (`83a8215`, `ee913aa`); nothing pushed.
 
 ## What works (verified by snapshots and tests on 2026-11-08)
-- One top bar and a stage: brand, connection chip, the four modes, `cm · fit NN%`, palette chips, FX, the drawer button,
-  Print. The stage below takes the whole window; the old left column is gone.
-- No translucent card frames in the main view; the mode's settings live in an always-visible right column above PRINTERS
-  and PRINT. The theme gallery is one horizontal strip above the stage in Text mode (coral frame on the shown theme, it
-  scrolls); the drawer keeps the folder controls, "Surprise me" and the switches. TK can be dragged anywhere under the
-  top bar except over Print.
+- Top bar keeps only the brand and the device picker (Device: …); the four modes, the size readout, Options and FX have
+  left it. The gallery folds on the left (64 pt rail of four mode tiles + caret when shut, 340 pt panel when open).
+- No translucent card frames. Theme name, coral star, `cm · fit NN%` and the printer's name sit above the scene; under it
+  a full-width footer holds the connection pill (caret opens the printer panel) and the Print key. The right column is
+  three foldable panels: Theme settings, Print settings, App settings (shut by default). TK can be dragged under the top
+  bar except over Print.
 - The ticket is the form: theme fields live in `App::theme_edits`, keyed by field id and typed on the paper
   (`App::edit_for`); the duplicated sidebar inputs are gone. A slim bar under the ticket remains for parts with no region.
 - Printing is one explicit `Printing` state with one guard; the job type is `JobKind`; `MAX_CM`/`MAX_COPIES` live in
