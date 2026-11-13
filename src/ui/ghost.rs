@@ -299,17 +299,73 @@ fn ghost_comic(talk: &Talk, alarm: bool) -> El {
         .on_press(|s: &mut App| bubble_press(s))
 }
 
+/// TK's room: the window below the top bar, with the Print key's rectangle cut out of it. In
+/// window points — the same points `view` reads from the layouts and the drag reports.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Room {
+    /// The room's rectangle `(x, y, w, h)`: the window, the top bar's height taken off the top.
+    pub rect: (f32, f32, f32, f32),
+    /// Where the Print key stands in the same points, or `None` while the stage draws no key
+    /// over the scene (the label stage builds its own pair in the flow, where TK never floats).
+    pub print: Option<(f32, f32, f32, f32)>,
+}
+
+impl Room {
+    /// The column's top-left corner (`at`, with `stack` its size), pulled back inside the room
+    /// and off the Print key. A spot already inside and clear — on the stage, right of it,
+    /// below it — comes back unchanged; one above the top bar, past a window edge or over the
+    /// key comes back in, off the key along whichever side of it clears soonest. Pure: `paper`
+    /// feeds it the rects `view` read from the layouts, the test feeds it numbers.
+    pub(crate) fn clamp(self, at: (f32, f32), stack: (f32, f32)) -> (f32, f32) {
+        let base = self.inside(at, stack);
+        let Some(key) = self.print else { return base; };
+        if !covers(base, stack, key) {
+            return base;
+        }
+        // Over the key: step off along its four sides; the shortest step that lands clear of it
+        // and still inside the room wins. The key never stands at a room's edge, so one does.
+        let (x, y) = base;
+        let (kx, ky, kw, kh) = key;
+        let steps = [
+            (kx - stack.0 - x, 0.0),
+            (kx + kw - x, 0.0),
+            (0.0, ky - stack.1 - y),
+            (0.0, ky + kh - y),
+        ];
+        let mut best: Option<((f32, f32), f32)> = None;
+        for (dx, dy) in steps {
+            let step = self.inside((x + dx, y + dy), stack);
+            if covers(step, stack, key) {
+                continue;
+            }
+            let cost = dx.abs() + dy.abs();
+            if best.map_or(true, |(_, kept)| cost < kept) {
+                best = Some((step, cost));
+            }
+        }
+        best.map_or(base, |(step, _)| step)
+    }
+
+    /// The column inside the room's edges alone, `GHOST_EDGE` to spare: the room's points with
+    /// its own top-left at the origin, so the clamp never sees where the room sits in the window.
+    fn inside(self, at: (f32, f32), stack: (f32, f32)) -> (f32, f32) {
+        let (rx, ry, rw, rh) = self.rect;
+        let (x, y) = inside_stage((at.0 - rx, at.1 - ry), (rw, rh), stack);
+        (x + rx, y + ry)
+    }
+}
+
 /// The ghost when a ticket takes the stage: the comic bubble and, under it, the paper face, bobbing
 /// a few points and leaning a hair so it reads as flying. Off, the effects switch leaves it still;
 /// the eyes keep following the pointer either way. A press on the bubble asks for another line and
-/// another spot; the face is grabbed and dragged (see `ghost_grab` in `app`). `room` is the stage's
-/// inside size, so the drag closure knows the bounds without a layout lookup at event time.
+/// another spot; the face is grabbed and dragged (see `ghost_grab` in `app`). `room` is TK's
+/// window room, so the drag closure knows the bounds without a layout lookup at event time.
 pub(crate) fn ghost_flying(
     s: &App,
     gaze: (f32, f32),
     talk: Option<&Talk>,
     at: (f32, f32),
-    room: (f32, f32),
+    room: Room,
     stack: (f32, f32),
 ) -> El {
     let (bob, tilt) = if s.fx_on {
@@ -326,8 +382,8 @@ pub(crate) fn ghost_flying(
     // it back there plus the pointer's travel since the press. That travel is `d.dx`/`d.dy`, in
     // window points: the column's own `d.x`/`d.y` follows the ghost as it moves, so the pointer
     // sits at the same spot of it and a position read from there would never change.
-    // `room` is the stage's inside size, captured at build time: `memo::layout` cannot be read
-    // from an event (it answers only inside a view build, so it is `None` and swallows the move).
+    // `room` is TK's window room, captured at build time: `memo::layout` cannot be read from an
+    // event (it answers only inside a view build, so it is `None` and swallows the move).
     let face = col()
         .w(GHOST_BODY_W)
         .h(GHOST_BODY_H)
@@ -438,7 +494,9 @@ pub(crate) fn covers((x, y): (f32, f32), (sw, sh): (f32, f32), (tx, ty, tw, th):
     x < tx + tw && tx < x + sw && y < ty + th && ty < y + sh
 }
 
-/// A place the user dragged the ghost to, pulled back inside the stage.
+/// The column pulled back inside the box it is given, `GHOST_EDGE` to spare. The box is the
+/// window room now (`Room` shifts the room's own points into it); the stage's own spots are
+/// clamped locally, in `ghost_place`.
 pub(crate) fn inside_stage((x, y): (f32, f32), (w, h): (f32, f32), (sw, sh): (f32, f32)) -> (f32, f32) {
     (
         x.clamp(GHOST_EDGE, (w - sw - GHOST_EDGE).max(GHOST_EDGE)),
@@ -447,20 +505,21 @@ pub(crate) fn inside_stage((x, y): (f32, f32), (w, h): (f32, f32), (sw, sh): (f3
 }
 
 /// Where the ghost's column goes while the hand holds it: the place it had when the button went
-/// down (`from`) plus the pointer's travel since (`travel`, window points), kept inside the stage
-/// (`stage` is the room it may use, `ghost` the column's own size).
-pub(crate) fn dragged_to(from: (f32, f32), travel: (f32, f32), stage: (f32, f32), ghost: (f32, f32)) -> (f32, f32) {
-    inside_stage((from.0 + travel.0, from.1 + travel.1), stage, ghost)
+/// down (`from`) plus the pointer's travel since (`travel`, window points), kept in `room` —
+/// inside the window below the top bar and off the Print key.
+pub(crate) fn dragged_to(from: (f32, f32), travel: (f32, f32), room: Room, ghost: (f32, f32)) -> (f32, f32) {
+    room.clamp((from.0 + travel.0, from.1 + travel.1), ghost)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Talk, bubble_line, bubble_press, dragged_to, error_card, granted_w, GHOST_PAD_X, GHOST_TEXT_MIN_W, GHOST_TEXT_W};
+    use super::{GHOST_EDGE, Room, Talk, bubble_line, bubble_press, covers, dragged_to, error_card, granted_w, GHOST_PAD_X, GHOST_TEXT_MIN_W, GHOST_TEXT_W};
 
     use crate::app::App;
     use crate::voice;
 
-    const STAGE: (f32, f32) = (900.0, 600.0);
+    // The stage's inside as the room TK had before the window room grew around it.
+    const STAGE: Room = Room { rect: (0.0, 0.0, 900.0, 600.0), print: None };
     const GHOST: (f32, f32) = (260.0, 300.0);
 
     #[test]
@@ -477,8 +536,8 @@ mod tests {
 
     #[test]
     fn a_press_a_move_and_a_release_carry_the_ghost_in_the_room_it_was_given() {
-        // The path the face's drag closure takes, with the stage's inside passed in as `room`:
-        // no layout lookup at event time, so the move is never silently dropped.
+        // The path the face's drag closure takes, with the room passed in at build time: no
+        // layout lookup at event time, so the move is never silently dropped.
         let mut app = App::default();
         let from = (300.0, 100.0);
         app.ghost_grab(from);
@@ -526,5 +585,38 @@ mod tests {
         let roomy = Talk::new("Psst. Try Surprise me.", false, GHOST_TEXT_W);
         let card = error_card("Printer not found.", Some(&roomy));
         assert!(card.w <= roomy.w.max(GHOST_TEXT_W), "the error card stays in the column's width");
+    }
+
+    #[test]
+    fn the_ghost_clamp_keeps_him_in_the_window_room_and_off_the_print_key() {
+        // TK's room is the window below the top bar — 1140 x 640, the bar's 80 pt taken off the
+        // top — with the Print key cut out of it. The stage-frame stands well inside for
+        // reference: the clamp is the window's now, not the stage's box.
+        let stage = (100.0, 160.0, 700.0, 150.0);
+        let key = (640.0, 360.0, 160.0, 44.0);
+        let room = Room { rect: (0.0, 80.0, 1140.0, 560.0), print: Some(key) };
+        let stack = (260.0, 300.0);
+        // A spot on the stage stays exactly where it stands.
+        let on_stage = (300.0, 200.0);
+        assert!(on_stage.0 >= stage.0 && on_stage.1 >= stage.1 && on_stage.0 < stage.0 + stage.2 && on_stage.1 < stage.1 + stage.3, "the spot is on the stage");
+        assert_eq!(room.clamp(on_stage, stack), on_stage, "a point inside the stage stays put");
+        // Right of and below the stage, but inside the window room: accepted as it is — the
+        // room is the whole window under the bar, so the stage's edges no longer hold him.
+        let right = (820.0, 200.0);
+        assert!(right.0 >= stage.0 + stage.2, "right of the stage");
+        assert_eq!(room.clamp(right, stack), right, "right of the stage, inside the room: kept");
+        let below = (300.0, 320.0);
+        assert!(below.1 >= stage.1 + stage.3, "below the stage");
+        assert_eq!(room.clamp(below, stack), below, "below the stage, inside the room: kept");
+        // Over the Print key: pushed off it, and still inside the room.
+        let moved = room.clamp((650.0, 370.0), stack);
+        assert_ne!(moved, (650.0, 370.0), "he was over the key, so he moves");
+        assert!(!covers(moved, stack, key), "off the Print key");
+        assert!(
+            moved.0 >= GHOST_EDGE && moved.0 <= 1140.0 - stack.0 - GHOST_EDGE && moved.1 >= 80.0 + GHOST_EDGE && moved.1 <= 80.0 + 560.0 - stack.1 - GHOST_EDGE,
+            "and back inside the room: {moved:?}"
+        );
+        // Above the top bar: pulled back under it, an edge's worth clear of the bar.
+        assert_eq!(room.clamp((200.0, 40.0), stack), (200.0, 80.0 + GHOST_EDGE), "above the top bar: back inside");
     }
 }
