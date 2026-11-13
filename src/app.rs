@@ -67,6 +67,14 @@ pub enum DrawerSpace {
     Print,
 }
 
+/// Which section of the right drawer is open, if any. One at a time: opening another closes it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RightSection {
+    Theme,
+    Print,
+    App,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
     Offline,
@@ -208,12 +216,8 @@ pub struct App {
     pub drawer_open: bool,
     /// The printers panel folded under the scene (footer), closed by default.
     pub printers_open: bool,
-    /// The theme settings panel on the right, folded open by default.
-    pub theme_settings_open: bool,
-    /// The print settings panel on the right, folded open by default.
-    pub print_settings_open: bool,
-    /// The app settings panel on the right (colour, effects), folded closed by default.
-    pub app_settings_open: bool,    /// Which of the drawer's three spaces it shows while open. The selector at the drawer's top
+    /// Which section of the right drawer is open, if any (one at a time).
+    pub right_open: Option<RightSection>,    /// Which of the drawer's three spaces it shows while open. The selector at the drawer's top
     /// changes it; the content below follows this and never the mode alone.
     pub drawer_space: DrawerSpace,
     pub density: usize,
@@ -339,9 +343,7 @@ impl Default for App {
             mode: Mode::Text,
             drawer_open: false,
             printers_open: false,
-            theme_settings_open: true,
-            print_settings_open: true,
-            app_settings_open: false,
+            right_open: Some(RightSection::Theme),
             drawer_space: DrawerSpace::default(),
             density: 1,
             copies: 1,
@@ -444,21 +446,9 @@ impl App {
         self.touch();
     }
 
-    /// Fold or unfold the theme settings panel on the right, and ask for the redraw.
-    pub fn toggle_theme_settings(&mut self) {
-        self.theme_settings_open = !self.theme_settings_open;
-        self.touch();
-    }
-
-    /// Fold or unfold the print settings panel on the right, and ask for the redraw.
-    pub fn toggle_print_settings(&mut self) {
-        self.print_settings_open = !self.print_settings_open;
-        self.touch();
-    }
-
-    /// Fold or unfold the app settings panel on the right, and ask for the redraw.
-    pub fn toggle_app_settings(&mut self) {
-        self.app_settings_open = !self.app_settings_open;
+    /// Open or close one section of the right drawer: opening another closes the current one.
+    pub fn toggle_right(&mut self, section: RightSection) {
+        self.right_open = if self.right_open == Some(section) { None } else { Some(section) };
         self.touch();
     }
     /// Put the drawer away (Escape, and the "×" in its header), and ask for the redraw.
@@ -3422,34 +3412,21 @@ and another one"));
     }
 
     #[test]
-    fn the_right_panels_fold_flags_default_and_toggle_independently() {
+    fn the_right_drawer_defaults_to_theme_and_toggles_one_section_at_a_time() {
         let mut app = App::default();
-        assert!(app.theme_settings_open, "theme settings start open");
-        assert!(app.print_settings_open, "print settings start open");
-        assert!(!app.app_settings_open, "app settings start closed");
+        assert_eq!(app.right_open, Some(RightSection::Theme), "theme section starts open");
 
         app.dirty = false;
-        app.toggle_theme_settings();
-        assert!(!app.theme_settings_open, "theme toggle flips its own flag");
-        assert!(app.print_settings_open, "theme toggle leaves print settings alone");
-        assert!(!app.app_settings_open, "theme toggle leaves app settings alone");
-        assert!(app.dirty, "theme toggle asks for a redraw");
+        app.toggle_right(RightSection::Print);
+        assert_eq!(app.right_open, Some(RightSection::Print), "toggle selects Print");
+        assert!(app.dirty, "toggling asks for a redraw");
 
         let mut app = App::default();
+        app.right_open = Some(RightSection::Print);
         app.dirty = false;
-        app.toggle_print_settings();
-        assert!(app.theme_settings_open, "print toggle leaves theme settings alone");
-        assert!(!app.print_settings_open, "print toggle flips its own flag");
-        assert!(!app.app_settings_open, "print toggle leaves app settings alone");
-        assert!(app.dirty, "print toggle asks for a redraw");
-
-        let mut app = App::default();
-        app.dirty = false;
-        app.toggle_app_settings();
-        assert!(app.theme_settings_open, "app toggle leaves theme settings alone");
-        assert!(app.print_settings_open, "app toggle leaves print settings alone");
-        assert!(app.app_settings_open, "app toggle flips its own flag");
-        assert!(app.dirty, "app toggle asks for a redraw");
+        app.toggle_right(RightSection::Print);
+        assert_eq!(app.right_open, None, "toggling the same section closes it");
+        assert!(app.dirty, "closing asks for a redraw");
     }
 
     #[test]
