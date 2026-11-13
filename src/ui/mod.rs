@@ -1485,17 +1485,13 @@ fn tabs(s: &App) -> El {
 /// The one row above the stage: the brand, the ticket's length and fit, the device and FX. The
 /// four modes live in the gallery's head now. The connection pill and Print live on the
 /// printer's case in the stage, and the palettes in the drawer, so the bar stays a bar.
-fn top_bar(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> El {
-    let fit = stage_fit(s, drop_h, stage_w).0;
-    let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
-    let size = text(format!("{cm} · fit {:.0}%", fit * 100.0)).font(type_::LABEL).color(if fit < 0.999 { coral() } else { dim() }).w(112.0).truncate();
+fn top_bar(s: &App, _drop_h: Option<f32>, _stage_w: Option<f32>) -> El {
     row()
         .key("top-bar")
         .w_full()
         .gap(8.0)
         .center_y()
         .child(brand(s))
-        .child(size)
         .child(device_picker(s))
         .child(Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit()))
 }
@@ -1961,6 +1957,40 @@ struct WindowRoom {
     stage_at: (f32, f32),
 }
 
+/// The wording a screen reader hears for the favourite star on the stage head.
+fn fav_label(fav: bool) -> &'static str {
+    if fav { "Remove from favourites" } else { "Add to favourites" }
+}
+
+/// The line just above the scene: the theme's name, its favourite star, the size readout and what
+/// the printer is. One full-width row, so the scene sits under it.
+fn stage_head(s: &App, fit: f32) -> El {
+    let theme = s.theme;
+    let fav = s.is_fav_theme(theme);
+    let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
+    let size = text(format!("{cm} · fit {:.0}%", fit * 100.0)).font(type_::LABEL).color(if fit < 0.999 { coral() } else { dim() }).w(112.0).truncate();
+    row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(text(s.theme.name().to_string()).font(type_::TITLE).color(ink()).grow(1.0).min_w(0.0).truncate())
+        .child(
+            row()
+                .key("stage-fav")
+                .role("button")
+                .label(fav_label(fav))
+                .focusable(true)
+                .size(28.0, 28.0)
+                .radius(8.0)
+                .center()
+                .fill(if fav { amber().alpha(0.18) } else { Color::WHITE.alpha(0.04) })
+                .on_press(move |s: &mut App| s.toggle_fav_theme(theme))
+                .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { amber() } else { dim() })),
+        )
+        .child(size)
+        .child(text(device_line(s).unwrap_or_else(|| "No printer connected".to_string())).font(type_::LABEL).color(dim()).truncate())
+}
+
 /// The stage, and TK floating over the window below it (`None` while he has no room or no
 /// place): the scene is one element, his layer another, so `view` can pin him over everything.
 fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), tk_room: Option<WindowRoom>) -> (El, Option<El>) {
@@ -2262,6 +2292,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // or less do not rebuild the view.
     let drop_h = cx.layout_with("stage", |r| (r[3] / 8.0).round() as i32).map(|q| q as f32 * 8.0);
     let stage_w = cx.layout_with("stage-frame", |r| (r[2] / 8.0).round() as i32).map(|q| q as f32 * 8.0);
+    let fit = stage_fit(s, drop_h, stage_w).0;
     // TK's room: the window below the top bar, and the stage's origin to carry his resting spots
     // (measured from the stage) out into it. Read with the other layouts — never from an event,
     // where `memo` answers `None` and the move would be swallowed.
@@ -2303,6 +2334,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(update) = &s.update {
         body = body.child(update_banner(update));
     }
+    body = body.child(stage_head(s, fit));
     let mut middle = row().w_full().grow(1.0).min_h(0.0).gap(16.0);
     // The settings column is always on the right. When the gallery is shut the rail stands on the
     // left instead, so the stage is no longer force-centred: it keeps the middle of the window.
@@ -2879,5 +2911,11 @@ mod tests {
     fn printer_meta_shows_short_kind_and_signal() {
         assert_eq!(printer_meta(protocol::Kind::Label, Some(-51)), "label · -51 dBm");
         assert_eq!(printer_meta(protocol::Kind::Pocket, None), "pocket");
+    }
+
+    #[test]
+    fn the_stage_favourite_star_describes_its_action() {
+        assert_eq!(fav_label(true), "Remove from favourites");
+        assert_eq!(fav_label(false), "Add to favourites");
     }
 }
