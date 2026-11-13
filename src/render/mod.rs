@@ -8,6 +8,7 @@ mod dither;
 pub mod label;
 mod picture;
 pub mod presets;
+pub mod svg;
 mod text;
 mod theme;
 

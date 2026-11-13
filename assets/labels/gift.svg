@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="112" viewBox="0 0 240 112">
+  <!-- A present tag, drawn at the size of the design page: 240 x 112 dots, one user unit = one
+       dot of the 112-dot head. Placeholders: {{name}} is who the present is for, {{note}} the
+       small line under it. Text is XML-escaped before it gets here. -->
+  <defs>
+    <!-- The frame is pen 4 dots at the safety margin (6), so nothing is drawn over the rounded cut
+         of the paper; the text is clipped to the inside of the frame, so a long name cannot run
+         over the pen. -->
+    <clipPath id="inside">
+      <rect x="12" y="12" width="216" height="88"/>
+    </clipPath>
+  </defs>
+  <rect width="240" height="112" fill="#ffffff"/>
+  <rect x="8" y="8" width="224" height="96" fill="none" stroke="#000000" stroke-width="4"/>
+  <g clip-path="url(#inside)">
+    <text x="120" y="70" text-anchor="middle" font-family="Arial" font-size="52" font-weight="bold" fill="#000000">{{name}}</text>
+    <text x="134" y="98" text-anchor="middle" font-family="Arial" font-size="17" fill="#000000">{{note}}</text>
+  </g>
+  <!-- A heart beside the small line. Filled: at one bit a hollow shape this small closes up. -->
+  <path d="M12 20 C 3 13.5, 0 10, 0 6.5 C 0 3, 3 0, 6.5 0 C 9.4 0, 11.6 1.6, 12 3.7 C 12.4 1.6, 14.6 0, 17.5 0 C 21 0, 24 3, 24 6.5 C 24 10, 21 13.5, 12 20 Z"
+        transform="translate(22,76) scale(0.8)" fill="#000000"/>
+</svg>

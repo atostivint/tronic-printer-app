@@ -773,8 +773,9 @@ pub(super) fn rotate_cw(bitmap: &Bitmap) -> Bitmap {
 /// Clear the dots outside the rounded rectangle the paper is cut to.
 ///
 /// `picture::mask_label_corners` draws the same shape but is private to its module; the two must
-/// stay in step (both read [`LABEL_CORNER`]).
-fn mask_corners(bitmap: &mut Bitmap) {
+/// stay in step (both read [`LABEL_CORNER`]). [`super::svg::label_svg`] masks the page it rasterised
+/// with this too, so a design drawn in SVG is cut exactly like one stacked by hand.
+pub(super) fn mask_corners(bitmap: &mut Bitmap) {
     let (w, h, r) = (bitmap.width, bitmap.height, LABEL_CORNER);
     let wb = bitmap.width_bytes();
     for y in 0..h {

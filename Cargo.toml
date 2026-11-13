@@ -22,6 +22,9 @@ serde_json = "1"
 qrcode = "0.14.1"
 barcoders = "2.0.0"
 ureq = "2"
+# Label and ticket designs drawn as SVG (pure Rust: usvg + tiny-skia). The text feature is what
+# resolves <text> against the system fonts; without it an SVG template prints its shapes only.
+resvg = "0.45"
 
 # wgpu backends follow the ones Rune itself enables on each platform.
 [target.'cfg(windows)'.dependencies]

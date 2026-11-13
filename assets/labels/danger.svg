@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="112" viewBox="0 0 240 112">
+  <!-- A hazard tag, drawn at the size of the design page: 240 x 112 dots. Placeholders: {{name}}
+       is the word shouted across the tag, {{note}} the line under it. -->
+  <defs>
+    <!-- Hazard tape: diagonal stripes, half ink and half paper. A stripe has to stay twice as wide
+         as the head bleeds, or the band prints solid black. -->
+    <pattern id="hazard" width="20" height="20" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="20" height="20" fill="#ffffff"/>
+      <rect width="10" height="20" fill="#000000"/>
+    </pattern>
+    <clipPath id="inside">
+      <rect x="14" y="14" width="212" height="84"/>
+    </clipPath>
+  </defs>
+  <rect width="240" height="112" fill="#ffffff"/>
+  <!-- The band is a ring: the outer edge of the tag, with the inside of the frame cut out of it. -->
+  <path d="M0 0 H240 V112 H0 Z M14 14 H226 V98 H14 Z" fill="url(#hazard)" fill-rule="evenodd"/>
+  <!-- The alert mark: a black triangle with the bar and the dot of the sign knocked out of it, so
+       it reads as a warning rather than as a black blob. -->
+  <g transform="translate(16,41) scale(1.1)">
+    <path d="M13 0 L26 23 H0 Z" fill="#000000"/>
+    <path d="M11.3 5.6 h3.4 l-0.6 9.7 h-2.2 Z" fill="#ffffff"/>
+    <circle cx="13" cy="19.4" r="1.7" fill="#ffffff"/>
+  </g>
+  <g clip-path="url(#inside)">
+    <text x="140" y="66" text-anchor="middle" font-family="Arial" font-size="38" font-weight="bold" fill="#000000">{{name}}</text>
+    <text x="128" y="90" text-anchor="middle" font-family="Arial" font-size="15" fill="#000000">{{note}}</text>
+  </g>
+</svg>

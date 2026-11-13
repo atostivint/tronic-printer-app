@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use super::draw::{self, Rng};
 use super::label::{HERO_SHARED_MAX, Icon, Label, SAFETY_MARGIN};
 use super::presets;
+use super::svg;
 use super::text::{self, Align, FontChoice, TextOpts};
 use super::{CodeKind, CodeOpts};
 use crate::protocol::{Bitmap, WIDTH_DOTS};
@@ -1061,13 +1062,11 @@ fn label_address(ctx: &Ctx<'_>) -> Label {
         .line(&ctx.field(Theme::LabelAddress, "line2"))
 }
 
-fn label_gift(ctx: &Ctx<'_>) -> Label {
-    // A present tag: the name takes the tag, a heart under it, and "from …" only when there is a
-    // sender — a tag that prints "FROM" on its own is a form, not a present. The line is left out
-    // entirely when the field is empty, rather than reserved blank.
-    let from = ctx.field_or(Theme::LabelGift, "from", "");
-    let label = Label::new().hero_within(HERO_SHARED_MAX, &ctx.field(Theme::LabelGift, "to")).icon_big(Icon::Heart);
-    if from.is_empty() { label } else { label.sub(&format!("from {from}")) }
+fn label_gift(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A present tag, drawn from `assets/labels/gift.svg`: the name takes the tag, a heart and who
+    // it is from sit under it. The template is the design; this only says which field goes in
+    // which placeholder. An empty field prints its hint, so the tag always says where it is from.
+    svg_label(svg::GIFT, &ctx.field(Theme::LabelGift, "to"), &format!("from {}", ctx.field(Theme::LabelGift, "from")))
 }
 
 fn label_shelf(ctx: &Ctx<'_>) -> Label {
@@ -1133,11 +1132,11 @@ fn label_jar(ctx: &Ctx<'_>) -> Label {
     Label::new().hero(&ctx.field(Theme::LabelJar, "name")).sub(&date_of(ctx, Theme::LabelJar))
 }
 
-fn label_danger(ctx: &Ctx<'_>) -> Label {
-    // Hazard tape all the way round, then FRAGILE as big as the tag allows: the border says
-    // "careful" before the letters are close enough to read, and the note is the one line under
-    // it. The word is fixed, not a field: this tag is a warning, not a note.
-    Label::new().hazard(SAFETY_MARGIN, 2).hero("FRAGILE").sub(&ctx.field(Theme::LabelDanger, "note"))
+fn label_danger(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A hazard tag from `assets/labels/danger.svg`: hazard tape all the way round says "careful"
+    // before the letters are close enough to read. The word is fixed, not a field — this tag is a
+    // warning, not a note — and the field is the one line under it.
+    svg_label(svg::DANGER, "FRAGILE", &ctx.field(Theme::LabelDanger, "note"))
 }
 
 fn label_price(ctx: &Ctx<'_>) -> Label {
@@ -1184,6 +1183,60 @@ fn label_salt(ctx: &Ctx<'_>) -> Label {
 fn label_frozen(ctx: &Ctx<'_>) -> Label {
     // An oval, so the tag reads as a cut-out plaque in the freezer: contents, then the date.
     Label::new().oval(SAFETY_MARGIN).hero(&ctx.field(Theme::LabelFrozen, "name")).sub(&date_of(ctx, Theme::LabelFrozen))
+}
+
+/// `template` with its `{{name}}` and `{{note}}` placeholders filled in, rasterised as a tag. The
+/// text is XML-escaped first: a name like "Tom & Jerry" would otherwise make the template
+/// unreadable, and the tag would print nothing at all.
+fn svg_label(template: &str, name: &str, note: &str) -> Result<Bitmap, String> {
+    svg::label_svg(&template.replace("{{name}}", &svg::escape(name)).replace("{{note}}", &svg::escape(note)))
+}
+
+/// The first baseline of the receipt's rows, the step between two, and how many fit above the
+/// total. The text box can hold more lines than the paper shows, so the rest is dropped.
+const SVG_ROW_TOP: usize = 172;
+const SVG_ROW_STEP: usize = 32;
+const SVG_ROWS: usize = 8;
+/// Height of the receipt design, in dots: about 7.5 cm of roll.
+const SVG_RECEIPT_H: u32 = 600;
+
+/// One row of the receipt: the item against the left margin, its price against the right one, on
+/// the same baseline. Two `<text>` elements, because an SVG template has no table layout.
+fn svg_row(what: &str, price: Option<i64>, i: usize) -> String {
+    let y = SVG_ROW_TOP + i * SVG_ROW_STEP;
+    let price = price.map(money).unwrap_or_default();
+    format!(
+        concat!(
+            // `fill="black"`, not `fill="#000000"`: the `"#` of a six-digit hex colour closes an
+            // `r#"…"#` raw string early, so the file would not even lex.
+            r#"<text x="24" y="{y}" font-family="Courier New" font-size="22" fill="black">{what}</text>"#,
+            r#"<text x="360" y="{y}" text-anchor="end" font-family="Courier New" font-size="22" fill="black">{price}</text>"#
+        ),
+        y = y,
+        what = svg::escape(what),
+        price = price
+    )
+}
+
+/// The proof that the SVG engine draws a pocket ticket too: a receipt from
+/// `assets/tickets/receipt.svg`, the shop knocked out of a black band, one row per line of the text
+/// with the price at the end, and the amount they add up to.
+///
+/// It is deliberately not a [`Theme`]: the pocket themes still draw dot by dot and are migrated one
+/// at a time, so nothing in the app changes. Wiring it in needs an entry in [`Theme`] and in
+/// `jobspec::THEMES`.
+#[allow(dead_code)] // The proof hook: used by the tests and the sheet, not by a theme yet.
+fn svg_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    let store = ctx.field_or(Theme::Receipt, "store", "FRESH MART");
+    let mut total = 0;
+    let mut rows = String::new();
+    for (i, line) in ctx.lines().iter().take(SVG_ROWS).enumerate() {
+        let (what, price) = split_price(line);
+        total += price.unwrap_or(0);
+        rows.push_str(&svg_row(what.trim(), price, i));
+    }
+    let source = svg::RECEIPT.replace("{{store}}", &svg::escape(&store)).replace("{{lines}}", &rows).replace("{{total}}", &money(total));
+    svg::render_svg(&source, WIDTH_DOTS as u32, SVG_RECEIPT_H)
 }
 
 /// Draw `body` as `theme`. `base` is what the Plain theme uses (font, size, alignment…); the others
@@ -1254,7 +1307,7 @@ pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Resu
         Theme::Butthurt => forms::butthurt(&ctx),
         Theme::Cerfa => cerfa::cerfa(&ctx),
         Theme::LabelAddress => Ok(label_address(&ctx).finish()),
-        Theme::LabelGift => Ok(label_gift(&ctx).finish()),
+        Theme::LabelGift => label_gift(&ctx),
         Theme::LabelShelf => Ok(label_shelf(&ctx).finish()),
         Theme::LabelName => Ok(label_name(&ctx).finish()),
         Theme::LabelParcel => Ok(label_parcel(&ctx).finish()),
@@ -1263,7 +1316,7 @@ pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Resu
         Theme::LabelStamp => Ok(label_stamp(&ctx).finish()),
         Theme::LabelTicket => Ok(label_ticket(&ctx).finish()),
         Theme::LabelJar => Ok(label_jar(&ctx).finish()),
-        Theme::LabelDanger => Ok(label_danger(&ctx).finish()),
+        Theme::LabelDanger => label_danger(&ctx),
         Theme::LabelPrice => Ok(label_price(&ctx).finish()),
         Theme::LabelExlibris => Ok(label_exlibris(&ctx).finish()),
         Theme::LabelFinancial => Ok(label_financial(&ctx).finish()),
@@ -2333,12 +2386,12 @@ mod tests {
     /// The design page of a tag is 112 rows tall, and a stack taller than that loses its last
     /// rows (`Label::finish`). Each theme's stack is measured before it is turned, so a new line
     /// cannot silently cut the bottom of a tag — and a framed tag keeps a few blank rows inside
-    /// its frame.
+    /// its frame. The two tags drawn from an SVG template (`label-gift`, `label-danger`) are not
+    /// stacked at all: their design is the file, so there is no stack to measure.
     #[test]
     fn every_label_theme_fits_on_its_tag() {
-        let tags: [(Theme, fn(&Ctx<'_>) -> Label); 17] = [
+        let tags: [(Theme, fn(&Ctx<'_>) -> Label); 15] = [
             (Theme::LabelAddress, label_address),
-            (Theme::LabelGift, label_gift),
             (Theme::LabelShelf, label_shelf),
             (Theme::LabelName, label_name),
             (Theme::LabelParcel, label_parcel),
@@ -2347,7 +2400,6 @@ mod tests {
             (Theme::LabelStamp, label_stamp),
             (Theme::LabelTicket, label_ticket),
             (Theme::LabelJar, label_jar),
-            (Theme::LabelDanger, label_danger),
             (Theme::LabelPrice, label_price),
             (Theme::LabelExlibris, label_exlibris),
             (Theme::LabelFinancial, label_financial),
@@ -2394,6 +2446,12 @@ mod tests {
                 let img = image::GrayImage::from_fn(WIDTH_DOTS as u32, b.height as u32, |x, y| image::Luma([if b.get(x as usize, y as usize) { 20 } else { 244 }]));
                 img.save(format!("{dir}/{}-blank.png", theme.id())).unwrap();
             }
+        }
+        // The SVG engine's own pocket ticket: it is not a theme yet (see `svg_ticket`), so it is
+        // written here to be looked at with the rest.
+        if let Ok(t) = svg_ticket(&Ctx::new(Theme::Receipt.sample(), &Fields::new())) {
+            let img = image::GrayImage::from_fn(t.width as u32, t.height as u32, |x, y| image::Luma([if t.get(x as usize, y as usize) { 20 } else { 244 }]));
+            img.save(format!("{dir}/svg-receipt.png")).unwrap();
         }
     }
 
