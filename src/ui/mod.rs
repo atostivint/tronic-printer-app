@@ -874,49 +874,8 @@ fn ticket_family(s: &App) -> Option<Family> {
 const PILL_W: f32 = 158.0;
 const PILL_H: f32 = 28.0;
 
-/// Where the pair sat on the case before it went to the stage's foot: the pill's left edge (the old
-/// `PILL_X`) and the key's top (the old `KEY_Y`), from `a902df5`. The two travel together now, so
-/// these are the travelling row's top-left corner: the pair lands where it always did.
-const KEY_X: f32 = 58.0;
-const KEY_Y: f32 = 146.0;
 /// The gap between the pill and the key inside that row.
 const CONTROLS_GAP: f32 = 10.0;
-/// Below this scale the case is too small to wear the pair legibly (a long ticket shrinks it):
-/// they stand beside it, at full size, instead.
-const KEY_ON_CASE_MIN: f32 = 0.85;
-/// How far the pair stands from the case when it is beside it.
-const KEY_BESIDE_GAP: f32 = 12.0;
-
-/// The travelling row's own width at full size.
-fn controls_w() -> f32 {
-    PILL_W + CONTROLS_GAP + PRINT_W
-}
-
-/// Where the controls go in the stage: the top-left corner of their row, and the scale to draw it
-/// at. On the case at `KEY_X`/`KEY_Y`, scaled with it, while the case can wear them; otherwise
-/// beside it at full size on its left — and never outside the stage. `None` until the stage has
-/// been laid out once. A label printer has its controls in the flow under its turned case
-/// (`label_controls`), so this is the pocket stage's own placement.
-fn controls_place(stage_w: Option<f32>, drop_h: Option<f32>, k: f32, turned: bool) -> Option<(f32, f32, f32)> {
-    let (stage_w, drop_h) = (stage_w?, drop_h?);
-    let w = stage_w - 2.0 * STAGE_PAD;
-    let case_left = w / 2.0 - MACHINE_W * k / 2.0;
-    let case_top = drop_h - MACHINE_H * k;
-    let (x, y, scale) = if !turned && k >= KEY_ON_CASE_MIN {
-        (case_left + KEY_X * k, case_top + KEY_Y * k, k)
-    } else {
-        // Beside the case: full size, the middle of its front, its foot clear of the stage's edge.
-        // A turned ticket has its case on the right (the group turns anticlockwise), so the left
-        // is free for them there too.
-        let x = case_left - KEY_BESIDE_GAP - controls_w();
-        let y = drop_h - (MACHINE_H - SLIT_FRONT) * k / 2.0 - PRINT_H / 2.0;
-        (x, y, 1.0)
-    };
-    // Never outside the stage, whatever the window: the pair stays whole and reachable.
-    let max_x = (w - controls_w() * scale - 4.0).max(4.0);
-    let max_y = (drop_h - PRINT_H * scale - 4.0).max(4.0);
-    Some((x.clamp(4.0, max_x), y.clamp(4.0, max_y), scale))
-}
 
 /// The Print key. On the case its disabled face is a light grey with dark lettering (the palette's
 /// dim is made for dark panels and vanishes on the white shell); beside the case, on the stage's
@@ -1212,29 +1171,18 @@ fn status_pill(s: &App) -> El {
         .help(help)
 }
 
-/// The machine's controls, as one row: the connection pill and then the Print key. The row is
-/// out of the flow, placed over the stage by `controls_place`: on the case while it is big enough
-/// to wear it, beside the case at full size once a long ticket has shrunk it. The same key
-/// covers both places, so Rune glides the pair from one to the other instead of jumping; a label
-/// printer's controls are built by `label_controls` instead, under its turned case.
-fn print_controls(s: &App, stage_w: Option<f32>, drop_h: Option<f32>, k: f32, turned: bool) -> Option<El> {
-    let (x, y, scale) = controls_place(stage_w, drop_h, k, turned)?;
-    let on_case = !turned && k >= KEY_ON_CASE_MIN;
-    let label = if s.printing.is_busy() { "Printing…" } else { "Print" };
-    let mut r = row()
-        .key("stage-controls")
-        .absolute(x, y)
-        .h(PRINT_H)
+/// The connection pill and the Print key as a plain footer row under the stage: pill on the left,
+/// key on the right. No absolute placement, no scaling with the case.
+fn print_footer(s: &App) -> El {
+    let label = if s.printing.is_busy() { "Printing." } else { "Print" };
+    row()
+        .key("stage-footer")
+        .w_full()
         .gap(CONTROLS_GAP)
         .center_y()
-        .motion(motion::GLIDE)
+        .justify_between()
         .child(status_pill(s))
-        .child(hero_button(s, label.to_string(), on_case));
-    if scale < 0.999 {
-        // Scaled with the case, its top-left stays where `controls_place` put it.
-        r = r.scale(scale).origin(0.0, 0.0);
-    }
-    Some(r)
+        .child(hero_button(s, label.to_string(), false))
 }
 
 /// The machine's controls on a label stage: the connection pill and then the Print key, upright
@@ -1636,9 +1584,9 @@ fn label_stage_is_side_by_side(label: bool) -> bool {
 
 /// Whether the label stage builds the machine's controls itself, in the flow under its turned case
 /// (`label_controls`). The pair is built exactly once: a label stage draws it in the flow and the
-/// stage overlay (`print_controls`) is skipped, or the stage is a pocket one and the overlay is the
-/// pair. A label printer with no sheet yet is drawn as the pocket layout — no label stage is built
-/// at all — so the overlay is then its only pair and must stay.
+/// footer row (`print_footer`) under the scene is skipped, or the stage is a pocket one and the
+/// footer row is the pair. A label printer with no sheet yet is drawn as the pocket layout — no
+/// label stage is built at all — so the footer row is then its only pair and must stay.
 fn label_stage_draws_controls(label: bool, has_paper: bool) -> bool {
     label_stage_is_side_by_side(label) && has_paper
 }
@@ -1709,8 +1657,8 @@ fn slit_x_w(label: bool) -> (f32, f32) {
 /// The printer as it looks on the desk: a soft white cube with the paper leaving a slit across its
 /// top, one lamp low on the front (green when connected, amber while working or connecting, red
 /// when off) and a USB-C port on the side. Its controls (the connection pill and the Print key)
-/// are drawn over the stage by `print_controls`: on this front while the case is big, beside it
-/// once a long ticket has shrunk it. The ticket stands above it and runs into the slit.
+/// are now a full-width footer row under the scene (`print_footer`), no longer drawn over the
+/// stage on this front or beside a shrunk case. The ticket stands above it and runs into the slit.
 fn printer_body(s: &App, armed: bool) -> El {
     let light = match &s.link {
         Link::Online(_) if s.printing.is_busy() => amber(),
@@ -1757,8 +1705,8 @@ fn printer_body(s: &App, armed: bool) -> El {
                 .child(rim(w - 40.0)),
         );
     }
-    // No controls are built here: the pair is drawn over the stage (`print_controls`), so a long
-    // ticket that scales the case can hand it to the side at full size. Only the lamp stays as the
+    // No controls are built here: the pair now lives in a footer row under the scene (`print_footer`),
+    // so a long ticket no longer hands it to the side. Only the lamp stays as the
     // case's live part.
     let lamp = if label {
         let mut ring = el()
@@ -2137,17 +2085,12 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
             let max_text = ((w - tw) / 2.0 - GHOST_GAP - GHOST_EDGE - 2.0 * GHOST_PAD_X - 1.0).min(GHOST_TEXT_W);
             let talk = Talk::new(&line, typing, max_text);
             let stack = (talk.w.max(GHOST_BODY_W), talk.h + GHOST_TAIL_GAP + GHOST_BODY_H);
-            // TK's room: the window under the top bar, the Print key cut out of it. The key's
-            // rectangle comes from the same `controls_place` the overlay draws itself from, so
-            // the two agree to the point, then goes with the stage into window points.
+            // TK's room: the window under the top bar. The Print key no longer overlays the stage
+            // (it lives in the footer row `print_footer`), so no rectangle is cut out of the room;
+            // it goes with the stage into window points.
             let room = Room {
                 rect: (0.0, top, ww, (wh - top).max(0.0)),
-                print: controls_place(stage_w, drop_h, k, turned).map(|(x, y, scale)| {
-                    // The pair is drawn scaled about the row's top-left (`print_controls`), and
-                    // the key hangs at the row's right end.
-                    let scale = if scale < 0.999 { scale } else { 1.0 };
-                    (x + (controls_w() - PRINT_W) * scale + sx, y + sy, PRINT_W * scale, PRINT_H * scale)
-                }),
+                print: None,
             };
             // The resting spots are the stage's own (the ticket and the case stand there); they
             // are carried out into the room, where a spot already inside it — every one of them,
@@ -2174,16 +2117,11 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
             });
         }
     }
-    // The pill and the key travel as one row: on the case while it can wear them, beside it once a
+// The pill and the key travel as one row: on the case while it can wear them, beside it once a
     // long ticket has shrunk it. The row keeps its key across both places, so Rune glides the pair
     // from one to the other instead of jumping. A label stage builds its controls in the flow under
     // the turned case (`label_controls`), where they never turn, so the overlay is not added there:
     // doing so would draw the pill and the Print key twice on the same stage.
-    if !side_by_side {
-        if let Some(controls) = print_controls(s, stage_w, drop_h, k, turned) {
-            drop_zone = drop_zone.child(controls);
-        }
-    }
     if armed {
         // A picture lands on the preview; a theme tile dressed the text and prints it.
         let what = if s.drag.as_ref().is_some_and(|d| d.theme.is_some()) { "Let go to print" } else { "Let go to preview" };
@@ -2216,6 +2154,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     // the 600 pt printer case, the turned label pair — and the row, which cannot shrink the three
     // fixed columns, grew past the window and had the settings column clipped at its right edge.
     let mut out = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).gap(10.0).child(stage);
+    if !side_by_side {
+        out = out.child(print_footer(s));
+    }
     if s.printing.is_busy() {
         out = out.child(Progress::new(Some(s.printing.progress())).build(kit()));
     }
@@ -2499,44 +2440,6 @@ mod tests {
     }
 
     #[test]
-    fn the_controls_sit_on_the_big_case_and_beside_the_small_one() {
-        let (stage, dh) = (Some(1140.0), Some(700.0));
-        let w = 1140.0 - 2.0 * STAGE_PAD;
-        // A full-size case wears the pair at the pill's old corner.
-        let (x, y, scale) = controls_place(stage, dh, 1.0, false).expect("a laid-out stage has a place");
-        let case = (w / 2.0 - MACHINE_W / 2.0, 700.0 - MACHINE_H);
-        assert!((scale - 1.0).abs() < 1e-6, "full size on a full case: {scale}");
-        assert!((x - (case.0 + KEY_X)).abs() < 1e-3, "not on the case's left front: {x}");
-        assert!((y - (case.1 + KEY_Y)).abs() < 1e-3, "not on the case's front: {y}");
-        // Half a case is too small: the pair stands beside it, at full size, on its left.
-        let (x, y, scale) = controls_place(stage, dh, 0.5, false).expect("a laid-out stage has a place");
-        let case_left = w / 2.0 - MACHINE_W * 0.5 / 2.0;
-        assert!((scale - 1.0).abs() < 1e-6, "shrunk beside the case: {scale}");
-        assert!(x + controls_w() <= case_left, "the pair runs into the case: {x}");
-        assert!(y > 0.0 && y + PRINT_H < 700.0, "the pair is off the stage: {y}");
-        // The threshold is the case's own: 0.85 still wears them, 0.84 does not.
-        assert!(controls_place(stage, dh, 0.85, false).is_some_and(|(.., s)| s < 0.999));
-        assert!(controls_place(stage, dh, 0.84, false).is_some_and(|(.., s)| (s - 1.0).abs() < 1e-6));
-        // Whatever the window and the ticket, the pair stays whole inside the stage.
-        for stage_w in [700.0, 900.0, 1140.0, 1400.0] {
-            for drop_h in [200.0, 320.0, 500.0, 800.0] {
-                for k in [0.25, 0.5, 0.84, 0.85, 0.95, 1.0] {
-                    for turned in [false, true] {
-                        let (x, y, scale) = controls_place(Some(stage_w), Some(drop_h), k, turned).expect("a place");
-                        let w = stage_w - 2.0 * STAGE_PAD;
-                        assert!(x >= 0.0 && y >= 0.0, "{stage_w}x{drop_h} k{k}: off the top-left ({x}, {y})");
-                        assert!(x + controls_w() * scale <= w + 1e-3, "{stage_w}x{drop_h} k{k}: past the right edge");
-                        assert!(y + PRINT_H * scale <= drop_h + 1e-3, "{stage_w}x{drop_h} k{k}: past the bottom");
-                    }
-                }
-            }
-        }
-        // Before the first layout there is no place to put them: the row is not built yet.
-        assert_eq!(controls_place(None, dh, 1.0, false), None);
-        assert_eq!(controls_place(stage, None, 1.0, false), None);
-    }
-
-    #[test]
     fn a_label_has_a_short_slit() {
         // The label case takes one label in its slot, so its slot is 160 wide and centred in the
         // picture where the pocket case's runs nearly the whole top: the band of paper, the bare
@@ -2596,7 +2499,7 @@ mod tests {
         // The pair is narrower than a full stage: it stands there whole, nothing clipped.
         let w = 1140.0 - 2.0 * STAGE_PAD;
         assert!(label_pair_w(sheet_w) <= w, "the pair runs off the stage: {}", label_pair_w(sheet_w));
-        assert!(controls_w() <= label_pair_w(sheet_w), "the controls are wider than the pair: {}", controls_w());
+        // The pair moved to a full-width footer row under the scene, so its width no longer has to fit beside the label.
     }
 
     #[test]
@@ -2655,21 +2558,6 @@ mod tests {
         assert_eq!(preview_w(&s), render::PREVIEW_WIDTH as f32, "a pocket preview keeps its usual width");
         let ticket_h = s.ticket_height();
         assert!(ticket_h > MACHINE_H - SLIT_FRONT, "a pocket ticket stands above its case: {ticket_h}");
-        // A pocket stage has no shift to carry (`controls_place` owns the pocket layout only), so
-        // the pair lands where it always has: on the front of the centred case while it can wear it ...
-        let (stage, dh) = (Some(1140.0), Some(700.0));
-        let w = 1140.0 - 2.0 * STAGE_PAD;
-        let case_left = w / 2.0 - MACHINE_W / 2.0;
-        let (x, y, scale) = controls_place(stage, dh, 1.0, false).expect("a laid-out stage has a place");
-        assert!((scale - 1.0).abs() < 1e-6, "full size on a full case: {scale}");
-        assert!((x - (case_left + KEY_X)).abs() < 1e-3, "not on the centred case's front: {x}");
-        assert!((y - (700.0 - MACHINE_H + KEY_Y)).abs() < 1e-3, "not on the case's front: {y}");
-        // ... and beside its left, at full size, once a long ticket has shrunk it.
-        let (x, y, scale) = controls_place(stage, dh, 0.5, false).expect("a laid-out stage has a place");
-        let small_case = w / 2.0 - MACHINE_W * 0.5 / 2.0;
-        assert!((scale - 1.0).abs() < 1e-6, "shrunk beside the case: {scale}");
-        assert!(x + controls_w() <= small_case, "the pair runs into the case: {x}");
-        assert!(y > 0.0 && y + PRINT_H < 700.0, "the pair is off the stage: {y}");
     }
 
     /// The ticket of a stage with a drawer closed at 1180 pt: 384 wide, standing nearly the whole
