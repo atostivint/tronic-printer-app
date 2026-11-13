@@ -22,7 +22,7 @@ mod world;
 use std::collections::BTreeMap;
 
 use super::draw::{self, Rng};
-use super::label::{Icon, Label};
+use super::label::{Icon, Label, SAFETY_MARGIN};
 use super::presets;
 use super::text::{self, Align, FontChoice, TextOpts};
 use super::{CodeKind, CodeOpts};
@@ -227,13 +227,17 @@ pub enum Theme {
     LabelDanger,
     LabelPrice,
     LabelExlibris,
+    LabelFinancial,
+    LabelSoy,
+    LabelSalt,
+    LabelFrozen,
 }
 
 const NO_FIELDS: &[Field] = &[];
 
 impl Theme {
     /// The themes built into the program; themes from files come after them in [`Theme::all`].
-    pub const BUILTIN: [Theme; 58] = [
+    pub const BUILTIN: [Theme; 62] = [
         Theme::Plain,
         Theme::Receipt,
         Theme::Diner,
@@ -292,6 +296,10 @@ impl Theme {
         Theme::LabelDanger,
         Theme::LabelPrice,
         Theme::LabelExlibris,
+        Theme::LabelFinancial,
+        Theme::LabelSoy,
+        Theme::LabelSalt,
+        Theme::LabelFrozen,
     ];
 
     /// Every theme: the built-in ones, then those loaded from the themes folder.
@@ -305,6 +313,7 @@ impl Theme {
         match self {
             Theme::LabelAddress | Theme::LabelGift | Theme::LabelShelf | Theme::LabelName | Theme::LabelParcel | Theme::LabelFreezer | Theme::LabelPlant | Theme::LabelStamp | Theme::LabelTicket => Target::Label,
             Theme::LabelJar | Theme::LabelDanger | Theme::LabelPrice | Theme::LabelExlibris => Target::Label,
+            Theme::LabelFinancial | Theme::LabelSoy | Theme::LabelSalt | Theme::LabelFrozen => Target::Label,
             _ => Target::Pocket,
         }
     }
@@ -371,6 +380,10 @@ impl Theme {
             Theme::LabelDanger => "label-danger",
             Theme::LabelPrice => "label-price",
             Theme::LabelExlibris => "label-exlibris",
+            Theme::LabelFinancial => "label-financial",
+            Theme::LabelSoy => "label-soy",
+            Theme::LabelSalt => "label-salt",
+            Theme::LabelFrozen => "label-frozen",
         }
     }
 
@@ -440,6 +453,10 @@ impl Theme {
             Theme::LabelDanger => "Danger",
             Theme::LabelPrice => "Price tag",
             Theme::LabelExlibris => "Ex libris",
+            Theme::LabelFinancial => "Financial data",
+            Theme::LabelSoy => "Soy sauce",
+            Theme::LabelSalt => "Salt",
+            Theme::LabelFrozen => "Frozen",
         }
     }
 
@@ -505,6 +522,10 @@ impl Theme {
             Theme::LabelDanger => "A hazard-striped tag that shouts FRAGILE",
             Theme::LabelPrice => "A price tag with a punched hole and the price set big",
             Theme::LabelExlibris => "A bookplate: EX LIBRIS, and the owner in big letters",
+            Theme::LabelFinancial => "A financial line: the amount big, an arrow, the note in a band",
+            Theme::LabelSoy => "A soy sauce bottle tag with a printed corner ornament",
+            Theme::LabelSalt => "A salt label in a dashed frame, the date in a band",
+            Theme::LabelFrozen => "An oval frozen-food tag: the name big, the date under it",
         }
     }
 
@@ -520,6 +541,7 @@ impl Theme {
             Theme::Terminal | Theme::DotMatrix | Theme::Label | Theme::Telegram | Theme::PunchCard | Theme::Poster | Theme::Codes => Family::Retro,
             Theme::LabelAddress | Theme::LabelGift | Theme::LabelShelf | Theme::LabelName | Theme::LabelParcel | Theme::LabelFreezer | Theme::LabelPlant | Theme::LabelStamp | Theme::LabelTicket => Family::Labels,
             Theme::LabelJar | Theme::LabelDanger | Theme::LabelPrice | Theme::LabelExlibris => Family::Labels,
+            Theme::LabelFinancial | Theme::LabelSoy | Theme::LabelSalt | Theme::LabelFrozen => Family::Labels,
         })
     }
 
@@ -609,6 +631,11 @@ impl Theme {
         const F_LABEL_DANGER: &[Field] = &[f("note", "Note", "Do not drop")];
         const F_LABEL_PRICE: &[Field] = &[f("price", "Price", "12.50"), f("note", "Note", "Aged cheese")];
         const F_LABEL_EXLIBRIS: &[Field] = &[f("name", "Owner", "Alex Dupont")];
+        // Two parts on these: a 14 mm tag holds a big line and one line of detail, nothing more.
+        const F_LABEL_FINANCIAL: &[Field] = &[f("title", "Amount", "42.00"), f("note", "Note", "PAID IN FULL")];
+        const F_LABEL_SOY: &[Field] = &[f("name", "Name", "SOY SAUCE"), f("date", "Date", "today")];
+        const F_LABEL_SALT: &[Field] = &[f("name", "Name", "SEA SALT"), f("date", "Date", "today")];
+        const F_LABEL_FROZEN: &[Field] = &[f("name", "Name", "GREEN PEAS"), f("date", "Date", "today")];
         match self {
             Theme::Custom(i) => custom::get(i).map_or(NO_FIELDS, |c| c.fields),
             Theme::Receipt => RECEIPT,
@@ -660,6 +687,10 @@ impl Theme {
             Theme::LabelDanger => F_LABEL_DANGER,
             Theme::LabelPrice => F_LABEL_PRICE,
             Theme::LabelExlibris => F_LABEL_EXLIBRIS,
+            Theme::LabelFinancial => F_LABEL_FINANCIAL,
+            Theme::LabelSoy => F_LABEL_SOY,
+            Theme::LabelSalt => F_LABEL_SALT,
+            Theme::LabelFrozen => F_LABEL_FROZEN,
             _ => NO_FIELDS,
         }
     }
@@ -748,6 +779,10 @@ Snack stealing 5",
             Theme::LabelDanger => "Do not drop. This way up.",
             Theme::LabelPrice => "12.50\nAged cheese",
             Theme::LabelExlibris => "Alex Dupont",
+            Theme::LabelFinancial => "Financial data\n*Very important",
+            Theme::LabelSoy => "SOY SAUCE\n29/05/2026",
+            Theme::LabelSalt => "SALT\n29/05/2026",
+            Theme::LabelFrozen => "Frozen meat\n29/05/2026",
         }
     }
 
@@ -1004,7 +1039,7 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// The thirteen label tags: 14 × 30 mm, so they are stacked at the tag printer's own width (112 ×
+/// The seventeen label tags: 14 × 30 mm, so they are stacked at the tag printer's own width (112 ×
 /// 240 dots, see [`Label`]) instead of on a [`Page`]. Only the fields are drawn: a tag has room
 /// for a few short lines and nothing else. They read their fields through [`Ctx::field`], like
 /// the pocket themes, so an empty field shows its hint and `today` becomes the date.
@@ -1042,7 +1077,7 @@ fn label_shelf(ctx: &Ctx<'_>) -> Label {
     // The name is knocked out of a black band: a tag is read from a shelf, at a glance, and white
     // on black wins over a small line of type. The date goes through `date_of` so the empty field
     // prints today's date rather than the word "today", and a star says it is a maker's label.
-    Label::new().band(&ctx.field(Theme::LabelShelf, "name")).line(&date_of(ctx, Theme::LabelShelf)).icon(Icon::Star)
+    Label::new().band(&ctx.field(Theme::LabelShelf, "name"), SAFETY_MARGIN).line(&date_of(ctx, Theme::LabelShelf)).icon(Icon::Star)
 }
 
 fn label_name(ctx: &Ctx<'_>) -> Label {
@@ -1063,11 +1098,11 @@ fn label_parcel(ctx: &Ctx<'_>) -> Label {
     // has no line of its own: the name and the address under it already say where it goes, and
     // the third line would run into the inner frame.
     Label::new()
-        .frame(2, 3)
-        .frame(6, 1)
+        .frame(SAFETY_MARGIN, 3)
+        .frame(SAFETY_MARGIN + 4, 1)
         .line(&ctx.field(Theme::LabelParcel, "to"))
         .line(&ctx.field(Theme::LabelParcel, "address"))
-        .band(&ctx.field(Theme::LabelParcel, "note"))
+        .band(&ctx.field(Theme::LabelParcel, "note"), SAFETY_MARGIN)
 }
 
 fn label_freezer(ctx: &Ctx<'_>) -> Label {
@@ -1087,7 +1122,7 @@ fn label_stamp(ctx: &Ctx<'_>) -> Label {
     // first, and the post's name is fixed: it changes with the stamp, not with what was typed.
     // The note is the one line the sender gets.
     Label::new()
-        .perforated(0, 3)
+        .perforated(SAFETY_MARGIN, 3)
         .big(&ctx.field(Theme::LabelStamp, "value"))
         .line("TRONIC POST")
         .line(&ctx.field(Theme::LabelStamp, "note"))
@@ -1100,7 +1135,7 @@ fn label_ticket(ctx: &Ctx<'_>) -> Label {
     // event wrapped. It is read back from the parts: the rows above the gap, plus the blank rows
     // that centre them.
     let event = ctx.field(Theme::LabelTicket, "event");
-    let mut label = Label::new().double_frame(0, 2, 1).line(&event).gap(2);
+    let mut label = Label::new().double_frame(SAFETY_MARGIN, 2, 1).line(&event).gap(2);
     let head = label.stack_height();
     label = label.big(&ctx.field(Theme::LabelTicket, "seat")).line(&ctx.field(Theme::LabelTicket, "serial"));
     let top = crate::render::label::LABEL_PAGE_H.saturating_sub(label.stack_height()) / 2;
@@ -1111,13 +1146,13 @@ fn label_jar(ctx: &Ctx<'_>) -> Label {
     // A hairline frame, then the contents knocked out of a black band: a jar on a shelf is read
     // from its band at arm's length, and the date under it is what has to be read closely. The
     // date goes through `date_of` so an empty field prints today's date, not the word "today".
-    Label::new().frame(2, 1).band(&ctx.field(Theme::LabelJar, "name")).line(&date_of(ctx, Theme::LabelJar))
+    Label::new().frame(SAFETY_MARGIN, 2).band(&ctx.field(Theme::LabelJar, "name"), SAFETY_MARGIN).line(&date_of(ctx, Theme::LabelJar))
 }
 
 fn label_danger(ctx: &Ctx<'_>) -> Label {
     // Hazard tape all the way round, then the word big: the border says "careful" before the
     // letters are close enough to read, and the note is the one line that says what to do.
-    Label::new().hazard(2).big("FRAGILE").line(&ctx.field(Theme::LabelDanger, "note"))
+    Label::new().hazard(SAFETY_MARGIN, 2).big("FRAGILE").line(&ctx.field(Theme::LabelDanger, "note"))
 }
 
 fn label_price(ctx: &Ctx<'_>) -> Label {
@@ -1129,7 +1164,48 @@ fn label_price(ctx: &Ctx<'_>) -> Label {
 fn label_exlibris(ctx: &Ctx<'_>) -> Label {
     // Two hairline brackets in each corner are what a bookplate is printed with; `EX LIBRIS` is
     // fixed, like an issuer's name, and the owner is the one thing set big.
-    Label::new().corner_ornaments(10).line("EX LIBRIS").big(&ctx.field(Theme::LabelExlibris, "name"))
+    Label::new().corner_ornaments(SAFETY_MARGIN, 10).line("EX LIBRIS").big(&ctx.field(Theme::LabelExlibris, "name"))
+}
+
+fn label_financial(ctx: &Ctx<'_>) -> Label {
+    // The amount is what the tag is read for; the arrow then points to what the band says about
+    // it. An arrow is a decoration, drawn over the stack, and its head spans 13 rows: the two
+    // parts are separated by a row more than that and the row is read back from the centring,
+    // like the ticket's tear line. A fixed row would cut through either the amount or the band as
+    // soon as one of them wrapped.
+    const ARROW_ROOM: usize = 14;
+    let mut label = Label::new().big(&ctx.field(Theme::LabelFinancial, "title"));
+    let head = label.stack_height();
+    label = label.gap(ARROW_ROOM).band(&ctx.field(Theme::LabelFinancial, "note"), SAFETY_MARGIN);
+    let top = crate::render::label::LABEL_PAGE_H.saturating_sub(label.stack_height()) / 2;
+    // The gap's first row plus six: the head extends five rows above the shaft's row and seven
+    // from it, so the shaft sits one row down in the fourteen rows of paper.
+    label.arrow(top + head + 6)
+}
+
+fn label_soy(ctx: &Ctx<'_>) -> Label {
+    // A soy sauce bottle tag: the printed brackets of a bottle label in each corner (the same
+    // ornament as a bookplate), the contents big, and the date under it. `date_of` turns the empty
+    // field's "today" into the day it was bottled, never the word.
+    Label::new()
+        .corner_ornaments(SAFETY_MARGIN, 10)
+        .big(&ctx.field(Theme::LabelSoy, "name"))
+        .line(&date_of(ctx, Theme::LabelSoy))
+}
+
+fn label_salt(ctx: &Ctx<'_>) -> Label {
+    // A dashed frame reads as a pantry note rather than as a card: the name big, then the date
+    // knocked out of a band, which is what is read closely when the jar is opened.
+    Label::new()
+        .dashed_frame(SAFETY_MARGIN, 5)
+        .big(&ctx.field(Theme::LabelSalt, "name"))
+        .band(&date_of(ctx, Theme::LabelSalt), SAFETY_MARGIN)
+}
+
+fn label_frozen(ctx: &Ctx<'_>) -> Label {
+    // An oval, so the tag reads as a cut-out plaque in the freezer; the contents big, the date
+    // under it, from `date_of` so an empty field prints the day, not "today".
+    Label::new().oval(SAFETY_MARGIN).big(&ctx.field(Theme::LabelFrozen, "name")).line(&date_of(ctx, Theme::LabelFrozen))
 }
 
 /// Draw `body` as `theme`. `base` is what the Plain theme uses (font, size, alignment…); the others
@@ -1212,6 +1288,10 @@ pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Resu
         Theme::LabelDanger => Ok(label_danger(&ctx).finish()),
         Theme::LabelPrice => Ok(label_price(&ctx).finish()),
         Theme::LabelExlibris => Ok(label_exlibris(&ctx).finish()),
+        Theme::LabelFinancial => Ok(label_financial(&ctx).finish()),
+        Theme::LabelSoy => Ok(label_soy(&ctx).finish()),
+        Theme::LabelSalt => Ok(label_salt(&ctx).finish()),
+        Theme::LabelFrozen => Ok(label_frozen(&ctx).finish()),
     };
     // A theme with no frame of its own (the ransom note is only cut-out letters) cannot draw
     // anything from an empty body: keep a blank slip of paper rather than losing the preview to
@@ -2034,6 +2114,10 @@ mod tests {
         ("label-danger", &["body", "note"]),
         ("label-price", &["body", "price", "note"]),
         ("label-exlibris", &["body", "name"]),
+        ("label-financial", &["body", "title", "note"]),
+        ("label-soy", &["body", "name", "date"]),
+        ("label-salt", &["body", "name", "date"]),
+        ("label-frozen", &["body", "name", "date"]),
     ];
 
     #[test]
@@ -2126,19 +2210,23 @@ mod tests {
         ("review", 1664398858816121111u64),
         ("butthurt", 1585592716799628910u64),
         ("cerfa", 10621866582067200033u64),
-        ("label-address", 14049304303386257252u64),
-        ("label-gift", 9651342432190067842u64),
-        ("label-shelf", 7534704996400167922u64),
-        ("label-name", 6322990078845076935u64),
-        ("label-parcel", 4008506113895237870u64),
-        ("label-freezer", 6518556564208435762u64),
-        ("label-plant", 9462224830841198731u64),
-        ("label-stamp", 18257134441716635458u64),
-        ("label-ticket", 6832856182836060444u64),
-        ("label-jar", 15896401394085283378u64),
-        ("label-danger", 7318467701790010112u64),
-        ("label-price", 2580617595777379273u64),
-        ("label-exlibris", 5729244011795921679u64),
+        ("label-address", 15324087031523241669u64),
+        ("label-gift", 417685122303151965u64),
+        ("label-shelf", 12379217341183771306u64),
+        ("label-name", 3120246189528194990u64),
+        ("label-parcel", 17471586947290520962u64),
+        ("label-freezer", 1092845247399999409u64),
+        ("label-plant", 13654905363417721893u64),
+        ("label-stamp", 3223122705143575457u64),
+        ("label-ticket", 4330081028155127456u64),
+        ("label-jar", 11359520607761431698u64),
+        ("label-danger", 9097119919540181257u64),
+        ("label-price", 1642691996894933005u64),
+        ("label-exlibris", 738804920757526031u64),
+        ("label-financial", 11840933870945712687u64),
+        ("label-soy", 16730276346156443383u64),
+        ("label-salt", 2996540773897478847u64),
+        ("label-frozen", 10926913569229663151u64),
     ];
 
     #[test]
@@ -2177,7 +2265,7 @@ mod tests {
 
     #[test]
     fn the_golden_table_covers_every_builtin_theme() {
-        // One entry per built-in theme: the pocket tickets (384 dots wide) and the thirteen label
+        // One entry per built-in theme: the pocket tickets (384 dots wide) and the seventeen label
         // tags (112 × 240). A change to either renderer has to be acknowledged here.
         assert_eq!(GOLDEN.len(), Theme::BUILTIN.len(), "GOLDEN must have one entry per built-in theme");
         for theme in Theme::BUILTIN {
@@ -2205,6 +2293,10 @@ mod tests {
             Theme::LabelDanger,
             Theme::LabelPrice,
             Theme::LabelExlibris,
+            Theme::LabelFinancial,
+            Theme::LabelSoy,
+            Theme::LabelSalt,
+            Theme::LabelFrozen,
         ];
         for theme in Theme::BUILTIN {
             let want = if labels.contains(&theme) { Target::Label } else { Target::Pocket };
@@ -2219,7 +2311,7 @@ mod tests {
     }
 
     #[test]
-    fn the_label_printer_has_its_own_thirteen_themes() {
+    fn the_label_printer_has_its_own_seventeen_themes() {
         let tags = [
             Theme::LabelAddress,
             Theme::LabelGift,
@@ -2234,11 +2326,15 @@ mod tests {
             Theme::LabelDanger,
             Theme::LabelPrice,
             Theme::LabelExlibris,
+            Theme::LabelFinancial,
+            Theme::LabelSoy,
+            Theme::LabelSalt,
+            Theme::LabelFrozen,
         ];
         assert_eq!(themes_for(Target::Label), tags);
-        assert_eq!(tags.len(), 13, "thirteen tags, one for each label theme");
+        assert_eq!(tags.len(), 17, "seventeen tags, one for each label theme");
         let pocket = themes_for(Target::Pocket);
-        assert_eq!(pocket.len(), Theme::all().len() - 13, "the thirteen tags are the only label themes");
+        assert_eq!(pocket.len(), Theme::all().len() - 17, "the seventeen tags are the only label themes");
         assert!(pocket.contains(&Theme::Plain));
     }
 
@@ -2262,7 +2358,7 @@ mod tests {
     /// its frame.
     #[test]
     fn every_label_theme_fits_on_its_tag() {
-        let tags: [(Theme, fn(&Ctx<'_>) -> Label); 13] = [
+        let tags: [(Theme, fn(&Ctx<'_>) -> Label); 17] = [
             (Theme::LabelAddress, label_address),
             (Theme::LabelGift, label_gift),
             (Theme::LabelShelf, label_shelf),
@@ -2276,6 +2372,10 @@ mod tests {
             (Theme::LabelDanger, label_danger),
             (Theme::LabelPrice, label_price),
             (Theme::LabelExlibris, label_exlibris),
+            (Theme::LabelFinancial, label_financial),
+            (Theme::LabelSoy, label_soy),
+            (Theme::LabelSalt, label_salt),
+            (Theme::LabelFrozen, label_frozen),
         ];
         for (theme, build) in tags {
             let fields = golden_fields(theme);
