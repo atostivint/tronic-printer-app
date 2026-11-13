@@ -1988,14 +1988,14 @@ fn fav_label(fav: bool) -> &'static str {
     if fav { "Remove from favourites" } else { "Add to favourites" }
 }
 
-/// The line just above the scene: the theme's name, its favourite star, the size readout and what
-/// the printer is. One full-width row, so the scene sits under it.
-fn stage_head(s: &App, fit: f32) -> El {
+/// The theme's name and its readout, as a card the width of the preview, sitting directly above
+/// the ticket inside the stage so it travels with it instead of spanning the whole window.
+fn title_card(s: &App, fit: f32) -> El {
     let theme = s.theme;
     let fav = s.is_fav_theme(theme);
     let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
     let size = text(format!("{cm} · fit {:.0}%", fit * 100.0)).font(type_::LABEL).color(if fit < 0.999 { coral() } else { dim() }).w(112.0).truncate();
-    row()
+    let head = row()
         .w_full()
         .gap(12.0)
         .center_y()
@@ -2012,9 +2012,14 @@ fn stage_head(s: &App, fit: f32) -> El {
                 .fill(if fav { amber().alpha(0.18) } else { Color::WHITE.alpha(0.04) })
                 .on_press(move |s: &mut App| s.toggle_fav_theme(theme))
                 .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { amber() } else { dim() })),
-        )
+        );
+    let sub = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
         .child(size)
-        .child(text(device_line(s).unwrap_or_else(|| "No printer connected".to_string())).font(type_::LABEL).color(dim()).truncate())
+        .child(text(device_line(s).unwrap_or_else(|| "No printer connected".to_string())).font(type_::LABEL).color(dim()).truncate());
+    card(col().gap(6.0).child(head).child(sub)).w(preview_w(s))
 }
 
 /// The stage, and TK floating over the window below it (`None` while he has no room or no
@@ -2223,7 +2228,7 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     if armed {
         stage = stage.gradient(coral().alpha(0.16), pink().alpha(0.10)).border(2.0, coral());
     }
-    stage = stage.child(drop_zone);
+    stage = stage.child(title_card(s, fit)).child(drop_zone);
     if let Some(bar) = write_bar_el {
         stage = stage.child(bar);
     }
@@ -2311,7 +2316,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // or less do not rebuild the view.
     let drop_h = cx.layout_with("stage", |r| (r[3] / 8.0).round() as i32).map(|q| q as f32 * 8.0);
     let stage_w = cx.layout_with("stage-frame", |r| (r[2] / 8.0).round() as i32).map(|q| q as f32 * 8.0);
-    let fit = stage_fit(s, drop_h, stage_w).0;
     // TK's room: the window below the top bar, and the stage's origin to carry his resting spots
     // (measured from the stage) out into it. Read with the other layouts — never from an event,
     // where `memo` answers `None` and the move would be swallowed.
@@ -2353,7 +2357,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(update) = &s.update {
         body = body.child(update_banner(update));
     }
-    body = body.child(stage_head(s, fit));
     let mut middle = row().w_full().grow(1.0).min_h(0.0).gap(16.0);
     // The settings column is always on the right. When the gallery is shut the rail stands on the
     // left instead, so the stage is no longer force-centred: it keeps the middle of the window.
