@@ -116,6 +116,9 @@ quand un worker travaille déjà dessus.
 | TP-73 | Thèmes label et texte vide (`body_optional`) — décider si Print refuse ou imprime les champs | `src/render/theme.rs`, `src/app.rs` | décision à prendre |
 | TP-74 | Note longue du badge coupée par `Label::finish` (troncature à 112 lignes) | `src/render/label.rs` | queued — bug |
 | TP-75 | Démarrage : chooser imprimante — scan automatique, état vide, ne jamais se connecter sans choix | `src/app.rs`, `src/ble.rs`, `src/ui/mod.rs` | **déjà fait, à vérifier à l'écran** |
+| TP-76 | Convertir les 15 étiquettes restantes au moteur SVG | `assets/labels/*.svg`, `src/render/svg.rs`, `src/render/theme.rs` | **fait/mergé** `83a8215` : 17/17 étiquettes SVG + `svg_ticket` comme `Theme::Receipt` avec régions écrivables. 403 tests verts. |
+| TP-77 | Mise en page demandée : thèmes au-dessus, cadres translucides supprimés, réglages Texte à droite, TK libre hors scène | `src/ui/mod.rs`, `src/ui/ghost.rs` | **fait/mergé** `ee913aa` : bande de thèmes au-dessus de la scène, colonne de réglages toujours visible, `Room` de TK dans la fenêtre hors touche Print. 403 tests verts. Écran non vérifié. |
+| TP-78 | `run\QA.md` en français + `HANDOFF.md` remis à jour | `run\QA.md`, `HANDOFF.md` | **fait** (non commité, `run/` est git-ignoré) : checklist 2026-11-13 en trois sections + liste « Non vérifié ». |
 
 ## Fait et mergé (ne pas refaire)
 TP-08, TP-11, TP-13, TP-14, TP-15, TP-17, TP-18, TP-19, TP-22, TP-27, et les lots

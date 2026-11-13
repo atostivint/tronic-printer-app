@@ -12,7 +12,7 @@ Update it when you finish something; keep it short and true.
 - History since the publish (`061f182`): Linux/macOS PR #2, palette on the native title bar, centred Print label, ghost
   beside the printer, left column (`52b10dd`), `Printing`/`JobKind` enums, greentext, ticket-as-form (`31b50d5`),
   stage-first shell (`b145feb`), train fields (`6115001`).
-- Tests: 205 in the lib, green on `main`.
+- Tests: 403 in the lib, green on `feat/fx-revamp`.
 - No tag has been pushed, so `.github/workflows/release.yml` has never run.
 - Worktrees under `.claude/worktrees/` (all off `main` unless said):
   - `fx-2` (`a8ecf05`) — per-family effects ported to the new top bar. Committed, builds, 203 tests green. **Not merged.**
@@ -26,13 +26,15 @@ Update it when you finish something; keep it short and true.
     (merged into `main` or superseded by it).
   - `%LOCALAPPDATA%\opencode\worktree\ac7702\orch-*` are stale: live gap, custom theme regions and docs are merged;
     the ticket textures from `orch-ticket-effects` are in `src/render/theme/effects.rs`. Do not merge them again.
+- Branches `tp-svglabels` and `tp-layout` are merged into `feat/fx-revamp` (`83a8215`, `ee913aa`); nothing pushed.
 
 ## What works (verified by snapshots and tests on 2026-11-08)
 - One top bar and a stage: brand, connection chip, the four modes, `cm · fit NN%`, palette chips, FX, the drawer button,
   Print. The stage below takes the whole window; the old left column is gone.
-- Left drawer (360 pt), closed by default: theme gallery (Text), picture gallery (Image), codes/terminal extras, the
-  silly-form switches (Shuffle / Blank form / Closing line), density and copies. Its top-bar button is labelled by mode
-  ("Themes", "Pictures", "Codes", "Terminal") and "Close" once open — this is the regression in backlog item 1.
+- No translucent card frames in the main view; the mode's settings live in an always-visible right column above PRINTERS
+  and PRINT. The theme gallery is one horizontal strip above the stage in Text mode (coral frame on the shown theme, it
+  scrolls); the drawer keeps the folder controls, "Surprise me" and the switches. TK can be dragged anywhere under the
+  top bar except over Print.
 - The ticket is the form: theme fields live in `App::theme_edits`, keyed by field id and typed on the paper
   (`App::edit_for`); the duplicated sidebar inputs are gone. A slim bar under the ticket remains for parts with no region.
 - Printing is one explicit `Printing` state with one guard; the job type is `JobKind`; `MAX_CM`/`MAX_COPIES` live in
