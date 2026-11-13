@@ -687,6 +687,7 @@ fn image_settings(s: &App) -> El {
         row()
             .gap(8.0)
             .center_y()
+            .flex_wrap()
             .child(Button::new("Rotate").on_press(|s: &mut App| {
                 s.pic_opts.rotate = (s.pic_opts.rotate + 1) % 4;
                 s.touch();
@@ -2035,12 +2036,16 @@ fn title_card(s: &App, fit: f32) -> El {
     let fav = s.is_fav_theme(theme);
     let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
     let size = text(format!("{cm} · fit {:.0}%", fit * 100.0)).font(type_::LABEL).color(if fit < 0.999 { coral() } else { dim() }).w(112.0).truncate();
-    let head = row()
+    let name = if s.mode == Mode::Text { s.theme.name() } else { s.mode.label() };
+    let mut head = row()
         .w_full()
         .gap(12.0)
         .center_y()
-        .child(text(s.theme.name().to_string()).font(type_::TITLE).color(ink()).grow(1.0).min_w(0.0).truncate())
-        .child(
+        .child(text(name.to_string()).font(type_::TITLE).color(ink()).grow(1.0).min_w(0.0).truncate());
+    // The favourite star only makes sense in Text mode: other modes print a ready-made ticket,
+    // there is no theme to favourite there.
+    if s.mode == Mode::Text {
+        head = head.child(
             row()
                 .key("stage-fav")
                 .role("button")
@@ -2053,6 +2058,7 @@ fn title_card(s: &App, fit: f32) -> El {
                 .on_press(move |s: &mut App| s.toggle_fav_theme(theme))
                 .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { amber() } else { dim() })),
         );
+    }
     let sub = row()
         .w_full()
         .gap(12.0)
@@ -2267,9 +2273,7 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     if armed {
         stage = stage.gradient(coral().alpha(0.16), pink().alpha(0.10)).border(2.0, coral());
     }
-    if s.mode == Mode::Text {
-        stage = stage.child(title_card(s, fit));
-    }
+    stage = stage.child(title_card(s, fit));
     stage = stage.child(drop_zone);
     if let Some(bar) = write_bar_el {
         stage = stage.child(bar);
