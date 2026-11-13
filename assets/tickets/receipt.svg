@@ -7,7 +7,9 @@
   <!-- The black band: the shop's name knocked out of it in white. At one bit that is ink with the
        letters left as paper, which is what makes a header read from across a counter. -->
   <rect x="0" y="0" width="384" height="76" fill="#000000"/>
-  <text x="192" y="52" text-anchor="middle" font-family="Arial" font-size="34" font-weight="bold" fill="#ffffff">{{store}}</text>
+  <!-- The shop's full name: at 34 dots a nineteen-character name ran off both edges of the head,
+       so the band gives the name room. -->
+  <text x="192" y="52" text-anchor="middle" font-family="Arial" font-size="30" font-weight="bold" fill="#ffffff">{{store}}</text>
   <text x="192" y="110" text-anchor="middle" font-family="Courier New" font-size="15" fill="#000000">SELF-CHECKOUT 07</text>
   <line x1="24" y1="130" x2="360" y2="130" stroke="#000000" stroke-width="2" stroke-dasharray="7 5"/>
   <!-- The items, one row each, put in here. -->

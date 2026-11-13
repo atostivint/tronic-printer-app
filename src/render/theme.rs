@@ -22,7 +22,6 @@ mod world;
 use std::collections::BTreeMap;
 
 use super::draw::{self, Rng};
-use super::label::{HERO_SHARED_MAX, Icon, Label, SAFETY_MARGIN};
 use super::presets;
 use super::svg;
 use super::text::{self, Align, FontChoice, TextOpts};
@@ -1051,15 +1050,16 @@ impl<'a> Ctx<'a> {
 /// sub-line keeps the hero at [`HERO_SHARED_MAX`] (44 px, about 60 rows); one that has the tag to
 /// itself lets it run to the top size. Each function returns the [`Label`] so the tests can measure
 /// the stack before it is cut.
-fn label_address(ctx: &Ctx<'_>) -> Label {
+fn label_address(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // The one tag that keeps three lines, because an address is not a word: losing the town would
     // make it useless. A dashed frame says "this is the whole label", and nothing else is drawn —
     // no `TO`, no registration marks: whoever finds the parcel knows which end to read.
-    Label::new()
-        .dashed()
-        .line(&ctx.field(Theme::LabelAddress, "to"))
-        .line(&ctx.field(Theme::LabelAddress, "line1"))
-        .line(&ctx.field(Theme::LabelAddress, "line2"))
+    svg_label3(
+        svg::ADDRESS,
+        &ctx.field(Theme::LabelAddress, "to"),
+        &ctx.field(Theme::LabelAddress, "line1"),
+        &ctx.field(Theme::LabelAddress, "line2"),
+    )
 }
 
 fn label_gift(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
@@ -1069,67 +1069,58 @@ fn label_gift(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     svg_label(svg::GIFT, &ctx.field(Theme::LabelGift, "to"), &format!("from {}", ctx.field(Theme::LabelGift, "from")))
 }
 
-fn label_shelf(ctx: &Ctx<'_>) -> Label {
+fn label_shelf(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // What the thing is, and the day it goes off: the hero is read from the shelf, the date up
-    // close. `date_of` turns the empty field's "today" into the date, never the word.
-    Label::new().hero(&ctx.field(Theme::LabelShelf, "name")).sub(&date_of(ctx, Theme::LabelShelf))
+    // close. `date_of` turns the empty field's "today" into the date, never the word. The design
+    // is the file: the hero on top, the date under a thin rule.
+    svg_label(svg::SHELF, &ctx.field(Theme::LabelShelf, "name"), &date_of(ctx, Theme::LabelShelf))
 }
 
-fn label_name(ctx: &Ctx<'_>) -> Label {
+fn label_name(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // A name badge: the name fills it, the note under it, and a star says it is a badge rather
     // than a shopping list. No "HELLO, MY NAME IS": at 18 px it took a quarter of the tag for
-    // words nobody reads twice.
-    Label::new()
-        .hero_within(HERO_SHARED_MAX, &ctx.field(Theme::LabelName, "name"))
-        .sub(&ctx.field(Theme::LabelName, "note"))
-        .icon_big(Icon::Star)
+    // words nobody reads twice; the star is the badge's own, drawn over the name by the file.
+    svg_label(svg::NAME, &ctx.field(Theme::LabelName, "name"), &ctx.field(Theme::LabelName, "note"))
 }
 
-fn label_parcel(ctx: &Ctx<'_>) -> Label {
+fn label_parcel(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // A parcel tag: FRAGILE is the word the whole tag is for, the name goes under it, and the
     // double frame says "parcel". The note field is that word, so it can be changed ("THIS WAY
-    // UP") without moving anything else.
-    let word = ctx.field_or(Theme::LabelParcel, "note", "FRAGILE");
-    Label::new().double_frame(SAFETY_MARGIN, 2, 1).hero(&word).sub(&ctx.field(Theme::LabelParcel, "to"))
+    // UP") without moving anything else. The design is the file now: the double frame, the word.
+    svg_label(svg::PARCEL, &ctx.field_or(Theme::LabelParcel, "note", "FRAGILE"), &ctx.field(Theme::LabelParcel, "to"))
 }
 
-fn label_freezer(ctx: &Ctx<'_>) -> Label {
+fn label_freezer(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // Contents, the day they went in, and a snowflake: three parts on 112 rows, so the hero keeps
-    // the cap that leaves the small line its room.
-    Label::new()
-        .hero_within(HERO_SHARED_MAX, &ctx.field(Theme::LabelFreezer, "name"))
-        .sub(&date_of(ctx, Theme::LabelFreezer))
-        .icon_big(Icon::Snowflake)
+    // the cap that leaves the small line its room. The design is the file: contents big, day under,
+    // snowflake over the top.
+    svg_label(svg::FREEZER, &ctx.field(Theme::LabelFreezer, "name"), &date_of(ctx, Theme::LabelFreezer))
 }
 
-fn label_plant(ctx: &Ctx<'_>) -> Label {
+fn label_plant(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // A plant tag read from a pot at arm's length: the name, how to care for it, a leaf.
-    Label::new()
-        .hero_within(HERO_SHARED_MAX, &ctx.field(Theme::LabelPlant, "name"))
-        .sub(&ctx.field(Theme::LabelPlant, "care"))
-        .icon_big(Icon::Leaf)
+    svg_label(svg::PLANT, &ctx.field(Theme::LabelPlant, "name"), &ctx.field(Theme::LabelPlant, "care"))
 }
 
-fn label_stamp(ctx: &Ctx<'_>) -> Label {
+fn label_stamp(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // A stamp is cut with a perforated edge all the way round: the value fills it, and the post's
     // name is fixed — it changes with the stamp, not with what was typed. The note field is not
-    // printed: at this size it was a third line competing with the value.
-    Label::new().perforated(SAFETY_MARGIN, 3).hero(&ctx.field(Theme::LabelStamp, "value")).sub("TRONIC POST")
+    // printed: at this size it was a third line competing with the value. The design is the file
+    // now: the perforation, the value.
+    svg_label(svg::STAMP, &ctx.field(Theme::LabelStamp, "value"), "TRONIC POST")
 }
 
-fn label_ticket(ctx: &Ctx<'_>) -> Label {
+fn label_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // The stub of a ticket: the event fills it (ADMIT ONE when nothing is typed, like a stamp's
     // post), the serial is the small line under it, and the double frame is what makes it read as
-    // a ticket rather than as a note.
-    Label::new()
-        .double_frame(SAFETY_MARGIN, 2, 1)
-        .hero(&ctx.field_or(Theme::LabelTicket, "event", "ADMIT ONE"))
-        .sub(&ctx.field(Theme::LabelTicket, "serial"))
+    // a ticket rather than as a note. The design is the file now: the dashed inner line is the
+    // ticket.
+    svg_label(svg::TICKET, &ctx.field_or(Theme::LabelTicket, "event", "ADMIT ONE"), &ctx.field(Theme::LabelTicket, "serial"))
 }
 
-fn label_jar(ctx: &Ctx<'_>) -> Label {
+fn label_jar(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // Contents and the day they were jarred: the name is read from a shelf, the date up close.
-    Label::new().hero(&ctx.field(Theme::LabelJar, "name")).sub(&date_of(ctx, Theme::LabelJar))
+    svg_label(svg::JAR, &ctx.field(Theme::LabelJar, "name"), &date_of(ctx, Theme::LabelJar))
 }
 
 fn label_danger(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
@@ -1139,57 +1130,62 @@ fn label_danger(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     svg_label(svg::DANGER, "FRAGILE", &ctx.field(Theme::LabelDanger, "note"))
 }
 
-fn label_price(ctx: &Ctx<'_>) -> Label {
+fn label_price(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // A punched hole at the top so the tag can hang from a hook, the price as big as the tag
     // allows, and what it is for under it. The blank rows keep the price off the ring: the hole is
-    // a decoration, drawn over the stack, so the two overlap unless room is left for it.
-    Label::new()
-        .hole(4)
-        .gap(10)
-        .hero(&ctx.field(Theme::LabelPrice, "price"))
-        .sub(&ctx.field(Theme::LabelPrice, "note"))
+    // a decoration, drawn over the stack, so the two overlap unless room is left for it. The
+    // design is the file now: the hole, the price.
+    svg_label(svg::PRICE, &ctx.field(Theme::LabelPrice, "price"), &ctx.field(Theme::LabelPrice, "note"))
 }
 
-fn label_exlibris(ctx: &Ctx<'_>) -> Label {
+fn label_exlibris(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // A bookplate is two hairline brackets in each corner and the owner's name: the name is the
-    // plate, so it takes the tag. No "EX LIBRIS" line — the corners say whose book it is.
-    Label::new().corner_ornaments(SAFETY_MARGIN, 10).hero(&ctx.field(Theme::LabelExlibris, "name"))
+    // plate, so it takes the tag. No "EX LIBRIS" line — the corners say whose book it is. The
+    // design is the file now: the brackets, the name.
+    svg_label(svg::EXLIBRIS, &ctx.field(Theme::LabelExlibris, "name"), "")
 }
 
-fn label_financial(ctx: &Ctx<'_>) -> Label {
+fn label_financial(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // The amount is what the tag is read for; the note is knocked out of a black band under it,
-    // because white on black is what wins at arm's length on a sticker this small.
-    Label::new().hero(&ctx.field(Theme::LabelFinancial, "title")).band(&ctx.field(Theme::LabelFinancial, "note"), SAFETY_MARGIN)
+    // because white on black is what wins at arm's length on a sticker this small. The design is
+    // the file now: the band, the amount.
+    svg_label(svg::FINANCIAL, &ctx.field(Theme::LabelFinancial, "title"), &ctx.field(Theme::LabelFinancial, "note"))
 }
 
-fn label_soy(ctx: &Ctx<'_>) -> Label {
+fn label_soy(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // A soy sauce bottle tag: the printed brackets of a bottle label in each corner, the contents
-    // filling the tag, the date under it.
-    Label::new()
-        .corner_ornaments(SAFETY_MARGIN, 10)
-        .hero(&ctx.field(Theme::LabelSoy, "name"))
-        .sub(&date_of(ctx, Theme::LabelSoy))
+    // filling the tag, the date under it. The design is the file now: the brackets, the contents.
+    svg_label(svg::SOY, &ctx.field(Theme::LabelSoy, "name"), &date_of(ctx, Theme::LabelSoy))
 }
 
-fn label_salt(ctx: &Ctx<'_>) -> Label {
+fn label_salt(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // A dashed frame reads as a pantry note rather than as a card: the name fills it, the date is
-    // the small line under it.
-    Label::new()
-        .dashed_frame(SAFETY_MARGIN, 5)
-        .hero(&ctx.field(Theme::LabelSalt, "name"))
-        .sub(&date_of(ctx, Theme::LabelSalt))
+    // the small line under it. The design is the file now: the dashed frame, the name.
+    svg_label(svg::SALT, &ctx.field(Theme::LabelSalt, "name"), &date_of(ctx, Theme::LabelSalt))
 }
 
-fn label_frozen(ctx: &Ctx<'_>) -> Label {
-    // An oval, so the tag reads as a cut-out plaque in the freezer: contents, then the date.
-    Label::new().oval(SAFETY_MARGIN).hero(&ctx.field(Theme::LabelFrozen, "name")).sub(&date_of(ctx, Theme::LabelFrozen))
+fn label_frozen(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // An oval, so the tag reads as a cut-out plaque in the freezer: contents, then the date. The
+    // design is the file now: the oval, the contents.
+    svg_label(svg::FROZEN, &ctx.field(Theme::LabelFrozen, "name"), &date_of(ctx, Theme::LabelFrozen))
+}
+
+/// `template` with its `{{name}}`, `{{note}}` and `{{extra}}` placeholders filled in, rasterised as
+/// a tag. `extra` is empty for the tags that carry two lines; the address tag is the one that
+/// needs a third, because a town cannot be dropped from an address.
+fn svg_label3(template: &str, name: &str, note: &str, extra: &str) -> Result<Bitmap, String> {
+    let source = template
+        .replace("{{name}}", &svg::escape(name))
+        .replace("{{note}}", &svg::escape(note))
+        .replace("{{extra}}", &svg::escape(extra));
+    svg::label_svg(&source)
 }
 
 /// `template` with its `{{name}}` and `{{note}}` placeholders filled in, rasterised as a tag. The
 /// text is XML-escaped first: a name like "Tom & Jerry" would otherwise make the template
 /// unreadable, and the tag would print nothing at all.
 fn svg_label(template: &str, name: &str, note: &str) -> Result<Bitmap, String> {
-    svg::label_svg(&template.replace("{{name}}", &svg::escape(name)).replace("{{note}}", &svg::escape(note)))
+    svg_label3(template, name, note, "")
 }
 
 /// The first baseline of the receipt's rows, the step between two, and how many fit above the
@@ -1218,14 +1214,8 @@ fn svg_row(what: &str, price: Option<i64>, i: usize) -> String {
     )
 }
 
-/// The proof that the SVG engine draws a pocket ticket too: a receipt from
-/// `assets/tickets/receipt.svg`, the shop knocked out of a black band, one row per line of the text
-/// with the price at the end, and the amount they add up to.
-///
-/// It is deliberately not a [`Theme`]: the pocket themes still draw dot by dot and are migrated one
-/// at a time, so nothing in the app changes. Wiring it in needs an entry in [`Theme`] and in
-/// `jobspec::THEMES`.
-#[allow(dead_code)] // The proof hook: used by the tests and the sheet, not by a theme yet.
+/// The receipt: a shop receipt from `assets/tickets/receipt.svg`, the shop knocked out of a black
+/// band, one row per line of text with the price at the end, and the amount they add up to.
 fn svg_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     let store = ctx.field_or(Theme::Receipt, "store", "FRESH MART");
     let mut total = 0;
@@ -1236,7 +1226,15 @@ fn svg_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
         rows.push_str(&svg_row(what.trim(), price, i));
     }
     let source = svg::RECEIPT.replace("{{store}}", &svg::escape(&store)).replace("{{lines}}", &rows).replace("{{total}}", &money(total));
-    svg::render_svg(&source, WIDTH_DOTS as u32, SVG_RECEIPT_H)
+    let b = svg::render_svg(&source, WIDTH_DOTS as u32, SVG_RECEIPT_H)?;
+    // An SVG has no boxes of its own, so the receipt names its writable parts where the drawing
+    // puts them: the shop's name in its black band, the item lines under it, the rest of the
+    // ticket as the text area. The parts a user can write on are the words on the paper.
+    mark(Region { key: "store".into(), x0: 0, x1: WIDTH_DOTS, y0: 0, y1: 76 });
+    mark(Region { key: "address".into(), x0: 24, x1: 360, y0: 104, y1: 128 });
+    mark(Region { key: "date".into(), x0: 24, x1: 360, y0: 128, y1: 172 });
+    mark(Region { key: "body".into(), x0: 24, x1: 360, y0: 172, y1: 420 });
+    Ok(b)
 }
 
 /// Draw `body` as `theme`. `base` is what the Plain theme uses (font, size, alignment…); the others
@@ -1262,7 +1260,7 @@ pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Resu
                 None => Err("that theme is no longer in the themes folder".into()),
             }
         }
-        Theme::Receipt => shop::receipt(&ctx),
+        Theme::Receipt => svg_ticket(&ctx),
         Theme::Diner => shop::diner(&ctx),
         Theme::Pharmacy => shop::pharmacy(&ctx),
         Theme::Coupon => shop::coupon(&ctx),
@@ -1306,23 +1304,23 @@ pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Resu
         Theme::Review => forms::review(&ctx),
         Theme::Butthurt => forms::butthurt(&ctx),
         Theme::Cerfa => cerfa::cerfa(&ctx),
-        Theme::LabelAddress => Ok(label_address(&ctx).finish()),
+        Theme::LabelAddress => label_address(&ctx),
         Theme::LabelGift => label_gift(&ctx),
-        Theme::LabelShelf => Ok(label_shelf(&ctx).finish()),
-        Theme::LabelName => Ok(label_name(&ctx).finish()),
-        Theme::LabelParcel => Ok(label_parcel(&ctx).finish()),
-        Theme::LabelFreezer => Ok(label_freezer(&ctx).finish()),
-        Theme::LabelPlant => Ok(label_plant(&ctx).finish()),
-        Theme::LabelStamp => Ok(label_stamp(&ctx).finish()),
-        Theme::LabelTicket => Ok(label_ticket(&ctx).finish()),
-        Theme::LabelJar => Ok(label_jar(&ctx).finish()),
+        Theme::LabelShelf => label_shelf(&ctx),
+        Theme::LabelName => label_name(&ctx),
+        Theme::LabelParcel => label_parcel(&ctx),
+        Theme::LabelFreezer => label_freezer(&ctx),
+        Theme::LabelPlant => label_plant(&ctx),
+        Theme::LabelStamp => label_stamp(&ctx),
+        Theme::LabelTicket => label_ticket(&ctx),
+        Theme::LabelJar => label_jar(&ctx),
         Theme::LabelDanger => label_danger(&ctx),
-        Theme::LabelPrice => Ok(label_price(&ctx).finish()),
-        Theme::LabelExlibris => Ok(label_exlibris(&ctx).finish()),
-        Theme::LabelFinancial => Ok(label_financial(&ctx).finish()),
-        Theme::LabelSoy => Ok(label_soy(&ctx).finish()),
-        Theme::LabelSalt => Ok(label_salt(&ctx).finish()),
-        Theme::LabelFrozen => Ok(label_frozen(&ctx).finish()),
+        Theme::LabelPrice => label_price(&ctx),
+        Theme::LabelExlibris => label_exlibris(&ctx),
+        Theme::LabelFinancial => label_financial(&ctx),
+        Theme::LabelSoy => label_soy(&ctx),
+        Theme::LabelSalt => label_salt(&ctx),
+        Theme::LabelFrozen => label_frozen(&ctx),
     };
     // A theme with no frame of its own (the ransom note is only cut-out letters) cannot draw
     // anything from an empty body: keep a blank slip of paper rather than losing the preview to
@@ -2383,46 +2381,6 @@ mod tests {
         assert_ne!(badge("Kitchen").data, badge("Bar").data, "the note line is cut off the tag");
     }
 
-    /// The design page of a tag is 112 rows tall, and a stack taller than that loses its last
-    /// rows (`Label::finish`). Each theme's stack is measured before it is turned, so a new line
-    /// cannot silently cut the bottom of a tag — and a framed tag keeps a few blank rows inside
-    /// its frame. The two tags drawn from an SVG template (`label-gift`, `label-danger`) are not
-    /// stacked at all: their design is the file, so there is no stack to measure.
-    #[test]
-    fn every_label_theme_fits_on_its_tag() {
-        let tags: [(Theme, fn(&Ctx<'_>) -> Label); 15] = [
-            (Theme::LabelAddress, label_address),
-            (Theme::LabelShelf, label_shelf),
-            (Theme::LabelName, label_name),
-            (Theme::LabelParcel, label_parcel),
-            (Theme::LabelFreezer, label_freezer),
-            (Theme::LabelPlant, label_plant),
-            (Theme::LabelStamp, label_stamp),
-            (Theme::LabelTicket, label_ticket),
-            (Theme::LabelJar, label_jar),
-            (Theme::LabelPrice, label_price),
-            (Theme::LabelExlibris, label_exlibris),
-            (Theme::LabelFinancial, label_financial),
-            (Theme::LabelSoy, label_soy),
-            (Theme::LabelSalt, label_salt),
-            (Theme::LabelFrozen, label_frozen),
-        ];
-        for (theme, build) in tags {
-            let fields = golden_fields(theme);
-            let ctx = Ctx::new(theme.sample(), &fields).with_theme(theme);
-            let stack = build(&ctx).stack_height();
-            assert!(stack <= crate::render::label::LABEL_PAGE_H, "{}: {stack} rows on a 112-row tag", theme.id());
-            // A frame sits at the safety margin (6) and is 2 dots thick, so its inner edge is at
-            // row 7: a tag that draws one must leave that much air around its lines. The tags
-            // without a frame may use the whole page, and do — the hero is the tag.
-            if matches!(theme, Theme::LabelAddress | Theme::LabelSalt | Theme::LabelFrozen) {
-                assert!(stack <= crate::render::label::LABEL_PAGE_H - 8, "{}: {stack} rows leaves no air inside the frame", theme.id());
-            }
-            // And the same fields drawn twice make the same tag.
-            assert_eq!(draw_theme(theme, theme.sample()), draw_theme(theme, theme.sample()), "{} is not repeatable", theme.id());
-        }
-    }
-
     /// `THEME_SHEETS=dir cargo test sheets -- --ignored` writes one PNG per theme, to look at.
     #[test]
     #[ignore]
@@ -2447,8 +2405,8 @@ mod tests {
                 img.save(format!("{dir}/{}-blank.png", theme.id())).unwrap();
             }
         }
-        // The SVG engine's own pocket ticket: it is not a theme yet (see `svg_ticket`), so it is
-        // written here to be looked at with the rest.
+        // The receipt as the SVG engine draws it: the theme's own ticket, written here to be looked
+        // at with the rest.
         if let Ok(t) = svg_ticket(&Ctx::new(Theme::Receipt.sample(), &Fields::new())) {
             let img = image::GrayImage::from_fn(t.width as u32, t.height as u32, |x, y| image::Luma([if t.get(x as usize, y as usize) { 20 } else { 244 }]));
             img.save(format!("{dir}/svg-receipt.png")).unwrap();

@@ -26,6 +26,36 @@ const INK_DARK: u32 = 160;
 pub const GIFT: &str = include_str!("../../assets/labels/gift.svg");
 /// A hazard tag, same page.
 pub const DANGER: &str = include_str!("../../assets/labels/danger.svg");
+/// An address tag: the whole label is the address, three lines, dashed frame. See [`label_svg`].
+pub const ADDRESS: &str = include_str!("../../assets/labels/address.svg");
+/// A shelf tag: what it is, and the day it goes off. See [`label_svg`].
+pub const SHELF: &str = include_str!("../../assets/labels/shelf.svg");
+/// A name badge: the name fills it, the note under it, a star says it is a badge. See [`label_svg`].
+pub const NAME: &str = include_str!("../../assets/labels/name.svg");
+/// A freezer tag: the contents, the day they went in, and a snowflake. See [`label_svg`].
+pub const FREEZER: &str = include_str!("../../assets/labels/freezer.svg");
+/// A plant tag: the name, how to care for it, a leaf. See [`label_svg`].
+pub const PLANT: &str = include_str!("../../assets/labels/plant.svg");
+/// A parcel tag: a double frame says "parcel", the word is the whole point, the name under it. See [`label_svg`].
+pub const PARCEL: &str = include_str!("../../assets/labels/parcel.svg");
+/// A ticket stub: the event fills it, the serial is the small line under it. See [`label_svg`].
+pub const TICKET: &str = include_str!("../../assets/labels/ticket.svg");
+/// A jar tag: the contents, the day they were jarred, the black base band. See [`label_svg`].
+pub const JAR: &str = include_str!("../../assets/labels/jar.svg");
+/// A stamp: the perforated edge all round, the value filling it, the post's name fixed under it. See [`label_svg`].
+pub const STAMP: &str = include_str!("../../assets/labels/stamp.svg");
+/// A price tag with a punched hole: the price is what the tag is read for, the note under it. See [`label_svg`].
+pub const PRICE: &str = include_str!("../../assets/labels/price.svg");
+/// A bookplate: a hairline bracket in each corner and the owner's name, which is the plate. See [`label_svg`].
+pub const EXLIBRIS: &str = include_str!("../../assets/labels/exlibris.svg");
+/// A financial tag: the amount is what the tag is read for, the note is knocked out of a black band. See [`label_svg`].
+pub const FINANCIAL: &str = include_str!("../../assets/labels/financial.svg");
+/// A soy sauce bottle tag: the bracket of a bottle label in each corner, the contents filling it. See [`label_svg`].
+pub const SOY: &str = include_str!("../../assets/labels/soy.svg");
+/// A pantry note: a dashed frame, the name filling it, the date under. See [`label_svg`].
+pub const SALT: &str = include_str!("../../assets/labels/salt.svg");
+/// A cut-out plaque for the freezer: an oval, the contents, then the date. See [`label_svg`].
+pub const FROZEN: &str = include_str!("../../assets/labels/frozen.svg");
 /// A shop receipt for the pocket roll, see [`render_svg`].
 pub const RECEIPT: &str = include_str!("../../assets/tickets/receipt.svg");
 
@@ -136,6 +166,37 @@ mod tests {
         // The name is ink of its own: a tag with a name is not the blank template.
         let blank = label_svg(&GIFT.replace("{{name}}", "").replace("{{note}}", "")).expect("the empty template draws");
         assert_ne!(tag, blank, "the name and the note did not reach the paper");
+    }
+
+    #[test]
+    fn every_svg_label_template_has_ink() {
+        // The six templates of the tag engine, each with a sample name and note: they have to draw
+        // on the design page at the size the head promises, and they have to draw something — a
+        // tag that ships blank would be a sticker nobody asked for.
+        let templates = [
+            (GIFT, "Alex", "from Me", ""),
+            (DANGER, "FRAGILE", "Do not drop. This way up.", ""),
+            (SHELF, "MILK", "Best before 2026-12", ""),
+            (NAME, "Alex Dupont", "Hello, my name is", ""),
+            (FREEZER, "CHILI", "Frozen 2026-11", ""),
+            (PLANT, "BASIL", "Water weekly", ""),
+            (ADDRESS, "A. Person", "12 Rue du Pain", "75001 Paris"),
+            (PARCEL, "FRAGILE", "A. Person", ""),
+            (TICKET, "ADMIT ONE", "No. 0042", ""),
+            (JAR, "PICKLES", "Jarred 2026-11", ""),
+            (STAMP, "42", "Tronic Post", ""),
+            (PRICE, "12.50", "Aged cheese", ""),
+            (EXLIBRIS, "Alex Dupont", "", ""),
+            (FINANCIAL, "Financial data", "*Very important", ""),
+            (SOY, "SOY SAUCE", "29/05/2026", ""),
+            (SALT, "SALT", "29/05/2026", ""),
+            (FROZEN, "Frozen peas", "2026-11", ""),
+        ];
+        for (source, name, note, extra) in templates {
+            let tag = label_svg(&source.replace("{{name}}", name).replace("{{note}}", note).replace("{{extra}}", extra)).expect("the template draws");
+            assert_eq!((tag.width, tag.height), (LABEL_WIDTH, LABEL_HEIGHT), "{source} is not a 112 × 240 tag");
+            assert!(inked(&tag) > 400, "{source} has no ink: {}", inked(&tag));
+        }
     }
 
     #[test]
