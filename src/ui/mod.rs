@@ -1171,6 +1171,41 @@ fn status_pill(s: &App) -> El {
         .help(help)
 }
 
+/// The printers panel folded under the scene: a column with a header row (the connection pill and
+/// a caret) and, when open, the printers panel itself.
+fn printer_fold(s: &App) -> El {
+    let caret_label = if s.printers_open { "Close the printers" } else { "Open the printers" };
+    let mut col = col()
+        .key("printer-fold")
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(status_pill(s))
+                .child(
+                    row()
+                        .key(if s.printers_open { "printer-fold-shut" } else { "printer-fold-open" })
+                        .role("button")
+                        .label(caret_label)
+                        .help(caret_label)
+                        .focusable(true)
+                        .size(FOLD_W, FOLD_H)
+                        .center()
+                        .radius(10.0)
+                        .fill(panel())
+                        .border(1.0, Color::WHITE.alpha(0.08))
+                        .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(dim()).rotate(if s.printers_open { std::f32::consts::PI } else { 0.0 }).a11y_hidden())
+                        .on_press(|s: &mut App| s.toggle_printers()),
+                ),
+        );
+    if s.printers_open {
+        col = col.child(printers_panel(s));
+    }
+    col
+}
+
 /// The connection pill and the Print key as a plain footer row under the stage: pill on the left,
 /// key on the right. No absolute placement, no scaling with the case.
 fn print_footer(s: &App) -> El {
@@ -1180,8 +1215,8 @@ fn print_footer(s: &App) -> El {
         .w_full()
         .gap(CONTROLS_GAP)
         .center_y()
-        .justify_between()
-        .child(status_pill(s))
+        .child(printer_fold(s))
+        .child(row().grow(1.0))
         .child(hero_button(s, label.to_string(), false))
 }
 
@@ -1561,7 +1596,6 @@ fn right_panels(s: &App) -> El {
         .gap(SECTION_GAP)
         .justify_start()
         .child(settings_strip(s))
-        .child(printers_panel(s))
         .child(print_options(s))
 }
 

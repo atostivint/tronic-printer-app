@@ -206,6 +206,8 @@ pub struct App {
     /// The drawer on the left (theme or picture gallery, the mode's extras, density and copies).
     /// Closed by default: the window is the printer and its ticket.
     pub drawer_open: bool,
+    /// The printers panel folded under the scene (footer), closed by default.
+    pub printers_open: bool,
     /// Which of the drawer's three spaces it shows while open. The selector at the drawer's top
     /// changes it; the content below follows this and never the mode alone.
     pub drawer_space: DrawerSpace,
@@ -331,6 +333,7 @@ impl Default for App {
             printing: Printing::Idle,
             mode: Mode::Text,
             drawer_open: false,
+            printers_open: false,
             drawer_space: DrawerSpace::default(),
             density: 1,
             copies: 1,
@@ -424,6 +427,12 @@ impl App {
     /// when the app is dirty, so a control that flips the flag alone does nothing on screen.
     pub fn toggle_drawer(&mut self) {
         self.drawer_open = !self.drawer_open;
+        self.touch();
+    }
+
+    /// Open or close the printers panel folded under the scene, and ask for the redraw.
+    pub fn toggle_printers(&mut self) {
+        self.printers_open = !self.printers_open;
         self.touch();
     }
 
@@ -3372,6 +3381,19 @@ and another one"));
         app.set_effects_quiet(!fx);
         assert_eq!(app.fx_on, !fx);
         assert!(app.dirty, "flipping FX must mark the app dirty");
+    }
+
+    #[test]
+    fn the_printers_fold_is_closed_by_default_and_toggles() {
+        let mut app = App::default();
+        assert!(!app.printers_open, "the printers fold starts closed");
+        app.toggle_printers();
+        assert!(app.printers_open, "toggle_printers opens it");
+        assert!(app.dirty, "toggling the printers fold must mark the app dirty");
+        app.dirty = false;
+        app.toggle_printers();
+        assert!(!app.printers_open, "toggle_printers closes it");
+        assert!(app.dirty, "closing it must mark the app dirty too");
     }
 
     #[test]
