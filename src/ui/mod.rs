@@ -1,4 +1,5 @@
-//! The window: a top bar, the stage (the printer and its ticket), and the drawer of galleries.
+//! The window: a top bar, the stage (the printer and its ticket), and the gallery — a panel of
+//! themes when it is open, a slim rail of modes down the left edge when it is shut.
 
 mod ghost;
 mod write;
@@ -7,8 +8,8 @@ pub(crate) use ghost::*;
 pub(crate) use write::*;
 
 use rune::tok::{motion, type_};
-use rune::{Color, Cx, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Progress, ScrollBar, SegmentedControl, Switch, TextInput};
+use rune::{Color, Cx, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Progress, ScrollBar, SegmentedControl, Switch, TextInput, glyphs};
 
 use crate::app::{App, DrawerSpace, Link, Mode};
 use crate::fx;
@@ -20,23 +21,38 @@ use crate::update::{self, Update};
 use crate::version;
 use crate::voice;
 
-/// Width of the galleries column on the left, in points. Wider than the settings column: the panel
-/// leaves 308 pt of inner width, enough for three theme thumbnails in a row (92 pt each, 10 apart,
-/// 296 in all) where the narrower settings column left 268 and wrapped them two by two.
+/// Width of the galleries column on the left, in points, when the gallery is open. Wider than the
+/// settings column: the panel leaves 308 pt of inner width, enough for three theme thumbnails in a
+/// row (92 pt each, 10 apart, 296 in all) where the narrower settings column left 268 and wrapped
+/// them two by two.
 const SIDE_PANEL_W: f32 = 340.0;
+/// Width of the mode rail on the left, in points, when the gallery is shut: four square tiles and
+/// a caret, and nothing else. It takes the old left spacer's place — the stage is no longer centred
+/// while it stands, it is as wide as the window leaves it.
+const RAIL_W: f32 = 64.0;
+/// The rail's padding: a tile is `RAIL_W - 2 * RAIL_PAD` on a side, so the tiles are squares with
+/// a little of the rail's fill showing either side of them.
+const RAIL_PAD: f32 = 6.0;
 /// Width of the printer/settings column on the right, in points. 280, not 300: its controls wrap
 /// (the density and the copies on one line, the Scan key beside its caption), so the extra 20 pt
 /// bought it nothing, and at 300 the row asked for more than the smallest window holds — the Scan
 /// key was cut off at the right edge. Every point given back here goes to the stage.
 const SETTINGS_PANEL_W: f32 = 280.0;
-/// The room the left column takes from the stage beyond what the right one does, given back to the
-/// stage on its right (a child of the row, see `view`) so the printer and its ticket stay in the
-/// middle of the window instead of drifting 60 pt towards the galleries.
+/// The room the galleries column takes from the stage beyond what the right one does, given back to
+/// the stage on its right (a child of the row, see `view`) so the printer and its ticket stay in the
+/// middle of the window instead of drifting 60 pt towards the galleries. Only the open gallery has
+/// this counterpart: the shut rail is 64 pt and leaves the stage the whole middle of the window.
 const SCENE_SPACER_W: f32 = SIDE_PANEL_W - SETTINGS_PANEL_W;
-/// Size of the Print key on the printer's case, and width of the four mode tabs in the top bar.
+/// Size of the Print key on the printer's case, and width of the four mode tabs in the gallery's
+/// head (they left the top bar for the panel they belong to).
 const PRINT_W: f32 = 140.0;
 const PRINT_H: f32 = 42.0;
 const TABS_W: f32 = 252.0;
+/// The fold caret's box: 40 pt across, so the panel's head (308 pt of inner width, 252 of it the
+/// tabs) still holds it with room to spare, and 32 pt tall — the tabs' own buttons. In the rail the
+/// caret takes the tile's width instead (`fold_button`), so the rail reads as one column.
+const FOLD_W: f32 = 40.0;
+const FOLD_H: f32 = 32.0;
 /// The drawer's rhythm, in points: its own padding, the gap between two sections, the gap between
 /// two rows of a section, and the room left under the last card so it is not glued to the edge.
 const PAD: f32 = 16.0;
@@ -54,6 +70,16 @@ const COL_W: f32 = DRAWER - 4.0 * PAD;
 const STRIP_GAP: f32 = 16.0;
 /// The build stamp is a footnote, smaller than any label.
 const STAMP_FONT: rune::TextStyle = rune::TextStyle::new(10.5, 500.0);
+
+/// The width of the left column: the gallery's panel when it is open, the rail when it is shut.
+fn left_column_w(open: bool) -> f32 {
+    if open { SIDE_PANEL_W } else { RAIL_W }
+}
+
+/// A mode tile's side: the rail's width minus its padding on either side, so the tiles are squares.
+fn rail_tile_side() -> f32 {
+    RAIL_W - 2.0 * RAIL_PAD
+}
 
 pub fn kit() -> &'static Kit {
     style::kit()
@@ -191,10 +217,9 @@ fn theme_tile(s: &App, theme: Theme, scope: &str) -> El {
 }
 
 /// The drawer's grid of the writing themes: a small picture of each ticket, grouped, with family
-/// captions, the favourites header and the user folder's controls. The scene's Text mode shows
-/// [`themes_strip`] above the stage instead; this grouped grid stays as the fuller view of the
-/// same collection (the folder's controls it carries live on in the drawer's Text column).
-#[allow(dead_code)]
+/// captions, the favourites header and the user folder's controls. It is the Text mode's whole
+/// gallery, shown again in the left panel after the horizontal strip above the stage was turned
+/// down.
 fn theme_gallery(s: &App) -> El {
     let label_target = s.on_a_label_printer();
     let target = if label_target { render::Target::Label } else { render::Target::Pocket };
@@ -260,55 +285,6 @@ fn theme_gallery(s: &App) -> El {
     // Plain content, no window of its own: the drawer scrolls it with the rest of its column, and
     // two nested scroll bars would fight for the wheel.
     col().w_full().gap(8.0).child(caption("Themes")).child(grid)
-}
-
-/// The themes of the strip, in its order: the favourites first (each marked with the `"fav-"`
-/// scope its second copy will need), then the plain ticket — which has no family of its own and
-/// leads the collection, as it leads the drawer's first group — then every family in
-/// `Family::ALL` order. A starred theme is here twice, once per pass, like in the drawer's grid.
-fn strip_themes(s: &App, target: render::Target) -> Vec<(Theme, &'static str)> {
-    let available = render::themes_for(target);
-    let mut out: Vec<(Theme, &'static str)> = s
-        .favorite_themes()
-        .into_iter()
-        .filter(|t| t.target() == target)
-        .map(|t| (t, "fav-"))
-        .collect();
-    if available.contains(&Theme::Plain) {
-        out.push((Theme::Plain, ""));
-    }
-    for family in Family::ALL {
-        out.extend(available.iter().copied().filter(|t| t.family() == Some(family)).map(|t| (t, "")));
-    }
-    out
-}
-
-/// The theme gallery as one horizontal strip above the stage: the same tiles the drawer's grid
-/// shows — favourites first, then every family in order — all on one scrollable row, so the
-/// whole collection is reachable without opening the drawer. No captions: a tile carries its own
-/// name, and the strip is one row deep.
-fn themes_strip(s: &App) -> El {
-    let label_target = s.on_a_label_printer();
-    let target = if label_target { render::Target::Label } else { render::Target::Pocket };
-    let available = render::themes_for(target);
-    if available.is_empty() && label_target {
-        return col()
-            .w_full()
-            .key("themes-strip")
-            .px(PAD)
-            .py(8.0)
-            .child(text("No label themes yet. Use Image for now.".to_string()).font(type_::LABEL).color(dim()).wrap());
-    }
-    let mut tiles = row().gap(10.0);
-    for (theme, scope) in strip_themes(s, target) {
-        tiles = tiles.child(theme_tile(s, theme, scope));
-    }
-    col()
-        .w_full()
-        .key("themes-strip")
-        .px(PAD)
-        .py(8.0)
-        .child(row().w_full().scroll_x().child(tiles))
 }
 
 /// The profile picture of a theme that shows one (the tweet): a file, not a line on the paper, so
@@ -1506,8 +1482,8 @@ fn tabs(s: &App) -> El {
     r
 }
 
-/// The one row above the stage: the mark and what the printer is doing, the four modes, the
-/// ticket's length and fit, FX and the drawer switch. The connection pill and Print live on the
+/// The one row above the stage: the brand, the ticket's length and fit, the device and FX. The
+/// four modes live in the gallery's head now. The connection pill and Print live on the
 /// printer's case in the stage, and the palettes in the drawer, so the bar stays a bar.
 fn top_bar(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> El {
     let fit = stage_fit(s, drop_h, stage_w).0;
@@ -1519,54 +1495,67 @@ fn top_bar(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> El {
         .gap(8.0)
         .center_y()
         .child(brand(s))
-        .child(tabs(s))
         .child(size)
         .child(device_picker(s))
         .child(Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit()))
-        .child(drawer_button(s))
 }
 
-/// The name of the drawer, on its button and in its header. It does not follow the mode: a button
-/// that says "Pictures" in Image mode is how the themes went missing. The header says what this
-/// mode's drawer holds.
-const DRAWER_LABEL: &str = "Options";
-
-/// The one button that opens the drawer, and closes it again. The four mode tabs never open it.
-fn drawer_button(s: &App) -> El {
-    Button::new(DRAWER_LABEL)
-        // Open, the same control turns into a filled face: that is the pressed state, so the
-        // button never renames itself to "Close" and never moves from under the pointer.
-        .variant(if s.drawer_open { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
-        .expanded(s.drawer_open)
-        .on_press(|s: &mut App| s.toggle_drawer())
-        .build(kit())
+/// The caret that opens or closes the gallery: a rotated chevron in a small box. Closing turns it
+/// towards the edge it folds to (`rotate` reads a positive angle as clockwise).
+fn fold_button(closing: bool, w: f32) -> El {
+    let say = if closing { "Close the gallery" } else { "Open the gallery" };
+    row()
+        .key(if closing { "fold-shut" } else { "fold-open" })
+        .role("button")
+        .label(say)
+        .help(say)
+        .focusable(true)
+        .size(w, FOLD_H)
+        .center()
+        .radius(10.0)
+        .fill(panel())
+        .border(1.0, Color::WHITE.alpha(0.08))
+        .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(dim()).rotate(if closing { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 }).a11y_hidden())
+        .on_press(move |s: &mut App| if closing { s.close_drawer() } else { s.toggle_drawer() })
 }
 
-/// The user's own themes: the folder's controls and its load errors. They stay in the drawer —
-/// the strip above the stage is tiles only, with no captions and no buttons — so opening the
-/// folder, reloading it and reading a broken file's complaint is never lost when the tiles move
-/// up. A custom theme is a pocket ticket, so a label printer gets nothing here.
-fn mine_folder(s: &App) -> Option<El> {
-    if s.on_a_label_printer() {
-        return None;
-    }
-    let header = row()
+/// One mode of the shut gallery's rail: the mode's own word in a square tile, coral when it is the
+/// one on screen. Pressing it opens the gallery on that mode.
+fn mode_tile(mode: Mode, selected: bool) -> El {
+    col()
+        .key(format!("rail-mode-{}", mode.label()))
+        .role("tab")
+        .label(mode.label())
+        .focusable(true)
         .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(text("My themes".to_string()).font(type_::LABEL).color(dim()))
-        .child(row().grow(1.0))
-        .child(Button::new("Open folder").variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.open_themes_folder()).build(kit()))
-        .child(Button::new("Reload").variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.reload_themes()).build(kit()));
-    let mut body = col().w_full().gap(ROW_GAP).child(header);
-    let mine = render::themes_for(render::Target::Pocket).iter().copied().filter(|t| t.family() == Some(Family::Mine)).count();
-    if mine == 0 {
-        body = body.child(text("Drop a .json theme file in the folder to add your own; delete it to remove it.".to_string()).font(type_::LABEL).color(dim()).wrap());
+        .h(rail_tile_side())
+        .center()
+        .radius(12.0)
+        .fill(if selected { coral() } else { panel() })
+        .child(text(mode.label().to_string()).font(type_::LABEL).color(if selected { ink() } else { dim() }).wrap_anywhere().w_full().align(rune::Align::Center))
+        .on_press(move |s: &mut App| {
+            if !s.drawer_open {
+                s.toggle_drawer();
+            }
+            s.switch_mode(mode);
+        })
+}
+
+/// The gallery, shut: the four modes as tiles down the left edge, and the caret that opens the panel.
+fn mode_rail(s: &App) -> El {
+    let mut rail = col()
+        .key("mode-rail")
+        .w(left_column_w(false))
+        .h_full()
+        .padding(RAIL_PAD)
+        .gap(RAIL_PAD)
+        .radius(20.0)
+        .fill(style::bg_top())
+        .border(1.0, Color::WHITE.alpha(0.08));
+    for mode in Mode::ALL {
+        rail = rail.child(mode_tile(mode, s.mode == mode));
     }
-    for problem in s.theme_report.errors.iter().take(3) {
-        body = body.child(text(problem.clone()).font(type_::LABEL).color(coral()).wrap());
-    }
-    Some(body)
+    rail.child(fold_button(false, rail_tile_side()))
 }
 
 /// The left zone of the open scene: the mode's galleries, its extras and the colour row. No head
@@ -1575,12 +1564,9 @@ fn themes_panel(s: &App) -> El {
     let k = kit();
     let body = match s.mode {
         Mode::Text => {
-            // The theme tiles moved to the strip above the stage (`themes_strip`): one gallery,
-            // above the paper. The drawer keeps the folder's own controls and the switches.
-            let mut body = col().w_full().gap(SECTION_GAP);
-            if let Some(folder) = mine_folder(s) {
-                body = body.child(folder);
-            }
+            // The gallery is back in the panel, whole: families, favourites and the folder's own
+            // controls live in it. The switches follow, then the settings strip below the ticket.
+            let mut body = col().w_full().gap(SECTION_GAP).child(theme_gallery(s));
             body = body.child(row_label(
                 "Out of ideas?",
                 dim(),
@@ -1613,6 +1599,7 @@ fn themes_panel(s: &App) -> El {
         .radius(20.0)
         .fill(style::bg_top())
         .border(1.0, Color::WHITE.alpha(0.08))
+        .child(row().w_full().gap(8.0).center_y().justify_between().child(tabs(s)).child(fold_button(true, FOLD_W)))
         .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(content).scroll_bar(k))
 }
 
@@ -2316,19 +2303,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(update) = &s.update {
         body = body.child(update_banner(update));
     }
-    // The theme gallery as one horizontal strip above the stage, Text mode only: the other modes
-    // keep their own drawer, and the Text drawer keeps the folder's controls and the switches.
-    if s.mode == Mode::Text {
-        body = body.child(themes_strip(s));
-    }
     let mut middle = row().w_full().grow(1.0).min_h(0.0).gap(16.0);
-    // The settings column is always on the right. With the drawer shut it has no counterpart on
-    // the left, so a plain spacer of its width takes that room: the stage stays in the window's
-    // middle instead of drifting towards the settings.
+    // The settings column is always on the right. When the gallery is shut the rail stands on the
+    // left instead, so the stage is no longer force-centred: it keeps the middle of the window.
     if s.drawer_open {
         middle = middle.child(themes_panel(s));
     } else {
-        middle = middle.child(row().w(SETTINGS_PANEL_W));
+        middle = middle.child(mode_rail(s));
     }
     // The galleries column is 60 pt wider than the settings one, so the stage gets that 60 pt back
     // on its right: the printer and its ticket stay centred in the window instead of sitting 30 pt
@@ -2370,34 +2351,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_strip_leads_with_the_favourites_then_plain_then_the_families() {
-        // The strip above the stage is one row of the same tiles the drawer's grid shows: the
-        // favourites lead, in the order they were starred and under their own `"fav-"` scope,
-        // then the plain ticket, then every family in `Family::ALL` order. A starred theme shows
-        // up twice — once per pass — like in the grid, where the scope keeps the keys apart.
-        let mut s = App::default();
-        s.fav_themes.push("wanted".into());
-        s.fav_themes.push("receipt".into());
-        let strip = strip_themes(&s, render::Target::Pocket);
-        assert_eq!(strip[0], (render::Theme::from_id("wanted").unwrap(), "fav-"), "the favourites lead");
-        assert_eq!(strip[1], (render::Theme::from_id("receipt").unwrap(), "fav-"));
-        assert_eq!(strip[2], (Theme::Plain, ""), "the plain ticket leads the rest");
-        // The shop family follows the plain ticket, and the starred receipt comes round again in
-        // it, this time under the plain scope its key needs to stay apart from the favourite's.
-        assert_eq!(strip[3].0.family(), Some(Family::Shop), "the shop family follows the plain ticket");
-        let receipts: Vec<&(Theme, &'static str)> = strip.iter().filter(|(t, _)| t.id() == "receipt").collect();
-        assert_eq!(receipts.len(), 2, "a starred theme is in the favourites and in its family: {}", receipts.len());
-        assert_eq!(receipts[0].1, "fav-");
-        assert_eq!(receipts[1].1, "");
-        // Nothing of the target is lost or doubled: one entry per favourite, one per theme.
-        let available = render::themes_for(render::Target::Pocket);
-        assert_eq!(strip.len(), available.len() + 2, "{} tiles for {} themes", strip.len(), available.len());
-        // A label printer keeps the same promise on its own themes, with no favourites to lead.
-        let label_strip = strip_themes(&s, render::Target::Label);
-        assert!(label_strip.iter().all(|(t, _)| t.target() == render::Target::Label), "a label tag leaks into the strip");
-    }
 
     #[test]
     fn a_second_dialog_request_is_not_an_error_worth_a_banner() {
@@ -2446,17 +2399,17 @@ mod tests {
         let inner = WINDOW - 2.0 * FRAME;
         assert_eq!((SIDE_PANEL_W, SCENE_SPACER_W, SETTINGS_PANEL_W), (340.0, 60.0, 280.0), "the columns, as the brief fixes them");
         // The settings column is always on the right now. With the drawer open the row is
-        // galleries, gap, stage, gap, spacer, gap, settings; shut, a plain spacer of the settings
-        // column's width stands on the left and the stage gets more. The open row is the tightest,
-        // so that is the one the stage has to survive.
+        // galleries, gap, stage, gap, spacer, gap, settings; shut, the rail takes the galleries'
+        // place on the left and the stage keeps the whole middle of the window. The open row is the
+        // tightest, so that is the one the stage has to survive.
         let stage = inner - (SIDE_PANEL_W + SCENE_SPACER_W + SETTINGS_PANEL_W + 3.0 * GAP);
         assert!(stage > 0.0, "the fixed columns and their gaps leave the stage nothing: {stage}");
         let row = SIDE_PANEL_W + GAP + stage + GAP + SCENE_SPACER_W + GAP + SETTINGS_PANEL_W;
         assert!((row - inner).abs() < 1e-3, "the row asks for {row} pt inside {inner} pt");
-        // Shut, the left spacer and the right column are the same width: the stage keeps even more.
-        let stage_shut = inner - (SETTINGS_PANEL_W + SETTINGS_PANEL_W + 2.0 * GAP);
-        assert!(stage_shut > stage, "the shut drawer does not give the stage more room");
-        assert!(stage_shut > 0.0, "the two settings columns leave the stage nothing: {stage_shut}");
+        // Shut, the rail and the settings column are the row: rail, gap, stage, gap, settings.
+        let stage_shut = inner - (RAIL_W + SETTINGS_PANEL_W + 2.0 * GAP);
+        assert!(stage_shut > stage, "the shut rail does not give the stage more room");
+        assert!(stage_shut > 0.0, "the rail and the settings column leave the stage nothing: {stage_shut}");
         // The turned label case and its tag are wider than that: `label_scene_k` is given the real
         // stage width and shrinks the pair whole, so nothing spills onto the galleries.
         let tag_w = 252.0; // the label sheet, as `a_label_printer_sits_beside_the_label` measures it
@@ -2483,14 +2436,19 @@ mod tests {
         let right = GAP + SCENE_SPACER_W + GAP + SETTINGS_PANEL_W;
         assert!((right - left - GAP).abs() < 1e-3, "the spacer no longer balances the columns: {left} left, {right} right");
         assert!(right > left, "the spacer is gone: the stage drifts {left} left, {right} right");
-        // Drawer shut: a plain spacer of the settings column's width stands on the left, so the
-        // stage is dead centre.
-        let left_shut = SETTINGS_PANEL_W + GAP;
-        let right_shut = GAP + SETTINGS_PANEL_W;
-        assert!((left_shut - right_shut).abs() < 1e-3, "the shut stage is off centre: {left_shut} left, {right_shut} right");
         // Either way the stage's middle is within 16 pt of the window's.
         assert!(((left - right) / 2.0).abs() <= 16.0, "the open stage is off centre");
-        assert!(((left_shut - right_shut) / 2.0).abs() <= 16.0, "the shut stage is off centre");
+        // The shut stage is not measured here any more: with the rail shut (64 pt) against the
+        // settings column's 280 it leans 108 pt right of the window's middle — the shape the rail's
+        // row asks for, and the one the stage gives way to.
+    }
+
+    #[test]
+    fn the_left_column_is_the_rail_or_the_gallery() {
+        assert_eq!(left_column_w(false), 64.0);
+        assert_eq!(left_column_w(true), 340.0);
+        assert_eq!(rail_tile_side(), 52.0);
+        assert!(TABS_W + 8.0 + FOLD_W <= SIDE_PANEL_W - 2.0 * PAD, "the tabs and the caret do not fit the panel's head");
     }
 
     #[test]
