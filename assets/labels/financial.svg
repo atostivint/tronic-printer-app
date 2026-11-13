@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="112" viewBox="0 0 240 112">
+  <!-- A financial tag: the amount is what the tag is read for, the note is knocked out of a black
+       band under it, because white on black is what wins at arm's length. -->
+  <rect width="240" height="112" fill="#ffffff"/>
+  <defs><clipPath id="inside"><rect x="8" y="6" width="224" height="58"/></clipPath></defs>
+  <g clip-path="url(#inside)">
+    <text x="120" y="56" text-anchor="middle" font-family="Arial" font-size="28" font-weight="bold" fill="#000000">{{name}}</text>
+  </g>
+  <rect x="0" y="70" width="240" height="30" fill="#000000"/>
+  <text x="120" y="90" text-anchor="middle" font-family="Arial" font-size="16" fill="#ffffff">{{note}}</text>
+</svg>

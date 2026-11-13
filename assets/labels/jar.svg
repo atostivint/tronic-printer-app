@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="112" viewBox="0 0 240 112">
+  <!-- A jar tag: the contents, the day they were jarred, and a black band along the base. -->
+  <rect width="240" height="112" fill="#ffffff"/>
+  <defs><clipPath id="inside"><rect x="8" y="8" width="224" height="88"/></clipPath></defs>
+  <g clip-path="url(#inside)">
+    <text x="120" y="56" text-anchor="middle" font-family="Arial" font-size="34" font-weight="bold" fill="#000000">{{name}}</text>
+    <text x="120" y="84" text-anchor="middle" font-family="Arial" font-size="16" fill="#000000">{{note}}</text>
+  </g>
+  <rect x="0" y="96" width="240" height="16" fill="#000000"/>
+</svg>

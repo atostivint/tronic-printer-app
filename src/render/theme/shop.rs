@@ -27,6 +27,8 @@ fn date_of(c: &Ctx, t: Theme) -> String {
     if d == "today" { today() } else { d }
 }
 
+/// The dot-drawn receipt: kept until the pocket themes are migrated one at a time.
+#[allow(dead_code)]
 pub fn receipt(c: &Ctx) -> R {
     let t = Theme::Receipt;
     let mono = FontChoice::Typewriter;
