@@ -68,9 +68,10 @@ fn field(title: &str, body: El) -> El {
     col().gap(8.0).child(caption(title)).child(body)
 }
 
-/// A rounded panel that groups controls.
+/// A group of controls: the padding and the grouping, nothing drawn round it. The window's
+/// panels used to wear a translucent card; the page is the panel now, so only the spacing stays.
 fn card(body: El) -> El {
-    col().w_full().padding(PAD).radius(18.0).fill(panel()).border(1.0, Color::WHITE.alpha(0.06)).child(body)
+    col().w_full().padding(PAD).child(body)
 }
 
 /// One setting on one line: its name at the left, its control at the right. The label takes the
@@ -97,11 +98,14 @@ fn choice_fit(labels: &[&str], selected: Option<usize>, pick: fn(&mut App, usize
     SegmentedControl::new(labels, selected).fit().on_pick(move |s: &mut App, i, _| pick(s, i)).build(kit())
 }
 
-/// One setting of the strip: its name in the small label face, its control right beside it.
+/// One setting of the strip: its name in the small label face, its control right beside it. The
+/// strip is narrow now (it lives in the settings column), so a control wider than the room its
+/// name leaves wraps under the name rather than running off the column's right edge.
 fn strip_item(title: &str, control: El) -> El {
     row()
         .gap(8.0)
         .center_y()
+        .flex_wrap()
         .child(text(title.to_string()).font(type_::LABEL).color(dim()))
         .child(control)
 }
@@ -157,9 +161,40 @@ fn family_is_shown(themes: &[Theme], family: Family, target: render::Target) -> 
     family_has_themes(themes, family) || (family == Family::Mine && target == render::Target::Pocket)
 }
 
-/// A gallery of the writing themes: a small picture of each ticket, grouped, as plain content in
-/// the drawer. Click one to use it; pull it toward the printer to print your text in that
-/// theme; star the ones you like and they gather in a Favorites group at the top.
+/// One tile of the theme gallery: the ticket's small picture in a box, lit coral when picked,
+/// with its star in the corner and its drag toward the printer. `scope` keeps the keys apart
+/// when a starred theme shows up twice (in Favorites and its family).
+fn theme_tile(s: &App, theme: Theme, scope: &str) -> El {
+    let picked = s.theme == theme;
+    let dragging = s.drag.as_ref().is_some_and(|d| d.theme == Some(theme) && d.travel >= crate::app::DRAG_MIN);
+    let key = format!("{scope}theme-{}", theme.id());
+    let picture = el()
+        .key(key.clone())
+        .role("button")
+        .label(theme.name().to_string())
+        .focusable(true)
+        .size(THEME_W, THEME_H)
+        .radius(10.0)
+        .fill(Color::BLACK.alpha(0.35))
+        .border(if picked { 2.0 } else { 1.0 }, if picked { coral() } else { Color::WHITE.alpha(0.08) })
+        .opacity(if dragging { 0.35 } else { 1.0 })
+        .on_drag(move |s: &mut App, d: &mut Drag, _: &mut Tx| match d.phase {
+            Phase::Down => s.theme_drag_start(theme),
+            Phase::Move => s.drag_move(d.dx, d.dy),
+            Phase::Up => s.drag_end(d.cancelled()),
+        });
+    let picture = match s.theme_thumbs.get(&theme) {
+        Some(image) => picture.pixels_fit(image.pixels(), SurfaceFit::Fit),
+        None => picture,
+    };
+    pick_tile(THEME_W, THEME_H, &key, theme.name(), picked, s.is_fav_theme(theme), picture, move |s: &mut App| s.toggle_fav_theme(theme))
+}
+
+/// The drawer's grid of the writing themes: a small picture of each ticket, grouped, with family
+/// captions, the favourites header and the user folder's controls. The scene's Text mode shows
+/// [`themes_strip`] above the stage instead; this grouped grid stays as the fuller view of the
+/// same collection (the folder's controls it carries live on in the drawer's Text column).
+#[allow(dead_code)]
 fn theme_gallery(s: &App) -> El {
     let label_target = s.on_a_label_printer();
     let target = if label_target { render::Target::Label } else { render::Target::Pocket };
@@ -171,38 +206,12 @@ fn theme_gallery(s: &App) -> El {
             .child(caption("Themes"))
             .child(text("No label themes yet. Use Image for now.".to_string()).font(type_::LABEL).color(dim()).wrap());
     }
-    // `scope` keeps the keys apart when a starred theme shows up twice (in Favorites and its family).
-    let tile = |theme: Theme, scope: &str| {
-        let picked = s.theme == theme;
-        let dragging = s.drag.as_ref().is_some_and(|d| d.theme == Some(theme) && d.travel >= crate::app::DRAG_MIN);
-        let key = format!("{scope}theme-{}", theme.id());
-        let picture = el()
-            .key(key.clone())
-            .role("button")
-            .label(theme.name().to_string())
-            .focusable(true)
-            .size(THEME_W, THEME_H)
-            .radius(10.0)
-            .fill(Color::BLACK.alpha(0.35))
-            .border(if picked { 2.0 } else { 1.0 }, if picked { coral() } else { Color::WHITE.alpha(0.08) })
-            .opacity(if dragging { 0.35 } else { 1.0 })
-            .on_drag(move |s: &mut App, d: &mut Drag, _: &mut Tx| match d.phase {
-                Phase::Down => s.theme_drag_start(theme),
-                Phase::Move => s.drag_move(d.dx, d.dy),
-                Phase::Up => s.drag_end(d.cancelled()),
-            });
-        let picture = match s.theme_thumbs.get(&theme) {
-            Some(image) => picture.pixels_fit(image.pixels(), SurfaceFit::Fit),
-            None => picture,
-        };
-        pick_tile(THEME_W, THEME_H, &key, theme.name(), picked, s.is_fav_theme(theme), picture, move |s: &mut App| s.toggle_fav_theme(theme))
-    };
     let mut grid = col().w_full().gap(12.0);
     let favorites: Vec<Theme> = s.favorite_themes().into_iter().filter(|t| t.target() == target).collect();
     if !favorites.is_empty() {
         let mut tiles = row().flex_wrap().gap(10.0);
         for theme in &favorites {
-            tiles = tiles.child(tile(*theme, "fav-"));
+            tiles = tiles.child(theme_tile(s, *theme, "fav-"));
         }
         grid = grid.child(text("★  Favorites".to_string()).font(type_::LABEL).color(amber())).child(tiles);
     }
@@ -218,12 +227,12 @@ fn theme_gallery(s: &App) -> El {
         let mut tiles = row().flex_wrap().gap(10.0);
         let mut label = family.label().to_string();
         if plain_left {
-            tiles = tiles.child(tile(Theme::Plain, ""));
+            tiles = tiles.child(theme_tile(s, Theme::Plain, ""));
             label = format!("Plain  ·  {label}");
             plain_left = false;
         }
         for theme in &themes {
-            tiles = tiles.child(tile(*theme, ""));
+            tiles = tiles.child(theme_tile(s, *theme, ""));
         }
         if family == Family::Mine {
             // The user's own themes: files in a folder, added and removed without recompiling.
@@ -251,6 +260,55 @@ fn theme_gallery(s: &App) -> El {
     // Plain content, no window of its own: the drawer scrolls it with the rest of its column, and
     // two nested scroll bars would fight for the wheel.
     col().w_full().gap(8.0).child(caption("Themes")).child(grid)
+}
+
+/// The themes of the strip, in its order: the favourites first (each marked with the `"fav-"`
+/// scope its second copy will need), then the plain ticket — which has no family of its own and
+/// leads the collection, as it leads the drawer's first group — then every family in
+/// `Family::ALL` order. A starred theme is here twice, once per pass, like in the drawer's grid.
+fn strip_themes(s: &App, target: render::Target) -> Vec<(Theme, &'static str)> {
+    let available = render::themes_for(target);
+    let mut out: Vec<(Theme, &'static str)> = s
+        .favorite_themes()
+        .into_iter()
+        .filter(|t| t.target() == target)
+        .map(|t| (t, "fav-"))
+        .collect();
+    if available.contains(&Theme::Plain) {
+        out.push((Theme::Plain, ""));
+    }
+    for family in Family::ALL {
+        out.extend(available.iter().copied().filter(|t| t.family() == Some(family)).map(|t| (t, "")));
+    }
+    out
+}
+
+/// The theme gallery as one horizontal strip above the stage: the same tiles the drawer's grid
+/// shows — favourites first, then every family in order — all on one scrollable row, so the
+/// whole collection is reachable without opening the drawer. No captions: a tile carries its own
+/// name, and the strip is one row deep.
+fn themes_strip(s: &App) -> El {
+    let label_target = s.on_a_label_printer();
+    let target = if label_target { render::Target::Label } else { render::Target::Pocket };
+    let available = render::themes_for(target);
+    if available.is_empty() && label_target {
+        return col()
+            .w_full()
+            .key("themes-strip")
+            .px(PAD)
+            .py(8.0)
+            .child(text("No label themes yet. Use Image for now.".to_string()).font(type_::LABEL).color(dim()).wrap());
+    }
+    let mut tiles = row().gap(10.0);
+    for (theme, scope) in strip_themes(s, target) {
+        tiles = tiles.child(theme_tile(s, theme, scope));
+    }
+    col()
+        .w_full()
+        .key("themes-strip")
+        .px(PAD)
+        .py(8.0)
+        .child(row().w_full().scroll_x().child(tiles))
 }
 
 /// The profile picture of a theme that shows one (the tweet): a file, not a line on the paper, so
@@ -1456,6 +1514,7 @@ fn top_bar(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> El {
     let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
     let size = text(format!("{cm} · fit {:.0}%", fit * 100.0)).font(type_::LABEL).color(if fit < 0.999 { coral() } else { dim() }).w(112.0).truncate();
     row()
+        .key("top-bar")
         .w_full()
         .gap(8.0)
         .center_y()
@@ -1483,13 +1542,45 @@ fn drawer_button(s: &App) -> El {
         .build(kit())
 }
 
+/// The user's own themes: the folder's controls and its load errors. They stay in the drawer —
+/// the strip above the stage is tiles only, with no captions and no buttons — so opening the
+/// folder, reloading it and reading a broken file's complaint is never lost when the tiles move
+/// up. A custom theme is a pocket ticket, so a label printer gets nothing here.
+fn mine_folder(s: &App) -> Option<El> {
+    if s.on_a_label_printer() {
+        return None;
+    }
+    let header = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text("My themes".to_string()).font(type_::LABEL).color(dim()))
+        .child(row().grow(1.0))
+        .child(Button::new("Open folder").variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.open_themes_folder()).build(kit()))
+        .child(Button::new("Reload").variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.reload_themes()).build(kit()));
+    let mut body = col().w_full().gap(ROW_GAP).child(header);
+    let mine = render::themes_for(render::Target::Pocket).iter().copied().filter(|t| t.family() == Some(Family::Mine)).count();
+    if mine == 0 {
+        body = body.child(text("Drop a .json theme file in the folder to add your own; delete it to remove it.".to_string()).font(type_::LABEL).color(dim()).wrap());
+    }
+    for problem in s.theme_report.errors.iter().take(3) {
+        body = body.child(text(problem.clone()).font(type_::LABEL).color(coral()).wrap());
+    }
+    Some(body)
+}
+
 /// The left zone of the open scene: the mode's galleries, its extras and the colour row. No head
 /// and no space selector — the scene now shows its three zones at once.
 fn themes_panel(s: &App) -> El {
     let k = kit();
     let body = match s.mode {
         Mode::Text => {
-            let mut body = col().w_full().gap(SECTION_GAP).child(theme_gallery(s));
+            // The theme tiles moved to the strip above the stage (`themes_strip`): one gallery,
+            // above the paper. The drawer keeps the folder's own controls and the switches.
+            let mut body = col().w_full().gap(SECTION_GAP);
+            if let Some(folder) = mine_folder(s) {
+                body = body.child(folder);
+            }
             body = body.child(row_label(
                 "Out of ideas?",
                 dim(),
@@ -1525,9 +1616,11 @@ fn themes_panel(s: &App) -> El {
         .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(content).scroll_bar(k))
 }
 
-/// The right zone of the open scene: the printers to choose from, then density, copies and paper,
-/// one under the other. No scroll: two short cards do not mount up to a column worth scrolling,
-/// and a scrolling child of a full-height column settles at its foot instead of its top.
+/// The right zone of the scene: the mode's settings, then the printers to choose from, then
+/// density, copies and paper, one under the other. Always built — the settings belong to the
+/// page, not to the drawer of galleries — so the stage keeps its counterpart on the right
+/// whether the drawer is open or not. No scroll: the column is short enough at the smallest
+/// window, and a scrolling child of a full-height column settles at its foot instead of its top.
 fn right_panels(s: &App) -> El {
     col()
         .key("right-panels")
@@ -1536,6 +1629,7 @@ fn right_panels(s: &App) -> El {
         .padding(PAD)
         .gap(SECTION_GAP)
         .justify_start()
+        .child(settings_strip(s))
         .child(printers_panel(s))
         .child(print_options(s))
 }
@@ -1867,7 +1961,22 @@ fn rise_height(full: f32, progress: f32) -> f32 {
     (full * progress.clamp(0.02, 1.0)).max(24.0).min(full)
 }
 
-fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32)) -> El {
+/// TK's room in the window, read by `view` from the layouts before the scene is built: the
+/// window's own rect, the top bar's bottom edge (his room starts there, so the bar's controls
+/// are never his to cover) and the stage's origin (his resting spots are still measured from
+/// the stage's top-left, then carried out into the room). `None` until the first frame has
+/// been laid out — then the floating ghost simply does not draw yet, as it did not while the
+/// stage's own size was still missing.
+#[derive(Clone, Copy)]
+struct WindowRoom {
+    window: (f32, f32, f32, f32),
+    top: f32,
+    stage_at: (f32, f32),
+}
+
+/// The stage, and TK floating over the window below it (`None` while he has no room or no
+/// place): the scene is one element, his layer another, so `view` can pin him over everything.
+fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), tk_room: Option<WindowRoom>) -> (El, Option<El>) {
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
     let turned = has_paper && s.preview_turned();
     // A long ticket is scaled down to fit whole on the stage, never below half size; while a part
@@ -1994,8 +2103,12 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32)) -
     // but always outside the ticket's rectangle, so no ink is covered. A turned ticket lies across
     // the stage and leaves it no room; a label's sheet is not centred on its case, so the round of
     // spots does not describe where it stands; a stage too narrow for every spot simply goes without.
+    // His room is not the stage's box any more but the window below the top bar (`WindowRoom`,
+    // read by `view`): the layer built here is pinned over the whole scene by `view`, after it.
+    let mut tk: Option<El> = None;
     if has_paper && !turned && !side_by_side && !armed {
-        if let (Some(sw), Some(dh)) = (stage_w, drop_h) {
+        if let (Some(sw), Some(dh), Some(wr)) = (stage_w, drop_h, tk_room) {
+            let WindowRoom { window: (_, _, ww, wh), top, stage_at: (sx, sy) } = wr;
             let (w, h) = (sw - 2.0 * STAGE_PAD, dh);
             let tw = preview_w(s) * fit;
             let shown = shown_ticket_h.min((dh - ticket_floor).max(0.0));
@@ -2007,21 +2120,41 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32)) -
             let max_text = ((w - tw) / 2.0 - GHOST_GAP - GHOST_EDGE - 2.0 * GHOST_PAD_X - 1.0).min(GHOST_TEXT_W);
             let talk = Talk::new(&line, typing, max_text);
             let stack = (talk.w.max(GHOST_BODY_W), talk.h + GHOST_TAIL_GAP + GHOST_BODY_H);
+            // TK's room: the window under the top bar, the Print key cut out of it. The key's
+            // rectangle comes from the same `controls_place` the overlay draws itself from, so
+            // the two agree to the point, then goes with the stage into window points.
+            let room = Room {
+                rect: (0.0, top, ww, (wh - top).max(0.0)),
+                print: controls_place(stage_w, drop_h, k, turned).map(|(x, y, scale)| {
+                    // The pair is drawn scaled about the row's top-left (`print_controls`), and
+                    // the key hangs at the row's right end.
+                    let scale = if scale < 0.999 { scale } else { 1.0 };
+                    (x + (controls_w() - PRINT_W) * scale + sx, y + sy, PRINT_W * scale, PRINT_H * scale)
+                }),
+            };
+            // The resting spots are the stage's own (the ticket and the case stand there); they
+            // are carried out into the room, where a spot already inside it — every one of them,
+            // the stage sitting under the bar — stays exactly where it was put.
+            let in_window = |(x, y): (f32, f32)| (x + sx, y + sy);
             // A place the user dragged it to wins over the round of spots; the next drift clears it.
             let place = match s.ghost_at {
-                Some(at) => GhostPlace::Whole(inside_stage(at, (w, h), stack)),
-                None => ghost_place(s.ghost_spot, (w, h), stack, ticket, case_right),
+                Some(at) => GhostPlace::Whole(room.clamp(at, stack)),
+                None => match ghost_place(s.ghost_spot, (w, h), stack, ticket, case_right) {
+                    GhostPlace::Whole(at) => GhostPlace::Whole(room.clamp(in_window(at), stack)),
+                    GhostPlace::Face(at) => GhostPlace::Face(room.clamp(in_window(at), (GHOST_BODY_W, GHOST_BODY_H))),
+                    GhostPlace::Hidden => GhostPlace::Hidden,
+                },
             };
-            match place {
-                GhostPlace::Whole((x, y)) => {
-                    drop_zone = drop_zone.child(ghost_flying(s, gaze, Some(&talk), (x, y), (w, h), stack).pin(Some(x), Some(y), None, None));
-                }
-                GhostPlace::Face((x, y)) => {
-                    let face = (GHOST_BODY_W, GHOST_BODY_H);
-                    drop_zone = drop_zone.child(ghost_flying(s, gaze, None, (x, y), (w, h), face).pin(Some(x), Some(y), None, None));
-                }
-                GhostPlace::Hidden => {}
-            }
+            let flying = match place {
+                GhostPlace::Whole((x, y)) => Some((ghost_flying(s, gaze, Some(&talk), (x, y), room, stack), x, y)),
+                GhostPlace::Face((x, y)) => Some((ghost_flying(s, gaze, None, (x, y), room, (GHOST_BODY_W, GHOST_BODY_H)), x, y)),
+                GhostPlace::Hidden => None,
+            };
+            tk = flying.map(|(ghost, x, y)| {
+                el().key("tk-room")
+                    .pin(Some(0.0), Some(top), Some(0.0), Some(0.0))
+                    .child(ghost.pin(Some(x), Some(y), None, None))
+            });
         }
     }
     // The pill and the key travel as one row: on the case while it can wear them, beside it once a
@@ -2049,19 +2182,18 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32)) -
         // column past the window's right edge (the Scan key was cut off).
         .min_w(0.0)
         .min_h(0.0)
-        .radius(24.0)
-        .gradient(if armed { coral().alpha(0.16) } else { Color::WHITE.alpha(0.05) }, if armed { pink().alpha(0.10) } else { Color::WHITE.alpha(0.015) })
-        .border(if armed { 2.0 } else { 1.0 }, if armed { coral() } else if dragging { coral().alpha(0.45) } else { Color::WHITE.alpha(0.07) })
         .padding(18.0)
         .gap(12.0)
-        .items_center()
-        .child(drop_zone);
+        .items_center();
+    // No frame of its own: the page is the panel now. Only a drag over the stage lights the coral
+    // "armed" face, so the drop target is still unmistakable.
+    if armed {
+        stage = stage.gradient(coral().alpha(0.16), pink().alpha(0.10)).border(2.0, coral());
+    }
+    stage = stage.child(drop_zone);
     if let Some(bar) = write_bar_el {
         stage = stage.child(bar);
     }
-    // The mode's settings, at the very bottom of the stage: under the paper and under the write
-    // bar, so neither the "Write on" picker nor its box is ever covered.
-    stage = stage.child(settings_strip(s));
     // The printing states live under the stage now that the big Print button is a top-bar pill.
     // `min_w(0.0)`: the scene is the row's soft child. Without it its min width is its content's —
     // the 600 pt printer case, the turned label pair — and the row, which cannot shrink the three
@@ -2073,7 +2205,7 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32)) -
     if let Some(e) = s.error.clone() {
         out = out.child(error_banner(s, e));
     }
-    out
+    (out, tk)
 }
 
 /// Move the crop window by dragging the picture on the paper: the window moves the opposite way
@@ -2143,6 +2275,22 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // or less do not rebuild the view.
     let drop_h = cx.layout_with("stage", |r| (r[3] / 8.0).round() as i32).map(|q| q as f32 * 8.0);
     let stage_w = cx.layout_with("stage-frame", |r| (r[2] / 8.0).round() as i32).map(|q| q as f32 * 8.0);
+    // TK's room: the window below the top bar, and the stage's origin to carry his resting spots
+    // (measured from the stage) out into it. Read with the other layouts — never from an event,
+    // where `memo` answers `None` and the move would be swallowed.
+    let tk_room = match (
+        cx.layout_with("window", |r| (r[0], r[1], r[2], r[3])),
+        cx.layout_with("top-bar", |r| r[1] + r[3]),
+        cx.layout_with("stage", |r| (r[0], r[1])),
+    ) {
+        (Some(window), Some(bar), Some(stage_at)) => Some(WindowRoom {
+            window,
+            // The room starts under the top bar, in the body's own points (the pin's origin).
+            top: bar - window.1,
+            stage_at,
+        }),
+        _ => None,
+    };
     // Where the ghost's eyes should look: the pointer, from the face's centre (the rect is the
     // previous frame's, which is fine for a glance).
     let face = cx.layout_with("ghost-face", |r| (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5));
@@ -2153,6 +2301,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // One bar on top, then the three zones of the open scene — galleries, the stage, printer and
     // print settings — or the stage alone when the panels are shut.
     let mut body = col()
+        .key("window")
         .w_full()
         .h_full()
         .padding(24.0)
@@ -2167,25 +2316,41 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(update) = &s.update {
         body = body.child(update_banner(update));
     }
+    // The theme gallery as one horizontal strip above the stage, Text mode only: the other modes
+    // keep their own drawer, and the Text drawer keeps the folder's controls and the switches.
+    if s.mode == Mode::Text {
+        body = body.child(themes_strip(s));
+    }
     let mut middle = row().w_full().grow(1.0).min_h(0.0).gap(16.0);
+    // The settings column is always on the right. With the drawer shut it has no counterpart on
+    // the left, so a plain spacer of its width takes that room: the stage stays in the window's
+    // middle instead of drifting towards the settings.
     if s.drawer_open {
         middle = middle.child(themes_panel(s));
+    } else {
+        middle = middle.child(row().w(SETTINGS_PANEL_W));
     }
     // The galleries column is 60 pt wider than the settings one, so the stage gets that 60 pt back
     // on its right: the printer and its ticket stay centred in the window instead of sitting 30 pt
     // off, towards the settings. That room is a child of the row, not a margin on the stage: a
     // margin sits outside the row's layout box, so the row kept asking for the stage's whole width
     // plus its 60 pt and the settings column was pushed past the right edge (the Scan key was cut).
-    middle = middle.child(paper(s, drop_h, stage_w, gaze));
+    let (stage, tk) = paper(s, drop_h, stage_w, gaze, tk_room);
+    middle = middle.child(stage);
     if s.drawer_open {
         middle = middle.child(row().w(SCENE_SPACER_W));
-        middle = middle.child(right_panels(s));
     }
+    middle = middle.child(right_panels(s));
     body = body
         .child(middle)
         // Pictures dropped on the window from another app: shown here, ready to print.
         .on_drop_files(|s: &mut App, files, _| s.drop_files(files))
         .on_pointer_move(|s: &mut App, p| s.pointer_at = Some((p.x, p.y)));
+    // TK over the whole room below the top bar — over the panels and the stage alike, so his
+    // layer is added after the scene; the picture being dragged rides above him, as ever.
+    if let Some(tk) = tk {
+        body = body.child(tk);
+    }
     if let Some(ghost) = drag_ghost(s) {
         body = body.child(ghost);
     }
@@ -2205,6 +2370,34 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_strip_leads_with_the_favourites_then_plain_then_the_families() {
+        // The strip above the stage is one row of the same tiles the drawer's grid shows: the
+        // favourites lead, in the order they were starred and under their own `"fav-"` scope,
+        // then the plain ticket, then every family in `Family::ALL` order. A starred theme shows
+        // up twice — once per pass — like in the grid, where the scope keeps the keys apart.
+        let mut s = App::default();
+        s.fav_themes.push("wanted".into());
+        s.fav_themes.push("receipt".into());
+        let strip = strip_themes(&s, render::Target::Pocket);
+        assert_eq!(strip[0], (render::Theme::from_id("wanted").unwrap(), "fav-"), "the favourites lead");
+        assert_eq!(strip[1], (render::Theme::from_id("receipt").unwrap(), "fav-"));
+        assert_eq!(strip[2], (Theme::Plain, ""), "the plain ticket leads the rest");
+        // The shop family follows the plain ticket, and the starred receipt comes round again in
+        // it, this time under the plain scope its key needs to stay apart from the favourite's.
+        assert_eq!(strip[3].0.family(), Some(Family::Shop), "the shop family follows the plain ticket");
+        let receipts: Vec<&(Theme, &'static str)> = strip.iter().filter(|(t, _)| t.id() == "receipt").collect();
+        assert_eq!(receipts.len(), 2, "a starred theme is in the favourites and in its family: {}", receipts.len());
+        assert_eq!(receipts[0].1, "fav-");
+        assert_eq!(receipts[1].1, "");
+        // Nothing of the target is lost or doubled: one entry per favourite, one per theme.
+        let available = render::themes_for(render::Target::Pocket);
+        assert_eq!(strip.len(), available.len() + 2, "{} tiles for {} themes", strip.len(), available.len());
+        // A label printer keeps the same promise on its own themes, with no favourites to lead.
+        let label_strip = strip_themes(&s, render::Target::Label);
+        assert!(label_strip.iter().all(|(t, _)| t.target() == render::Target::Label), "a label tag leaks into the strip");
+    }
 
     #[test]
     fn a_second_dialog_request_is_not_an_error_worth_a_banner() {
@@ -2252,12 +2445,18 @@ mod tests {
         const GAP: f32 = 16.0; // the gap between the row's children, in `view()`
         let inner = WINDOW - 2.0 * FRAME;
         assert_eq!((SIDE_PANEL_W, SCENE_SPACER_W, SETTINGS_PANEL_W), (340.0, 60.0, 280.0), "the columns, as the brief fixes them");
-        // Galleries, gap, stage, gap, spacer, gap, settings: the stage gets what is left, and only
-        // that.
+        // The settings column is always on the right now. With the drawer open the row is
+        // galleries, gap, stage, gap, spacer, gap, settings; shut, a plain spacer of the settings
+        // column's width stands on the left and the stage gets more. The open row is the tightest,
+        // so that is the one the stage has to survive.
         let stage = inner - (SIDE_PANEL_W + SCENE_SPACER_W + SETTINGS_PANEL_W + 3.0 * GAP);
         assert!(stage > 0.0, "the fixed columns and their gaps leave the stage nothing: {stage}");
         let row = SIDE_PANEL_W + GAP + stage + GAP + SCENE_SPACER_W + GAP + SETTINGS_PANEL_W;
         assert!((row - inner).abs() < 1e-3, "the row asks for {row} pt inside {inner} pt");
+        // Shut, the left spacer and the right column are the same width: the stage keeps even more.
+        let stage_shut = inner - (SETTINGS_PANEL_W + SETTINGS_PANEL_W + 2.0 * GAP);
+        assert!(stage_shut > stage, "the shut drawer does not give the stage more room");
+        assert!(stage_shut > 0.0, "the two settings columns leave the stage nothing: {stage_shut}");
         // The turned label case and its tag are wider than that: `label_scene_k` is given the real
         // stage width and shrinks the pair whole, so nothing spills onto the galleries.
         let tag_w = 252.0; // the label sheet, as `a_label_printer_sits_beside_the_label` measures it
@@ -2276,13 +2475,22 @@ mod tests {
         // width plus its spacer and the settings column was pushed past the right edge (the Scan
         // key was cut). The test above adds the row up; this one is about the balance it buys.
         const GAP: f32 = 16.0; // the gap between the row's children, in `view()`
-        let left = SIDE_PANEL_W + GAP;
-        let right = GAP + SCENE_SPACER_W + GAP + SETTINGS_PANEL_W;
+        // Drawer open: the galleries column stands left, the spacer and the settings column right.
         // The spacer brings a gap of its own, so the scene sits half a gap (8 pt) left of the
         // window's middle — well inside the 30 pt the wider column would drift it with no spacer
         // at all, and no longer outside the window.
+        let left = SIDE_PANEL_W + GAP;
+        let right = GAP + SCENE_SPACER_W + GAP + SETTINGS_PANEL_W;
         assert!((right - left - GAP).abs() < 1e-3, "the spacer no longer balances the columns: {left} left, {right} right");
         assert!(right > left, "the spacer is gone: the stage drifts {left} left, {right} right");
+        // Drawer shut: a plain spacer of the settings column's width stands on the left, so the
+        // stage is dead centre.
+        let left_shut = SETTINGS_PANEL_W + GAP;
+        let right_shut = GAP + SETTINGS_PANEL_W;
+        assert!((left_shut - right_shut).abs() < 1e-3, "the shut stage is off centre: {left_shut} left, {right_shut} right");
+        // Either way the stage's middle is within 16 pt of the window's.
+        assert!(((left - right) / 2.0).abs() <= 16.0, "the open stage is off centre");
+        assert!(((left_shut - right_shut) / 2.0).abs() <= 16.0, "the shut stage is off centre");
     }
 
     #[test]
@@ -2389,7 +2597,8 @@ mod tests {
         // With both panels open and the galleries 60 pt wider, the stage is at its tightest on the
         // smallest window: the label still has to fit, whole, in what is left.
         let window = 1140.0; // the smallest the app opens at (`main.rs`, `min_size`)
-        let narrow = window - 2.0 * 24.0 - SIDE_PANEL_W - SETTINGS_PANEL_W - SCENE_SPACER_W - 2.0 * 16.0;
+        // Galleries, gap, stage, gap, spacer, gap, settings: three gaps in the open row.
+        let narrow = window - 2.0 * 24.0 - SIDE_PANEL_W - SETTINGS_PANEL_W - SCENE_SPACER_W - 3.0 * 16.0;
         let k = label_scene_k(Some(700.0), Some(narrow), pair_w);
         assert!(k < 0.999, "a narrow stage must shrink the pair: {k}");
         assert!(pair_w * k <= narrow - 2.0 * STAGE_PAD + 1e-3, "the pair runs off a narrow stage: {}", pair_w * k);
