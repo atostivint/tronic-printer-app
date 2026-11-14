@@ -34,12 +34,14 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
                 // The ticket is shown turned a quarter, so the box is made in the size it has on
                 // screen (width and height swapped), centred on the part, and turned back upright.
                 let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-                // A caption turned 90 degrees with the box would read vertically, so it stays flat:
-                // horizontal, at the box's top-left in screen space (layout keeps the upright box).
-                layer = layer.child(box_label(cx - h / 2.0, cy - w / 2.0, w, label));
+                if let Some(chip) = box_chip(cx, cy, w, h, label, 94.0, 14.0) {
+                    layer = layer.child(chip);
+                }
                 layer = layer.child(write_box(s, &r.key, cx - h / 2.0, cy - w / 2.0, h, w).rotate(std::f32::consts::FRAC_PI_2));
             } else {
-                layer = layer.child(box_label(x, (y - 18.0).max(0.0), w, label));
+                if let Some(chip) = box_chip(x, y, w, h, label, 94.0, 14.0) {
+                    layer = layer.child(chip);
+                }
                 layer = layer.child(write_box(s, &r.key, x, y, w, h));
             }
         } else {
@@ -54,7 +56,7 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
                     .absolute(bx, by)
                     .size(bw, bh)
                     .radius(7.0)
-                    .border(1.5, coral().alpha(0.4))
+                    .border(1.5, coral().alpha(0.12))
                     .hover(coral().alpha(0.9))
                     .on_press_tx(move |s: &mut App, tx| {
                         seed_box(s, &key);
@@ -85,9 +87,11 @@ fn seed_box(s: &mut App, key: &str) {
     let Some(f) = s.theme.fields().iter().find(|f| f.key == key) else { return };
     let empty = s.theme_edits.get(f.key).is_none_or(|e| e.display().0.trim().is_empty());
     if !empty {
-        return;
-    }
-    if let Some(value) = s.theme.drawn_value(f.key) {
+        // Field already has text: place the caret at the end so the user can continue writing
+        // instead of having the whole text selected.
+        let edit = s.edit_for(f.key);
+        edit.set_caret(edit.display().0.len());
+    } else if let Some(value) = s.theme.drawn_value(f.key) {
         s.edit_for(f.key).replace_text(value);
     }
 }
@@ -110,7 +114,7 @@ fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) ->
     // All of it transparent on the paper: the field is there for the keys alone.
     let ink = if on_paper { Color::TRANSPARENT } else { k.c.text_base };
     let caret = if on_paper { coral() } else { k.c.text_base };
-    let selection = if on_paper { coral().alpha(0.25) } else { k.selection() };
+    let selection = if on_paper { Color::TRANSPARENT } else { k.selection() };
     let mut input = rune::text_input(edit, style)
         .on_input_key(print_key)
         .key("input")
@@ -142,14 +146,16 @@ fn write_box(s: &App, key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
     el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).border(1.0, coral()).child(edit_input(s, key, size, body, true))
 }
 
-/// The caption above the box being written on: which part of the ticket it is (the field's own
-/// label, "Text" for the body). It lives in the interface layer above the paper and is never
-/// printed. Inert: presses pass through it, so writing never starts from the caption itself. One
-/// line, cut with "…" so a long label never spills past the box.
-fn box_label(x: f32, y: f32, w: f32, label: &str) -> El {
-    el().key("box-label").absolute(x, y).size(w, 16.0).child(
-        text(label.to_string()).font(type_::LABEL).color(coral()).inert().truncate()
-    )
+/// A chip in the box bottom-right corner showing which part of the ticket it is. One line, cut
+/// with "…" so a long label never spills past the chip. Only drawn when the box is wide enough.
+fn box_chip(x: f32, y: f32, w: f32, h: f32, label: &str, chip_w: f32, chip_h: f32) -> Option<El> {
+    if w >= 96.0 && h >= 30.0 {
+        Some(el().key("box-label").absolute(x + w - chip_w - 2.0, y + h - chip_h - 2.0).size(chip_w, chip_h).radius(7.0).fill(Color::WHITE.alpha(0.92)).border(1.0, coral().alpha(0.5)).child(
+            text(label.to_string()).font(type_::LABEL).color(coral()).inert().truncate()
+        ))
+    } else {
+        None
+    }
 }
 
 /// For a part a theme draws in a way that cannot be read back (so it has no place on the paper):
