@@ -1576,6 +1576,7 @@ fn fold_panel(title: &str, open: bool, key: &'static str, toggle: fn(&mut App), 
 }
 /// One mode of the shut gallery's rail: the mode's own word in a square tile, coral when it is the
 /// one on screen. Pressing it opens the gallery on that mode.
+// TP-84: selection gets a heavier face + accent border, never colour-only.
 fn mode_tile(mode: Mode, selected: bool) -> El {
     col()
         .key(format!("rail-mode-{}", mode.label()))
@@ -2216,14 +2217,29 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     // His room is not the stage's box any more but the window below the top bar (`WindowRoom`,
     // read by `view`): the layer built here is pinned over the whole scene by `view`, after it.
     let mut tk: Option<El> = None;
-    if has_paper && !turned && !side_by_side && !armed {
+    if has_paper && !turned && !armed {
         if let (Some(sw), Some(dh), Some(wr)) = (stage_w, drop_h, tk_room) {
             let WindowRoom { window: (_, _, ww, wh), top, stage_at: (sx, sy) } = wr;
             let (w, h) = (sw - 2.0 * STAGE_PAD, dh);
             let tw = preview_w(s) * fit;
-            let shown = shown_ticket_h.min((dh - ticket_floor).max(0.0));
-            let ticket = ((w - tw) / 2.0, dh - ticket_floor - shown, tw, shown);
-            let case_right = w / 2.0 + MACHINE_W * k / 2.0;
+            let tag_h = ticket_h;
+            let (ticket, case_right) = if side_by_side {
+                // Label stage: the turned case with the tag out of its slot, centred on the stage
+                // box. TK stands beside it on the same resting spots; nothing is cut out of the
+                // room, so the tag and the case keep their places.
+                let pair_w = label_pair_w(preview_w(s));
+                let label_k = label_scene_k(drop_h, stage_w, pair_w);
+                let pair_left = (w - pair_w * label_k) / 2.0;
+                let ticket = (pair_left, 0.0, pair_w * label_k, LABEL_CASE_H * label_k);
+                let (case_x, _case_y) = label_case_origin();
+                let case_right = pair_left + (case_x + LABEL_CASE_W) * label_k;
+                (ticket, case_right)
+            } else {
+                let shown = shown_ticket_h.min((dh - ticket_floor).max(0.0));
+                let ticket = ((w - tw) / 2.0, dh - ticket_floor - shown, tw, shown);
+                let case_right = w / 2.0 + MACHINE_W * k / 2.0;
+                (ticket, case_right)
+            };
             let (line, typing) = s.ghost_line_shown();
             // The card takes the room the stage leaves beside the paper, up to its widest: a
             // narrow window gets a taller, narrower bubble rather than a clipped one.
