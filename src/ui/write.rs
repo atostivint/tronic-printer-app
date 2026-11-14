@@ -34,18 +34,23 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
         } else {
             let key = r.key.clone();
             // The frame sits outside the part, so it never crosses what the ticket printed there:
-            // grown past the glyphs, faint, and inert so it cannot take the press that starts writing.
+            // grown past the glyphs. It is the press target itself: press it to start writing there.
             let (bx, by, bw, bh) = outline_rect(x, y, w, h, full);
+            // The frame is the press target itself: a bigger, visible outline you press to start
+            // writing there, lit up under the pointer. No separate invisible box anymore.
             layer = layer.child(
-                el().key(format!("outline-{}", r.key)).absolute(bx, by).size(bw, bh).radius(7.0).border(1.0, coral().alpha(0.18)).inert(),
+                el().key(format!("outline-{}", r.key))
+                    .absolute(bx, by)
+                    .size(bw, bh)
+                    .radius(7.0)
+                    .border(1.5, coral().alpha(0.4))
+                    .hover(coral().alpha(0.9))
+                    .on_press_tx(move |s: &mut App, tx| {
+                        seed_box(s, &key);
+                        s.edit_region(&key);
+                        tx.scroll_into_view(format!("region-{key}"));
+                    }),
             );
-            // The click box keeps the part's own size, but draws nothing: what is written on is the
-            // part itself, not a frame around it.
-            layer = layer.child(el().key(format!("region-{}", r.key)).absolute(x, y).size(w, h).radius(4.0).on_press_tx(move |s: &mut App, tx| {
-                seed_box(s, &key);
-                s.edit_region(&key);
-                tx.scroll_into_view(format!("region-{key}"));
-            }));
         }
     }
     layer
@@ -137,7 +142,9 @@ pub(crate) fn write_bar(s: &App) -> Option<El> {
     }
     let k = style::paper_kit();
     let editing = s.editing.as_deref();
-    let mut chips = row().gap(6.0).center_y().child(text("Write on".to_string()).font(type_::LABEL).color(style::rgb(0x6b6258)));
+    // The part being written on right now, named in its own words ("Text" for the body).
+    let now = editing.and_then(|key| unmapped.iter().find(|(k, _)| *k == key).map(|(_, l)| *l));
+    let mut chips = row().gap(6.0).center_y().child(text(now.map_or("Write on".to_string(), |l| l.to_string())).font(type_::LABEL).color(style::rgb(0x6b6258)));
     for (key, label) in &unmapped {
         let key = key.to_string();
         let on = editing == Some(key.as_str());
@@ -146,7 +153,10 @@ pub(crate) fn write_bar(s: &App) -> Option<El> {
             s.edit_region(&key);
         }).build(k));
     }
-    let mut bar = col().gap(6.0).px(12.0).py(8.0).radius(14.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral().alpha(0.6)).shadow(4.0, 16.0, Color::BLACK.alpha(0.4)).child(chips);
+    let mut bar = col().gap(6.0).px(12.0).py(8.0).radius(14.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral().alpha(0.6)).shadow(4.0, 16.0, Color::BLACK.alpha(0.4));
+    // A dim line above the chips explains what they are.
+    bar = bar.child(text("These parts are drawn where a box cannot sit on the paper.".to_string()).font(type_::LABEL).color(style::dim()));
+    bar = bar.child(chips);
     if let Some(key) = unmapped.iter().map(|(k, _)| *k).find(|k| editing == Some(*k)) {
         let body = key == "body";
         bar = bar.child(col().w_full().px(8.0).py(4.0).radius(8.0).border(1.0, Color::BLACK.alpha(0.16)).min_h(if body { 56.0 } else { 34.0 }).child(edit_input(s, key, 18.0, body, false)));

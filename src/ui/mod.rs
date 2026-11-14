@@ -1027,6 +1027,11 @@ fn print_glyph(color: Color) -> El {
 
 /// Ctrl+P / Cmd+P prints, also while a text box has the focus and would otherwise keep the key.
 fn print_key(s: &mut App, e: &rune::KeyEvent, _: &mut Tx) -> bool {
+    // Escape leaves the box you are writing on: stop editing and show the ticket's ink again.
+    if matches!(e.key, rune::Key::Escape) && s.editing.is_some() {
+        s.stop_editing();
+        return true;
+    }
     s.key_shortcut(e)
 }
 
