@@ -20,7 +20,7 @@ TOOLS
 1. printer_status() — no arguments. Answers whether the app is running, whether a printer is
    connected, its model, firmware, battery and whether it is busy. Call it first when in doubt.
 2. print_text(text, font?, size?, align?, invert?, theme?, fields?, space_after_mm?, copies?, force?)
-   - text (required): what to print. Long text wraps to the 58 mm paper; about 30 characters fit
+   - text (required): what to print. Long text wraps to the 48 mm printable width (the roll is 58 mm); about 30 characters fit
      on a line at the default size. New lines are kept.
    - font: sans | bold | mono | serif | script (default sans; mono for tables and code).
    - size: small | medium | large | xl (default medium). align: left | center | right.
@@ -43,7 +43,7 @@ TOOLS
 
 WHAT TO EXPECT
 - One call is one print job on real paper. It takes seconds and it is not undoable.
-- The paper is 58 mm wide and prints ONE colour: black. Every picture is dithered to black and
+- The paper is a 58 mm roll whose printable width is 48 mm (384 dots); it prints ONE colour: black. Every picture is dithered to black and
   white; there is no grey, no colour, no vector output.
 - The paper length is capped at 100 cm per ticket unless you pass force: true — a long text is
   refused rather than silently cut, so split it and print it in pieces.

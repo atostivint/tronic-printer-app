@@ -2222,7 +2222,6 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
             let WindowRoom { window: (_, _, ww, wh), top, stage_at: (sx, sy) } = wr;
             let (w, h) = (sw - 2.0 * STAGE_PAD, dh);
             let tw = preview_w(s) * fit;
-            let tag_h = ticket_h;
             let (ticket, case_right) = if side_by_side {
                 // Label stage: the turned case with the tag out of its slot, centred on the stage
                 // box. TK stands beside it on the same resting spots; nothing is cut out of the
