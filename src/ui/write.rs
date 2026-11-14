@@ -23,12 +23,23 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
     for r in &s.regions {
         let (x, y, w, h) = (ox + r.x0 as f32, oy + r.y0 as f32, (r.x1 - r.x0) as f32, (r.y1 - r.y0) as f32);
         if s.editing.as_deref() == Some(r.key.as_str()) {
+            // What this part of the ticket is called: the field's own label, "Text" for the body.
+            // A caption just above the box says it, so the writer knows which part they are typing.
+            let label = if r.key == "body" {
+                "Text"
+            } else {
+                s.theme.fields().iter().find(|f| f.key == r.key).map(|f| f.label).unwrap_or("Text")
+            };
             if turned {
                 // The ticket is shown turned a quarter, so the box is made in the size it has on
                 // screen (width and height swapped), centred on the part, and turned back upright.
                 let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+                // A caption turned 90 degrees with the box would read vertically, so it stays flat:
+                // horizontal, at the box's top-left in screen space (layout keeps the upright box).
+                layer = layer.child(box_label(cx - h / 2.0, cy - w / 2.0, w, label));
                 layer = layer.child(write_box(s, &r.key, cx - h / 2.0, cy - w / 2.0, h, w).rotate(std::f32::consts::FRAC_PI_2));
             } else {
+                layer = layer.child(box_label(x, (y - 18.0).max(0.0), w, label));
                 layer = layer.child(write_box(s, &r.key, x, y, w, h));
             }
         } else {
@@ -129,6 +140,16 @@ fn write_box(s: &App, key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
     let body = key == "body";
     let size = if body { 22.0 } else { (h * 0.62).clamp(15.0, 26.0) };
     el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).border(1.0, coral()).child(edit_input(s, key, size, body, true))
+}
+
+/// The caption above the box being written on: which part of the ticket it is (the field's own
+/// label, "Text" for the body). It lives in the interface layer above the paper and is never
+/// printed. Inert: presses pass through it, so writing never starts from the caption itself. One
+/// line, cut with "…" so a long label never spills past the box.
+fn box_label(x: f32, y: f32, w: f32, label: &str) -> El {
+    el().key("box-label").absolute(x, y).size(w, 16.0).child(
+        text(label.to_string()).font(type_::LABEL).color(coral()).inert().truncate()
+    )
 }
 
 /// For a part a theme draws in a way that cannot be read back (so it has no place on the paper):

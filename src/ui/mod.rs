@@ -2074,7 +2074,14 @@ fn title_card(s: &App, fit: f32) -> El {
                 .center()
                 .fill(if fav { amber().alpha(0.18) } else { Color::WHITE.alpha(0.04) })
                 .on_press(move |s: &mut App| s.toggle_fav_theme(theme))
-                .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { amber() } else { dim() })),
+                .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { amber() } else { dim() }))
+                .child(
+                    Button::new("Reset")
+                        .variant(ButtonVariant::Ghost)
+                        .help("Clear everything written on this ticket")
+                        .on_press(move |s: &mut App| s.reset_writing())
+                        .build(kit()),
+                ),
         );
     }
     let sub = row()

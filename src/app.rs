@@ -233,6 +233,9 @@ pub struct App {
     /// What is written in the form's boxes, by field key. Keyed, not positional: a theme reloaded
     /// under the form cannot move a value into another field's box.
     pub theme_edits: BTreeMap<&'static str, TextEdit>,
+    /// The body the user left on each theme, keyed by `theme.id()`: a theme keeps what was written
+    /// on it, so a Receipt's item list can never ride into a Wanted poster.
+    pub theme_bodies: BTreeMap<&'static str, String>,
     /// The part of the ticket being written on in the preview (a field's key, or `body`).
     /// `&'static str` like the keys of `Field`: a key that no theme has any more cannot be stored.
     pub editing: Option<&'static str>,
@@ -352,6 +355,7 @@ impl Default for App {
             text_opts: TextOpts::default(),
             theme: Theme::Plain,
             theme_edits: BTreeMap::new(),
+            theme_bodies: BTreeMap::new(),
             editing: None,
             edit_room: None,
             regions: Vec::new(),
@@ -568,20 +572,34 @@ impl App {
         self.touch();
     }
 
-    /// Pick a theme. An empty box, or one still holding another theme's example, gets this theme's
-    /// example so the preview shows it at once; text you typed is kept.
+    /// Pick a theme. Each theme keeps the body that was written on it: nothing typed on one
+    /// theme ever rides along into another. A theme never written on shows its own example, so
+    /// the Receipt's item list cannot land on a Wanted poster. Plain is the exception: its body
+    /// is always empty so plain tickets show the user's own text.
     pub fn set_theme(&mut self, theme: Theme) {
+        let body = self.text.display().0.to_string();
+        if !body.trim().is_empty() {
+            // What was left on the theme we are leaving stays there, keyed by its id. An emptied
+            // box leaves nothing behind: the next visit starts from the example again.
+            self.theme_bodies.insert(self.theme.id(), body);
+        }
         self.theme = theme;
         self.editing = None;
         self.edit_room = None;
         self.form_shuffle = 0;
         self.theme_edits.clear();
-        // Text that is empty, or still some theme's example, was never written by the user: the
-        // new theme gets its own example instead.
-        let current = self.text.display().0.to_string();
-        if current.trim().is_empty() || Theme::all().iter().any(|t| t.sample() == current) {
-            self.text = TextEdit::new(if theme == Theme::Plain { "" } else { theme.sample() });
-        }
+        self.text = TextEdit::new(self.theme_bodies.get(theme.id()).cloned().unwrap_or_else(|| if theme == Theme::Plain { String::new() } else { theme.sample().to_string() }));
+        self.touch();
+    }
+
+    /// Clear everything written on this ticket: close any open box, drop the form's values and
+    /// the body left on this theme, and show the theme's example again.
+    pub fn reset_writing(&mut self) {
+        self.editing = None;
+        self.edit_room = None;
+        self.theme_edits.clear();
+        self.theme_bodies.remove(self.theme.id());
+        self.text = TextEdit::new(self.theme.sample());
         self.touch();
     }
 
@@ -3088,10 +3106,12 @@ mod tests {
         assert_eq!(app.theme_fields().get("store").map(String::as_str), Some("MY SHOP"));
         app.text = TextEdit::new("Mine 1.00");
         app.set_theme(Theme::Diner);
-        assert_eq!(app.text.display().0, "Mine 1.00", "your own text is kept");
+        // The new rule: each theme shows its own example (or saved body), not text from another theme.
+        assert_eq!(app.text.display().0, Theme::Diner.sample(), "a fresh theme shows its own sample");
         assert_eq!(app.theme_fields().get("place").map(String::as_str), Some(""), "the form starts empty");
         app.set_theme(Theme::Plain);
-        assert_eq!(app.compose().unwrap().height, render::text("Mine 1.00", app.text_opts).unwrap().height);
+        // Plain always starts empty; "Mine 1.00" does not ride along.
+        assert!(app.text.display().0.is_empty(), "Plain's body is blank");
     }
 
     #[test]
@@ -3696,5 +3716,50 @@ and another one"));
         app.scanning = true;
         app.apply(Event::Error("scan failed".into()));
         assert!(!app.scanning, "an error ends the scan too");
+    }
+
+    #[test]
+    fn each_theme_keeps_its_own_body_and_nothing_rides_along() {
+        let mut app = App::default();
+        app.set_theme(Theme::Receipt);
+        app.text.replace_text("Coffee 2.50\nCroissant 1.80");
+        app.refresh();
+        app.set_theme(Theme::Wanted);
+        assert_eq!(
+            app.text.display().0,
+            Theme::Wanted.sample(),
+            "Wanted shows its own example, not the receipt's list"
+        );
+        app.set_theme(Theme::Receipt);
+        assert_eq!(
+            app.text.display().0,
+            "Coffee 2.50\nCroissant 1.80",
+            "the receipt keeps what was written on it"
+        );
+        app.set_theme(Theme::Plain);
+        assert_eq!(app.text.display().0, "", "Plain's body is its sample");
+    }
+
+    #[test]
+    fn reset_writing_closes_the_box_clears_the_form_and_restores_the_sample() {
+        let mut app = App::default();
+        app.set_theme(Theme::Receipt);
+        app.edit_for("store").replace_text("MY SHOP");
+        app.text.replace_text("Coffee 2.50");
+        app.edit_region("body");
+        assert_eq!(app.editing.as_deref(), Some("body"), "a box is open");
+        app.reset_writing();
+        assert!(app.editing.is_none(), "the open box is closed");
+        assert!(app.theme_edits.is_empty(), "every field's box is cleared");
+        assert!(
+            app.theme_bodies.get(Theme::Receipt.id()).is_none(),
+            "nothing is left on this theme"
+        );
+        assert_eq!(
+            app.text.display().0,
+            Theme::Receipt.sample(),
+            "the body is the theme's example again"
+        );
+        assert!(app.dirty, "the reset asks for a redraw");
     }
 }
