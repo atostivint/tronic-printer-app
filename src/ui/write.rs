@@ -93,8 +93,8 @@ fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) ->
     style.line_height = size + 8.0;
     // All of it transparent on the paper: the field is there for the keys alone.
     let ink = if on_paper { Color::TRANSPARENT } else { k.c.text_base };
-    let caret = if on_paper { Color::TRANSPARENT } else { k.c.text_base };
-    let selection = if on_paper { Color::TRANSPARENT } else { k.selection() };
+    let caret = if on_paper { coral() } else { k.c.text_base };
+    let selection = if on_paper { coral().alpha(0.25) } else { k.selection() };
     let mut input = rune::text_input(edit, style)
         .on_input_key(print_key)
         .key("input")

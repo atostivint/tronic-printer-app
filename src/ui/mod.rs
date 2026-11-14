@@ -11,7 +11,7 @@ use rune::tok::{motion, type_};
 use rune::{Color, Cx, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Progress, ScrollBar, SegmentedControl, Switch, TextInput, glyphs};
 
-use crate::app::{App, DrawerSpace, Link, Mode, RightSection};
+use crate::app::{App, Link, Mode, RightSection};
 use crate::fx;
 use crate::jobs::clamp_copies;
 use crate::protocol;
@@ -144,8 +144,8 @@ fn choice_fit(labels: &[&str], selected: Option<usize>, pick: fn(&mut App, usize
             .radius(10.0)
             .center()
             .fill(if on { coral() } else { panel() })
-            .border(1.0, if on { coral() } else { Color::WHITE.alpha(0.08) })
-            .child(text(l.to_string()).font(type_::LABEL).color(if on { style::on_accent() } else { dim() }))
+            .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { Color::WHITE.alpha(0.08) })
+            .child(text(l.to_string()).font(if on { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL }).color(if on { style::on_accent() } else { dim() }))
             .on_press(move |s: &mut App| pick(s, i));
         r = r.child(chip);
     }
@@ -1369,23 +1369,7 @@ fn device_line(s: &App) -> Option<String> {
     if parts.is_empty() { None } else { Some(parts.join(" · ")) }
 }
 
-/// The printer the user chose, or an invitation to choose one. Clicking opens the drawer on its
-/// Printer space, where the list lives.
-fn device_picker(s: &App) -> El {
-    let label = match &s.preferred {
-        Some(name) => name.clone(),
-        None => "Choose a printer".to_string(),
-    };
-    Button::new(format!("Device: {label}"))
-        .variant(ButtonVariant::Ghost)
-        .help("Choose the printer")
-        .on_press(|s: &mut App| {
-            s.drawer_open = true;
-            s.drawer_space = DrawerSpace::Printer;
-            s.touch();
-        })
-        .build(kit())
-}
+
 
 /// Short label for a printer kind, shown under the device name.
 fn device_kind_short(kind: protocol::Kind) -> &'static str {
@@ -1498,8 +1482,9 @@ fn tab(label: &'static str, selected: bool, mode: Mode) -> El {
         .h(32.0)
         .center()
         .radius(16.0)
+        .border(if selected { 2.0 } else { 0.0 }, coral())
         .on_press(move |s: &mut App| s.switch_mode(mode))
-        .child(text(label.to_string()).font(type_::LABEL).color(if selected { style::on_accent() } else { dim() }))
+        .child(text(label.to_string()).font(if selected { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL }).color(if selected { style::on_accent() } else { dim() }))
 }
 
 fn tabs(s: &App) -> El {
@@ -1522,9 +1507,10 @@ fn tabs(s: &App) -> El {
     r
 }
 
-/// The one row above the stage: the brand, the ticket's length and fit, the device and FX. The
-/// four modes live in the gallery's head now. The connection pill and Print live on the
-/// printer's case in the stage, and the palettes in the drawer, so the bar stays a bar.
+/// The one row above the stage: the brand alone. The printer is chosen in the printer panel
+/// under the scene — the Offline pill opens it and scans. The four modes live in the gallery's
+/// head now; the connection pill and Print live on the case, and the palettes in the drawer,
+/// so the bar stays a bar.
 fn top_bar(s: &App, _drop_h: Option<f32>, _stage_w: Option<f32>) -> El {
     row()
         .key("top-bar")
@@ -1532,7 +1518,6 @@ fn top_bar(s: &App, _drop_h: Option<f32>, _stage_w: Option<f32>) -> El {
         .gap(8.0)
         .center_y()
         .child(brand(s))
-        .child(device_picker(s))
 }
 
 /// The caret that opens or closes the gallery: a rotated chevron in a small box. Closing turns it
@@ -1588,7 +1573,8 @@ fn mode_tile(mode: Mode, selected: bool) -> El {
         .center()
         .radius(12.0)
         .fill(if selected { coral() } else { panel() })
-        .child(text(mode.label().to_string()).font(type_::LABEL).color(if selected { Color::BLACK } else { dim() }).wrap_anywhere().w_full().align(rune::Align::Center))
+        .border(if selected { 2.0 } else { 0.0 }, coral())
+        .child(text(mode.label().to_string()).font(if selected { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL }).color(if selected { Color::BLACK } else { dim() }).wrap_anywhere().w_full().align(rune::Align::Center))
         .on_press(move |s: &mut App| {
             if !s.drawer_open {
                 s.toggle_drawer();
@@ -2013,7 +1999,16 @@ fn stage_fit(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> (f32, f32, f
     let group_k = if turned && room.is_finite() { (room / MACHINE_W).clamp(0.3, 1.0) } else { 1.0 };
     let frame_h = stage_w.map_or(MACHINE_W * 2.0, |w| (w - 36.0) / group_k);
     let fit = if turned {
-        ((frame_h - (MACHINE_H - SLIT_FRONT) - 24.0) / ticket_h.max(1.0)).clamp(0.25, 1.0)
+        // A turned ticket lies across the frame: its length (`full * fit`) must fit the window
+        // the printer leaves above the slit. Once the group is turned, its first edge must also
+        // stay inside the turned layer's side (`frame_h / 2 + MACHINE_W / 2 - ticket_floor`),
+        // otherwise that edge is cut by the layer the rotated group draws into. Take the tighter
+        // window; never scale below 0.25. The pocket (unturned) and label cases keep their
+        // geometry, and the write bar is untouched.
+        let ticket_floor = MACHINE_H - SLIT_FRONT;
+        let window = (frame_h - ticket_floor - 24.0)
+            .min(frame_h / 2.0 + MACHINE_W / 2.0 - ticket_floor);
+        (window / ticket_h.max(1.0)).clamp(0.25, 1.0)
     } else if has_paper && room.is_finite() && s.editing.is_none() {
         ((room - printer_min).max(160.0) / ticket_h.max(1.0)).clamp(0.45, 1.0)
     } else {
@@ -2053,7 +2048,7 @@ fn title_card(s: &App, fit: f32) -> El {
     let theme = s.theme;
     let fav = s.is_fav_theme(theme);
     let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
-    let size = text(format!("{cm} · fit {:.0}%", fit * 100.0)).font(type_::LABEL).color(if fit < 0.999 { coral() } else { dim() }).w(112.0).truncate();
+    let size = text(format!("{cm} · fit {:.0}%", fit * 100.0)).font(type_::LABEL).color(if fit < 0.999 { coral() } else { ink().alpha(0.75) }).w(112.0).truncate();
     let name = if s.mode == Mode::Text { s.theme.name() } else { s.mode.label() };
     let mut head = row()
         .w_full()
@@ -2082,7 +2077,7 @@ fn title_card(s: &App, fit: f32) -> El {
         .gap(12.0)
         .center_y()
         .child(size);
-    card(col().gap(6.0).child(head).child(sub)).w(preview_w(s))
+    col().gap(6.0).padding(12.0).radius(14.0).w(preview_w(s)).fill(Color::TRANSPARENT).border(1.0, Color::WHITE.alpha(0.08)).child(head).child(sub)
 }
 
 /// The stage, and TK floating over the window below it (`None` while he has no room or no
