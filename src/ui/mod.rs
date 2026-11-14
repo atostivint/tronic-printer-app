@@ -935,7 +935,11 @@ fn hero_button(s: &App, label: String, on_case: bool) -> El {
     let label_blocked = label_online(s)
         && !((s.mode == Mode::Image && s.source.is_some()) || (s.mode == Mode::Text && s.theme.target() == render::Target::Label));
     let enabled = s.can_print() && !label_blocked;
-    let help = if label_blocked {
+    // The tooltip explains the greyed key: offline it names the reason (the fix lives at the top
+    // right), otherwise it is the key's own name.
+    let help = if !matches!(s.link, Link::Online(_)) {
+        voice::no_printer().to_string()
+    } else if label_blocked {
         voice::label_pictures_only().to_string()
     } else {
         format!("Print  ·  {}", App::print_shortcut_label())
@@ -1211,7 +1215,13 @@ fn status_pill(s: &App, bare: bool) -> El {
         .child(signal(s.rssi))
         .on_press(|s: &mut App| {
             match s.link.clone() {
-                Link::Offline => s.connect(),
+                // Offline, the pill is the shortcut to the fix: open the printers panel and look
+                // for printers, like the Scan key — not a blind connect that stops at "Choose a
+                // printer" when none is picked yet.
+                Link::Offline => {
+                    s.printers_open = true;
+                    s.scan_printers();
+                }
                 Link::Online(_) if !s.printing.is_busy() => s.disconnect(),
                 _ => {}
             }
@@ -1226,7 +1236,13 @@ fn status_pill(s: &App, bare: bool) -> El {
 fn print_footer(s: &App) -> El {
     let label = if s.printing.is_busy() { "Printing." } else { "Print" };
     let caret_label = if s.printers_open { "Close the printers" } else { "Open the printers" };
-    let mut out = col().w_full().gap(8.0).child(
+    let mut out = col().w_full().gap(8.0);
+    // Nothing to print with: say why the key is greyed out, and where the fix lives, on one dim
+    // line above the row — the picker sits far away at the top right.
+    if matches!(s.link, Link::Offline) {
+        out = out.child(text(voice::no_printer().to_string()).font(type_::LABEL).color(dim()).wrap());
+    }
+    out = out.child(
         row()
             .key("stage-footer")
             .w_full()

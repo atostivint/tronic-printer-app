@@ -40,6 +40,11 @@ pub fn label_pictures_only() -> &'static str {
     "Labels print pictures: open Image and choose one."
 }
 
+/// Why the Print key is greyed out, and where the fix lives: the device picker at the top right.
+pub fn no_printer() -> &'static str {
+    "No printer connected — choose one at the top right."
+}
+
 /// What kind of Tronic device the name says we are on, for the tooltip.
 pub fn device_kind(kind: protocol::Kind) -> &'static str {
     match kind {
@@ -401,5 +406,13 @@ mod tests {
         assert!(!line.is_empty());
         assert!(line.chars().count() <= 60, "short enough: {line}");
         assert!(line.contains("picture"), "it says what to print: {line}");
+    }
+
+    #[test]
+    fn no_printer_names_the_reason_and_the_fix() {
+        let line = no_printer();
+        assert!(line.starts_with("No printer connected"), "it says why the key is greyed out: {line}");
+        assert!(line.contains("top right"), "it points at the device picker: {line}");
+        assert!(!line.contains('!'), "no shouting: {line}");
     }
 }
