@@ -640,6 +640,7 @@ fn image_settings(s: &App) -> El {
     let look_ix = LOOKS.iter().position(|(_, d)| *d == o.dither).unwrap_or(0);
     let crop_on = o.crop.is_some();
     let (cx, cy) = o.crop.map(|c| (c.x, c.y)).unwrap_or((0.5, 0.5));
+    // Three visible decisions, always in sight.
     let mut out = row()
         .w_full()
         .gap(STRIP_GAP)
@@ -661,8 +662,10 @@ fn image_settings(s: &App) -> El {
             s.pic_opts.contrast = v;
             s.touch();
         }));
+    // Everything else goes behind a single "More" fold row.
+    let mut fold_body = col().w_full().gap(ROW_GAP);
     if !on_label {
-        out = out.child(strip_item(
+        fold_body = fold_body.child(strip_item(
             "Space",
             row()
                 .gap(8.0)
@@ -680,36 +683,33 @@ fn image_settings(s: &App) -> El {
                     s.pic_opts.space_before = [0u8, 5, 10, 20][i];
                     s.touch();
                 })),
-        true,
-    ));
+            true,
+        ));
     }
-    out = out.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .flex_wrap()
-            .child(Button::new("Rotate").on_press(|s: &mut App| {
-                s.pic_opts.rotate = (s.pic_opts.rotate + 1) % 4;
-                s.touch();
-            }).build(kit()))
-            .child(Button::new("Flip").on_press(|s: &mut App| {
-                s.pic_opts.flip_h = !s.pic_opts.flip_h;
-                s.touch();
-            }).build(kit()))
-            .child(Button::new("Reset").variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
-                s.pic_opts = Default::default();
-                s.touch();
-            }).build(kit()))
-            .child(strip_switch("Invert", o.invert, |s: &mut App| {
-                s.pic_opts.invert = !s.pic_opts.invert;
-                s.touch();
-            })),
+    fold_body = fold_body.child(row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(Button::new("Rotate").on_press(|s: &mut App| {
+            s.pic_opts.rotate = (s.pic_opts.rotate + 1) % 4;
+            s.touch();
+        }).build(kit()))
+        .child(Button::new("Flip").on_press(|s: &mut App| {
+            s.pic_opts.flip_h = !s.pic_opts.flip_h;
+            s.touch();
+        }).build(kit()))
+        .child(Button::new("Reset").variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
+            s.pic_opts = Default::default();
+            s.touch();
+        }).build(kit()))
+        .child(strip_switch("Invert", o.invert, |s: &mut App| {
+            s.pic_opts.invert = !s.pic_opts.invert;
+            s.touch();
+        })),
     );
-    // Label crop (DP-L13, 30×14): the pocket switch that turns the window on. A label render
-    // always crops to that shape (`label_prepare`), so the switch has nothing to toggle there.
     if !on_label {
-        out = out.child(strip_switch("Label 30×14", crop_on, |s: &mut App| {
+        fold_body = fold_body.child(strip_switch("Label 30×14", crop_on, |s: &mut App| {
             if s.pic_opts.crop.is_some() {
                 s.pic_opts.crop = None;
             } else {
@@ -719,7 +719,7 @@ fn image_settings(s: &App) -> El {
         }));
     }
     if crop_on {
-        out = out.child(slider_inline("crop_x", "Crop X", cx * 2.0 - 1.0, |s, v| {
+        fold_body = fold_body.child(slider_inline("crop_x", "Crop X", cx * 2.0 - 1.0, |s, v| {
             let prev = s.pic_opts.crop.unwrap_or_else(|| render::Crop::centered(30.0 / 14.0));
             s.pic_opts.crop = Some(render::Crop {
                 aspect: prev.aspect,
@@ -728,7 +728,7 @@ fn image_settings(s: &App) -> El {
             });
             s.touch();
         }));
-        out = out.child(slider_inline("crop_y", "Crop Y", cy * 2.0 - 1.0, |s, v| {
+        fold_body = fold_body.child(slider_inline("crop_y", "Crop Y", cy * 2.0 - 1.0, |s, v| {
             let prev = s.pic_opts.crop.unwrap_or_else(|| render::Crop::centered(30.0 / 14.0));
             s.pic_opts.crop = Some(render::Crop {
                 aspect: prev.aspect,
@@ -739,12 +739,13 @@ fn image_settings(s: &App) -> El {
         }));
     }
     if s.on_a_label_printer() && s.mode == Mode::Image {
-        out = out.child(strip_item(
+        fold_body = fold_body.child(strip_item(
             "Place",
             text("Drag the picture on the paper to place it").font(type_::LABEL).color(dim()).wrap(),
             false,
         ));
     }
+    out = out.child(fold_panel("More", s.image_more_open, "image-more", App::toggle_image_more, fold_body));
     out
 }
 

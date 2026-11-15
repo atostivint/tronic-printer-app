@@ -34,12 +34,12 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
                 // The ticket is shown turned a quarter, so the box is made in the size it has on
                 // screen (width and height swapped), centred on the part, and turned back upright.
                 let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-                if let Some(chip) = box_chip(cx, cy, w, h, label, 94.0, 14.0) {
+                if let Some(chip) = box_chip(cx, cy, w, h, label) {
                     layer = layer.child(chip);
                 }
                 layer = layer.child(write_box(s, &r.key, cx - h / 2.0, cy - w / 2.0, h, w).rotate(std::f32::consts::FRAC_PI_2));
             } else {
-                if let Some(chip) = box_chip(x, y, w, h, label, 94.0, 14.0) {
+                if let Some(chip) = box_chip(x, y, w, h, label) {
                     layer = layer.child(chip);
                 }
                 layer = layer.child(write_box(s, &r.key, x, y, w, h));
@@ -97,12 +97,11 @@ fn seed_box(s: &mut App, key: &str) {
 }
 
 /// The text box for a part of the ticket: it carries the value and takes the keys. On the paper
-/// (`on_paper`) it draws nothing at all — no glyphs, no caret, no selection — because what is read
-/// there is the ticket's own ink: the field would draw a second copy in another font, and its caret
-/// sits where *its* font breaks the line, not where the theme's does (proved on screen: the caret
-/// landed mid-message). The coral frame around it is the only thing saying "you are writing here".
-/// The bar under the ticket keeps its visible field: there is nothing else to read there. The text
-/// is `multiline`; Enter ends a one-line field.
+/// (`on_paper`) the ink is visible (the theme's ink underneath is hidden by the box's fill): the
+/// typed text appears in the input's own typeface and the caret lands on real glyphs. The coral
+/// frame around the box is the affordance saying "you are writing here". The bar under the ticket
+/// keeps its visible field: there is nothing else to read there. The text is `multiline`; Enter
+/// ends a one-line field.
 fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) -> El {
     let k = style::paper_kit();
     // The box this part writes into: its own for a field, the text itself for the body.
@@ -111,8 +110,8 @@ fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) ->
     let mut style = k.ty.ui_compact;
     style.size = size;
     style.line_height = size + 8.0;
-    // All of it transparent on the paper: the field is there for the keys alone.
-    let ink = if on_paper { Color::TRANSPARENT } else { k.c.text_base };
+    // The ink is visible on the paper so the caret lands on real glyphs; hint stays transparent.
+    let ink = k.c.text_base;
     let caret = if on_paper { coral() } else { k.c.text_base };
     let selection = if on_paper { Color::TRANSPARENT } else { k.selection() };
     let mut input = rune::text_input(edit, style)
@@ -137,20 +136,29 @@ fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) ->
     input.on_edit(move |s: &mut App| s.region_edit_mut(own)).on_input_change(|s: &mut App, _| s.touch())
 }
 
-/// The frame round the part of the ticket being written on. It draws no fill: the paper keeps
-/// showing the ticket's own ink, in the theme's typeface, as it is typed. The thin coral frame is
-/// the only affordance saying "you are writing here".
+/// The frame round the part of the ticket being written on. It fills with the paper colour so the
+/// theme's ink is hidden while writing. The thin coral frame is the affordance saying "you are
+/// writing here".
 fn write_box(s: &App, key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
     let body = key == "body";
     let size = if body { 22.0 } else { (h * 0.62).clamp(15.0, 26.0) };
-    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).border(1.0, coral()).child(edit_input(s, key, size, body, true))
+    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral()).child(edit_input(s, key, size, body, true))
 }
 
-/// A chip in the box bottom-right corner showing which part of the ticket it is. One line, cut
-/// with "…" so a long label never spills past the chip. Only drawn when the box is wide enough.
-fn box_chip(x: f32, y: f32, w: f32, h: f32, label: &str, chip_w: f32, chip_h: f32) -> Option<El> {
-    if w >= 96.0 && h >= 30.0 {
-        Some(el().key("box-label").absolute(x + w - chip_w - 2.0, y + h - chip_h - 2.0).size(chip_w, chip_h).radius(7.0).fill(Color::WHITE.alpha(0.92)).border(1.0, coral().alpha(0.5)).child(
+/// A chip above the box right edge showing which part of the ticket it is. One line, sized to its
+/// label so it never spills past 110 pt. When there is room above the box it sits outside it;
+/// otherwise it slides just inside the top-right. Only drawn when the box is wide enough.
+fn box_chip(x: f32, y: f32, w: f32, h: f32, label: &str) -> Option<El> {
+    const CHIP_H: f32 = 14.0;
+    let chip_w = (label.chars().count() as f32 * 6.5 + 16.0).clamp(40.0, 110.0);
+    if w >= 96.0 && h >= 18.0 {
+        // When the box sits too close to the top edge for a chip above it, place it just inside.
+        let (cx, cy) = if y < CHIP_H + 6.0 {
+            (x + w - chip_w, y + 2.0)
+        } else {
+            (x + w - chip_w, y - CHIP_H - 4.0)
+        };
+        Some(el().key("box-label").absolute(cx, cy).size(chip_w, CHIP_H).radius(7.0).fill(Color::WHITE.alpha(0.92)).border(1.0, coral().alpha(0.5)).child(
             text(label.to_string()).font(type_::LABEL).color(coral()).inert().truncate()
         ))
     } else {
