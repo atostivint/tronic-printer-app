@@ -136,14 +136,16 @@ fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) ->
     input.on_edit(move |s: &mut App| s.region_edit_mut(own)).on_input_change(|s: &mut App, _| s.touch())
 }
 
-/// Text size for the write box, matching the print job's `s.text_opts.px` for Plain and keeping
-/// the existing formula for themed tickets and fields.
+/// Text size for the write box, matching the print job's `s.text_opts.px` for Plain, a fixed size
+/// for the themed body, and the field rule otherwise.
 fn box_text_size(s: &App, key: &str, h: f32) -> f32 {
     let body = key == "body";
     if body && s.theme == crate::render::Theme::Plain {
         s.text_opts.px
     } else if body {
-        (h / 2.3_f32).clamp(15.0, 40.0)
+        // The region's height says nothing reliable about the theme's own type size, and a guess
+        // bigger than the printed line makes the input spill over the ticket's other ink.
+        22.0
     } else {
         (h * 0.62).clamp(15.0, 26.0)
     }
@@ -154,7 +156,7 @@ fn box_text_size(s: &App, key: &str, h: f32) -> f32 {
 /// writing here".
 fn write_box(s: &App, key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
     let size = box_text_size(s, key, h);
-    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral()).child(edit_input(s, key, size, key == "body", true))
+    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).clip_rounded(4.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral()).child(edit_input(s, key, size, key == "body", true))
 }
 
 /// A chip above the box right edge showing which part of the ticket it is. One line, sized to its
@@ -262,11 +264,9 @@ mod tests {
     fn box_text_size_clamps_for_themed_body() {
         let mut app = App::default();
         app.set_theme(Theme::Receipt);
-        // Small height: (20.0 / 2.3) = ~8.7, clamped to 15.0
-        assert_eq!(box_text_size(&app, "body", 20.0), 15.0_f32);
-        // Large height: (40.0 / 2.3) = ~17.4, within [15.0, 40.0]
-        let h = 40.0_f32 / 2.3_f32;
-        assert_eq!(box_text_size(&app, "body", 40.0), h.clamp(15.0, 40.0));
+        // The themed body has a fixed size, whatever the region's height.
+        assert_eq!(box_text_size(&app, "body", 20.0), 22.0_f32);
+        assert_eq!(box_text_size(&app, "body", 200.0), 22.0_f32);
     }
 
     #[test]
