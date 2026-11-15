@@ -951,7 +951,7 @@ fn hero_button(s: &App, label: String, on_case: bool) -> El {
     } else if on_case {
         Color::BLACK.alpha(0.35)
     } else {
-        dim().alpha(0.7)
+        style::dim_soft()
     };
     let b = row()
         .key("print")
@@ -2481,7 +2481,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     body = body.child(
         text(version::short())
             .font(STAMP_FONT)
-            .color(dim().alpha(0.6))
+            .color(style::dim_soft())
             .pin(None, None, Some(18.0), Some(10.0))
             .help(version::long()),
     );

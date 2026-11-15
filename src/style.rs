@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use rune::Color;
+use rune::{Color, Shadow};
 use rune_kit::{Kit, PaletteSeed};
 
 /// `#rrggbb` to a colour.
@@ -157,8 +157,29 @@ pub fn panel() -> Color {
 pub fn ink() -> Color {
     rgb(pal().text)
 }
+/// Secondary ink: the palette's own softer text, for the secondary copy that has to stay legible
+/// without fading.
 pub fn dim() -> Color {
     rgb(pal().text_dim)
+}
+
+/// The secondary ink that must also fade: an opaque blend of the text towards the panel, solved per
+/// palette to land on the 4.5:1 body-text floor, so a faded control still reads.
+pub fn dim_soft() -> Color {
+    dim_in(pal())
+}
+
+/// The secondary ink of one palette: text towards the panel, stopping where the mix still reads at
+/// the body-text floor against the panel (nudged under, so no palette lands below it).
+fn dim_in(p: &Palette) -> Color {
+    let text = rgb(p.text);
+    let panel = rgb(p.panel);
+    // The blend that lands the mix exactly on the floor, then a hair less of text towards the
+    // panel, so rounding never dips a palette under it.
+    let floor = 4.5 * (luminance(panel) + 0.05) - 0.05;
+    let span = luminance(text) - luminance(panel);
+    let t = if span > 0.0 { ((luminance(text) - floor) / span) * 0.98 } else { 0.0 };
+    text.mix(panel, t.clamp(0.0, 1.0))
 }
 /// The main accent.
 pub fn coral() -> Color {
@@ -190,10 +211,23 @@ pub fn red() -> Color {
     rgb(pal().err)
 }
 
+/// The boundary a control drawn dark-on-dark keeps on a panel: white at 0.16 over the panel, so a
+/// fill the panel cannot see still reads as a control. The fill itself may step one lighter than
+/// the panel instead; the kit's buttons ride this as a ring.
+pub fn control_border() -> Color {
+    Color::WHITE.alpha(0.16)
+}
+
 pub fn kit() -> &'static Kit {
     static K: [OnceLock<Kit>; 7] = [const { OnceLock::new() }; 7];
     let p = pal();
-    K[p.id as usize].get_or_init(|| Kit::from_palette(PaletteSeed { bg: rgb(p.bg_bottom), fg: rgb(p.text), accent: rgb(p.accent) }))
+    K[p.id as usize].get_or_init(|| {
+        let mut k = Kit::from_palette(PaletteSeed { bg: rgb(p.bg_bottom), fg: rgb(p.text), accent: rgb(p.accent) });
+        // The boundary is a kit concern, not a per-view one: the fills that would otherwise float
+        // dark on a dark panel get a ring at least `control_border()` strong.
+        k.elevation.button_contrast.push(Shadow { spread: 0.5, color: control_border(), ..Shadow::default() });
+        k
+    })
 }
 
 /// The same kit on the cream of the paper, so text typed on the preview is dark ink, in every palette.
@@ -203,13 +237,15 @@ pub fn paper_kit() -> &'static Kit {
     K[p.id as usize].get_or_init(|| Kit::from_palette(PaletteSeed { bg: rgb(0xfaf6ec), fg: rgb(0x1b1620), accent: rgb(p.accent) }))
 }
 
+/// Linear-light luminance of a colour, in the 0.2126 / 0.7152 / 0.0722 weights WCAG contrast is
+/// measured in.
+fn luminance(c: Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
 /// WCAG contrast ratio between two `#rrggbb` colours (1 to 21).
 pub fn contrast(a: u32, b: u32) -> f32 {
-    fn lum(hex: u32) -> f32 {
-        let c = rgb(hex);
-        0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
-    }
-    let (x, y) = (lum(a), lum(b));
+    let (x, y) = (luminance(rgb(a)), luminance(rgb(b)));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
@@ -282,5 +318,26 @@ mod tests {
             let edge = contrast(p.frame.border, p.frame.caption);
             assert!(edge >= 1.2, "{}: the frame border is {edge:.2}:1 on the caption, invisible", p.name);
         }
+    }
+
+    #[test]
+    fn every_palette_keeps_dim_at_the_body_text_floor() {
+        // The faded secondary ink has to clear the body-text floor on the panel in every palette, so
+        // a faded control, a ghost affordance or a watermark never sinks under it. The plain
+        // secondary ink is the palette's own, softer than the full text but already above the floor,
+        // and has to stay lighter than this blend.
+        for p in PALETTES {
+            let soft = dim_in(&p);
+            let c = contrast(hex_of(soft), p.panel);
+            assert!(c >= 4.5, "{}: dim_soft is {c:.2}:1 on the panel, under the 4.5:1 floor", p.name);
+            assert!(luminance(rgb(p.text_dim)) > luminance(soft), "{}: dim must stay lighter than the faded dim_soft", p.name);
+        }
+    }
+
+    /// A colour back to `#rrggbb`, the shape the contrast helper takes its two colours in.
+    fn hex_of(c: Color) -> u32 {
+        let h = c.hex();
+        let byte = |i: usize| u32::from_str_radix(&h[1 + 2 * i..3 + 2 * i], 16).unwrap();
+        (byte(0) << 16) | (byte(1) << 8) | byte(2)
     }
 }
