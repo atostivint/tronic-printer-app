@@ -130,3 +130,24 @@ TP-08, TP-11, TP-13, TP-14, TP-15, TP-17, TP-18, TP-19, TP-22, TP-27, et les lot
 1. `git worktree list` : une branche porte peut-être déjà le travail.
 2. Un seul agent par fichier partagé (`ui.rs`, `app.rs`, `main.rs`, `theme.rs`).
 3. Brief court, code d'abord, preuve = `git diff` + commandes, jamais un résumé.
+4. **Aucun worker ne lance `git reset`, `checkout`, `restore`, `stash` ni `clean`.** L'orchestrateur
+   seul commit. Un `git reset` lancé le 2026-11-14 a effacé tout le travail non commité du jour.
+
+## File du 2026-11-14 (refonte `feat/fx-revamp`, #166 `f24db06`)
+- **Incident** : `git reflog` montre `reset: moving to HEAD` sur `f24db06`. Ont disparu : TP-100
+  (`style.rs`, `ui/mod.rs`), ce que TP-99 avait écrit dans `app.rs`/`ble.rs`, et les notes de ce
+  fichier. Rien de commité n'a bougé, la QA reste `#166`. Un diff vide n'est donc pas une preuve de
+  fabrication : c'est le reflog qu'on lit d'abord.
+- **TP-98 `done` (non commité)** — `box_text_size` : `s.text_opts.px` pour le corps du thème Plain,
+  `(h / 2.3).clamp(15, 40)` pour un corps dessiné par le thème, `(h * 0.62).clamp(15, 26)` pour les
+  champs. C'était 22 pt fixes : l'aperçu montrait une ligne fine là où le papier en sortait deux,
+  plus grosses. `src/ui/write.rs`.
+- **TP-98b `ready`** — le troisième test de TP-98 ne compile pas (`let app` → `let mut app`, `E0596`).
+- **TP-100b `ready`** — l'état « connecté » en **bleu** (`style::linked()`, `0x3a8bff`) au lieu de
+  `mint()` : la LED du boîtier est bleue quand un client est connecté. `src/ui/mod.rs`, `src/style.rs`.
+- **TP-99 `en cours`** — au démarrage, se connecter à la première imprimante détectée même sans
+  imprimante mémorisée, sans exiger un nom reconnu (`Cmd::Connect(None)`). `src/app.rs`, `src/ble.rs`.
+- **TP-95 `blocked`** — plancher de contraste (`dim()` < 4,5:1 sur `panel()`, boutons sombres sans
+  bordure), à reprendre seul sur `src/style.rs` quand TP-100b a rendu le fichier.
+- **Modèles** : gratuits revenus (sonde `opencode/flint-40b-free`), ils passent devant ; le local
+  `bc250/Qwen3.6-35B-A3B-UD-IQ2_XXS` reste le secours. Aucune session gratuite ou locale réutilisée.

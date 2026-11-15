@@ -1447,7 +1447,7 @@ fn printers_panel(s: &App) -> El {
             let name = d.name.clone();
             let kind = d.kind;
             let right: El = if connected {
-                text("Connected".to_string()).font(type_::LABEL).color(mint())
+                text("Connected".to_string()).font(type_::LABEL).color(style::linked())
             } else if chosen {
                 text("In use".to_string()).font(type_::LABEL).color(ink())
             } else {
@@ -1784,14 +1784,14 @@ fn slit_x_w(label: bool) -> (f32, f32) {
 }
 
 /// The printer as it looks on the desk: a soft white cube with the paper leaving a slit across its
-/// top, one lamp low on the front (green when connected, amber while working or connecting, red
+/// top, one lamp low on the front (blue when connected, amber while working or connecting, red
 /// when off) and a USB-C port on the side. Its controls (the connection pill and the Print key)
 /// are now a full-width footer row under the scene (`print_footer`), no longer drawn over the
 /// stage on this front or beside a shrunk case. The ticket stands above it and runs into the slit.
 fn printer_body(s: &App, armed: bool) -> El {
     let light = match &s.link {
         Link::Online(_) if s.printing.is_busy() => amber(),
-        Link::Online(_) => mint(),
+        Link::Online(_) => style::linked(),
         Link::Connecting => amber(),
         Link::Offline => red(),
     };

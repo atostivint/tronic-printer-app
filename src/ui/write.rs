@@ -136,13 +136,25 @@ fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) ->
     input.on_edit(move |s: &mut App| s.region_edit_mut(own)).on_input_change(|s: &mut App, _| s.touch())
 }
 
+/// Text size for the write box, matching the print job's `s.text_opts.px` for Plain and keeping
+/// the existing formula for themed tickets and fields.
+fn box_text_size(s: &App, key: &str, h: f32) -> f32 {
+    let body = key == "body";
+    if body && s.theme == crate::render::Theme::Plain {
+        s.text_opts.px
+    } else if body {
+        (h / 2.3_f32).clamp(15.0, 40.0)
+    } else {
+        (h * 0.62).clamp(15.0, 26.0)
+    }
+}
+
 /// The frame round the part of the ticket being written on. It fills with the paper colour so the
 /// theme's ink is hidden while writing. The thin coral frame is the affordance saying "you are
 /// writing here".
 fn write_box(s: &App, key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
-    let body = key == "body";
-    let size = if body { 22.0 } else { (h * 0.62).clamp(15.0, 26.0) };
-    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral()).child(edit_input(s, key, size, body, true))
+    let size = box_text_size(s, key, h);
+    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral()).child(edit_input(s, key, size, key == "body", true))
 }
 
 /// A chip above the box right edge showing which part of the ticket it is. One line, sized to its
@@ -238,5 +250,30 @@ mod tests {
         app.refresh();
         seed_box(&mut app, "dept");
         assert_eq!(app.theme_edits.get("dept").map(|e| e.display().0.clone()), Some(String::new()));
+    }
+
+    #[test]
+    fn box_text_size_matches_print_on_plain_body() {
+        let app = App::default();
+        assert_eq!(box_text_size(&app, "body", 40.0), app.text_opts.px);
+    }
+
+    #[test]
+    fn box_text_size_clamps_for_themed_body() {
+        let mut app = App::default();
+        app.set_theme(Theme::Receipt);
+        // Small height: (20.0 / 2.3) = ~8.7, clamped to 15.0
+        assert_eq!(box_text_size(&app, "body", 20.0), 15.0_f32);
+        // Large height: (40.0 / 2.3) = ~17.4, within [15.0, 40.0]
+        let h = 40.0_f32 / 2.3_f32;
+        assert_eq!(box_text_size(&app, "body", 40.0), h.clamp(15.0, 40.0));
+    }
+
+    #[test]
+    fn box_text_size_is_field_rule_for_non_body() {
+        let mut app = App::default();
+        app.set_theme(Theme::Receipt);
+        // Field key always uses the original formula, regardless of theme
+        assert_eq!(box_text_size(&app, "store", 40.0), (40.0 * 0.62_f32).clamp(15.0, 26.0));
     }
 }

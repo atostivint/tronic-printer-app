@@ -177,6 +177,9 @@ pub fn grad_b() -> Color {
 pub fn on_accent() -> Color {
     rgb(pal().on_accent)
 }
+/// The printer's own LED turns blue when a client connects, so green would lie.
+pub fn linked() -> Color { rgb(0x3a8bff) }
+
 pub fn mint() -> Color {
     rgb(pal().ok)
 }
@@ -222,6 +225,14 @@ mod tests {
         assert!(black.r == 0.0);
         let mid = rgb(0x808080);
         assert!((mid.r - 0.2158).abs() < 2e-3, "sRGB 128 is about 0.2158 linear, got {}", mid.r);
+    }
+
+    #[test]
+    fn the_linked_indicator_is_a_bright_blue() {
+        // The printer's own LED turns blue when a client connects, so the indicator must read blue.
+        let c = linked();
+        assert!(c.b > c.r, "the linked blue must beat its red channel");
+        assert!(c.b > c.g, "the linked blue must beat its green channel");
     }
 
     #[test]

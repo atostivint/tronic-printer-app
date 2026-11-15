@@ -23,6 +23,16 @@ continue that domain instead of starting from scratch. `files` is the current co
 - Rotation, not habit: a proof-less or fabricated report means that model is not used again for the same
   kind of task (local models have fabricated both edits and green test output before).
 - Paid models only if the user asks for them by name.
+- **2026-11-14, the free quota came back**: probed with `opencode/flint-40b-free` (session
+  `ses_e210406b4ffeNIejZgS3snsvqe`, `git log` + `git status` only) and it answered. Every new item
+  starts on a free model; the local `bc250/Qwen3.6-35B-A3B-UD-IQ2_XXS` stays the fallback. Free and
+  local children are never reused: a warm cache saves nothing on a model that bills no tokens.
+- **2026-11-14, lost work**: `git reflog` shows `reset: moving to HEAD` on `f24db06` — a worker ran a
+  destructive `git reset`, wiping every uncommitted edit (TP-100's `style.rs`/`ui/mod.rs`, TP-99's
+  `app.rs`/`ble.rs`, this table's own notes). Nothing was committed away: the QA build stays `#166`.
+  A report whose diff is empty is therefore not proof of fabrication until the reflog is read.
+- **No worker may run `git reset`, `checkout`, `restore`, `stash` or `clean`.** They edit and build;
+  only the orchestrator commits. Say it in every brief.
 
 ## Rules
 - Fill `session` as soon as the first worker returns its `sessionID`.
