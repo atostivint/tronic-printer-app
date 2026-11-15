@@ -27,7 +27,7 @@ pub struct PrinterInfo {
 
 pub enum Cmd {
     /// Connect to the printer the user picked, by the name discovery gave it; `None` keeps the
-    /// automatic choice (the strongest Pocket).
+    /// automatic choice (the strongest Pocket, else the strongest printer found).
     Connect(Option<String>),
     Disconnect,
     /// Ask the printer for its model, firmware, battery and paper status again.
@@ -1053,11 +1053,13 @@ pub fn best_pocket_index(found: &[PrinterInfo]) -> Option<usize> {
 
 /// The printer to connect to: the one the user picked by name, or the strongest Pocket.
 /// `None` when the picked name is not in the scan: the caller says "not found" and never falls
-/// back to another printer.
+/// back to another printer. With no pick, the strongest Pocket wins; when the scan holds none, the
+/// strongest entry of the list (strongest first) takes over, so a fresh install still reaches for
+/// the printer it found instead of giving up on the auto-connect.
 pub fn pick_target(found: &[PrinterInfo], wanted: Option<&str>) -> Option<usize> {
     match wanted {
         Some(name) => found.iter().position(|p| p.name == name),
-        None => best_pocket_index(found),
+        None => best_pocket_index(found).or_else(|| (!found.is_empty()).then_some(0)),
     }
 }
 
@@ -1137,5 +1139,15 @@ mod tests {
         assert_eq!(pick_target(&items, Some("Mini Pocket Printer_BLE")), Some(1));
         assert_eq!(pick_target(&items, Some("Unknown")), None, "a pick that is not in the scan is a miss, never another printer");
         assert_eq!(pick_target(&items, None), Some(1), "no pick: the strongest Pocket");
+    }
+
+    #[test]
+    fn with_no_pocket_in_the_scan_the_strongest_device_is_picked() {
+        // No Pocket in the scan (a Label only, say): with no pick to honour, the fallback takes the
+        // strongest entry, so a fresh install still connects to the printer it found.
+        let mut items = vec![PrinterInfo { name: "ML Printer_BLE".into(), kind: Kind::Label, rssi: Some(-40) }];
+        sort_printers(&mut items);
+        assert_eq!(pick_target(&items, None), Some(0), "no Pocket: the strongest device is picked");
+        assert_eq!(pick_target(&items, Some("Unknown")), None, "an unknown name is a miss, never a fallback");
     }
 }

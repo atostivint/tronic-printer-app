@@ -976,7 +976,8 @@ impl App {
     }
 
     /// The first thing the app does without a chosen printer: open the drawer on the Printer
-    /// space and look for devices. Nothing connects on its own until the user picks one.
+    /// space and look for devices. With auto-connect on (the default) the first scan then goes
+    /// and the worker picks the printer it finds.
     pub fn startup_chooser(&mut self) {
         self.drawer_open = true;
         self.drawer_space = DrawerSpace::Printer;
@@ -991,17 +992,30 @@ impl App {
     }
 
     /// Called every frame: connect to the chosen printer by itself, and try again after a miss.
-    /// Returns when to look again. With nothing chosen it does nothing at all: no scan, no
-    /// fallback to a printer the user never picked.
+    /// Returns when to look again. With nothing chosen it still goes looking: a fresh install has
+    /// no memory, so the first scan is sent and the worker picks the printer it finds.
     pub fn tick_connection(&mut self, now: Instant) -> Option<std::time::Duration> {
         const RETRY: std::time::Duration = std::time::Duration::from_secs(12);
-        if self.preferred.is_none()
-            || !self.auto_connect
+        if !self.auto_connect
             || self.user_disconnected
             || self.link != Link::Offline
             || self.cmd.is_none()
         {
+            // Nothing to do: auto-connect off, the user pressed Disconnect, or a link is already
+            // up (connecting, online, or printing rides on an online link).
             return None;
+        }
+        if self.preferred.is_none() {
+            // Fresh install, nothing remembered and the user did not press Disconnect: hand the
+            // choice to the worker, which picks the first printer its scan finds. The advertised
+            // name is a hint, not a requirement — it varies ("Mini Pocket Printer_BLE", "Tronic", …).
+            self.error = None;
+            self.last_attempt = Some(Instant::now());
+            self.link = Link::Connecting;
+            self.status = voice::connecting(self.next_seed()).into();
+            self.send(Cmd::Connect(None));
+            // The scan takes a while; look again once it has had time to end.
+            return Some(RETRY);
         }
         match self.last_attempt {
             Some(t) if now.duration_since(t) < RETRY => Some(RETRY - now.duration_since(t)),
@@ -2161,14 +2175,15 @@ mod tests {
     }
 
     #[test]
-    fn no_auto_connection_without_a_chosen_printer() {
+    fn the_first_scan_tries_one_printer_even_with_none_remembered() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App { cmd: Some(tx), ..App::default() };
         let t0 = Instant::now();
-        assert!(app.tick_connection(t0).is_none(), "nothing chosen, nothing to connect to");
-        assert!(rx.try_recv().is_err(), "the app must not send the worker after the strongest printer");
+        // Nothing remembered: the first scan still goes and asks the worker to pick.
+        assert!(app.tick_connection(t0).is_some(), "a fresh install with nothing remembered goes looking");
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))), "the worker is sent to choose the first printer it finds");
         app.connect();
-        assert_eq!(app.link, Link::Offline, "no pick: the link stays off");
+        assert_eq!(app.link, Link::Offline, "connect() without a pick sends nothing either");
         assert_eq!(app.status, "Choose a printer");
         assert!(rx.try_recv().is_err(), "connect() without a pick sends nothing either");
     }
