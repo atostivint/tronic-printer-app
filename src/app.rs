@@ -35,6 +35,15 @@ pub struct ThumbDrag {
 /// The preview image can't be taller than this many dots (Rune's limit is 8192 pixels).
 const MAX_PREVIEW_ROWS: usize = 8000;
 
+/// Reserved theme-field key for the pictogram printed under a pocket ticket. It travels with the
+/// other fields but `Ctx` ignores it (keys starting with `_` are settings, not text). The UI will
+/// offer the vendored set from [`crate::render::svg::ICONS`] for it.
+pub const ICON_FIELD: &str = "_icon";
+/// Size of that pictogram, in dots (40 dots is about 5 mm on the 203 dpi head).
+const ICON_DOTS: u32 = 40;
+/// Blank rows between the ticket and its pictogram, so the two never touch.
+const ICON_AIR: usize = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Text,
@@ -232,6 +241,9 @@ pub struct App {
     pub text_opts: TextOpts,
     /// How the text is dressed, and the little form that theme asks for.
     pub theme: Theme,
+    /// The pictogram added under a pocket text ticket, by name from [`crate::render::svg::ICONS`].
+    /// Empty until the UI offers one; never drawn on labels, other tabs or a blank sheet.
+    pub icon: String,
     /// What is written in the form's boxes, by field key. Keyed, not positional: a theme reloaded
     /// under the form cannot move a value into another field's box.
     pub theme_edits: BTreeMap<&'static str, TextEdit>,
@@ -357,6 +369,7 @@ impl Default for App {
             text: TextEdit::new(""),
             text_opts: TextOpts::default(),
             theme: Theme::Plain,
+            icon: String::new(),
             theme_edits: BTreeMap::new(),
             theme_bodies: BTreeMap::new(),
             editing: None,
@@ -506,7 +519,7 @@ impl App {
                     // on, not a ticket.
                     return Ok(self.blank_sheet());
                 }
-                render::themed(self.theme, &body, &self.theme_fields(), self.text_opts)
+                Ok(self.with_icon(render::themed(self.theme, &body, &self.theme_fields(), self.text_opts)?))
             }
             // The other tabs have nothing to draw either: a blank sheet keeps paper on the stage
             // (and the ghost round it) instead of an empty hole. `can_print` and `print` refuse
@@ -540,6 +553,29 @@ impl App {
         }
     }
 
+    /// Add the one free pictogram to a pocket ticket, on a row of its own *under* the drawing.
+    /// It is stacked, never drawn over the theme, and set at the app's text margin so it sits
+    /// inside the paper's edge like the body of a Plain ticket. A blank sheet, a label job and
+    /// the other tabs keep their bitmap unchanged.
+    fn with_icon(&self, ticket: Bitmap) -> Bitmap {
+        if self.mode != Mode::Text || self.on_a_label_printer() || self.shows_blank_sheet() {
+            return ticket;
+        }
+        let name = self.icon.trim();
+        if name.is_empty() {
+            return ticket;
+        }
+        // A name outside the vendored set is an error from the renderer, not a reason to change
+        // the ticket: an unknown icon leaves today's bitmap exactly as it was.
+        let Ok(icon) = render::svg::icon_bitmap(name, ICON_DOTS) else {
+            return ticket;
+        };
+        let mut row = Bitmap::blank(ICON_DOTS as usize);
+        let left = (self.text_opts.margin_x.max(0.0) as usize).min(protocol::WIDTH_DOTS - ICON_DOTS as usize);
+        render::draw::or_at(&mut row, &icon, left as i32, 0);
+        render::stack(&[ticket, row], ICON_AIR)
+    }
+
     /// The height of the blank sheet every tab shows when it has nothing to compose: three lines
     /// of the text settings, so the empty tabs all hand the stage paper of the same size.
     fn blank_sheet(&self) -> Bitmap {
@@ -558,7 +594,17 @@ impl App {
         if self.theme.is_form() {
             out.insert("_closing".into(), if self.closing_line { "on" } else { "off" }.into());
         }
+        if !self.icon.trim().is_empty() {
+            out.insert(ICON_FIELD.into(), self.icon.clone());
+        }
         out
+    }
+
+    /// Choose the pictogram printed below pocket tickets, by name from `svg::ICONS`; an empty
+    /// name removes it. The UI will offer the vendored set for this reserved field.
+    pub fn set_icon(&mut self, name: &str) {
+        self.icon = name.to_string();
+        self.touch();
     }
 
     /// The box a part of the form is written in. Boxes are made when first written on: a theme
@@ -681,7 +727,9 @@ impl App {
             }
             if let Ok((bitmap, regions)) = render::themed_mapped(self.theme, &self.text.display().0, &fields, self.text_opts) {
                 self.regions = regions;
-                shown_form = Some(bitmap);
+                // The preview and the print read this bitmap, not `compose`, so the pictogram
+                // belongs here too — on a row below the drawing, never over its ink.
+                shown_form = Some(self.with_icon(bitmap));
             }
         } else if !(self.mode == Mode::Codes && self.editing == Some("_code")) {
             // Leaving the Text tab ends any form writing; the Codes sheet is the exception: its
@@ -2023,6 +2071,64 @@ mod tests {
         app.text = TextEdit::new("A");
         app.refresh();
         assert_eq!(app.composed.as_ref().unwrap().height, render::text("A", app.text_opts).unwrap().height);
+    }
+
+    #[test]
+    fn a_pictogram_gets_its_own_row_under_a_pocket_ticket() {
+        let mut app = App::default();
+        app.text = TextEdit::new("hello");
+        let bare = app.compose().expect("a Plain ticket");
+        app.set_icon("star-fill");
+        assert_eq!(app.theme_fields().get(ICON_FIELD).map(String::as_str), Some("star-fill"), "the reserved field travels with the others");
+        let with = app.compose().expect("the ticket with a pictogram");
+        assert!(with.height > bare.height, "the pictogram grows the ticket");
+        assert_eq!(with.height, bare.height + ICON_DOTS as usize + ICON_AIR, "one 40-dot row plus 4 dots of air");
+        assert_ne!(with, bare, "the pictogram is on the paper");
+        assert_eq!(&with.data[..bare.data.len()], &bare.data[..], "the theme's ink is not moved");
+        app.refresh();
+        assert_eq!(app.composed.as_ref().unwrap(), &with, "the preview and the print carry it too");
+    }
+
+    #[test]
+    fn an_empty_or_unknown_icon_name_leaves_the_ticket_byte_for_byte() {
+        let mut app = App::default();
+        app.text = TextEdit::new("hello");
+        let bare = app.compose().expect("a Plain ticket");
+        app.set_icon("not-an-icon");
+        assert_eq!(app.compose().unwrap(), bare, "an unknown name is ignored");
+        app.set_icon("");
+        assert_eq!(app.compose().unwrap(), bare, "an empty name restores today's bitmap");
+        assert!(!app.theme_fields().contains_key(ICON_FIELD), "and the reserved field is left out");
+    }
+
+    #[test]
+    fn the_pictogram_is_only_on_pocket_text_tickets() {
+        let mut app = App::default();
+        app.set_icon("star-fill");
+        let blank = app.compose().expect("a blank sheet");
+        app.set_icon("");
+        assert_eq!(app.compose().unwrap(), blank, "the blank sheet has no pictogram");
+
+        app.set_icon("star-fill");
+        app.code_text = TextEdit::new("https://example.com");
+        app.mode = Mode::Codes;
+        let code = app.compose().unwrap();
+        app.set_icon("");
+        assert_eq!(app.compose().unwrap(), code, "Codes has no pictogram");
+
+        app.set_icon("");
+        app.mode = Mode::Image;
+        let image = app.compose().unwrap();
+        app.set_icon("star-fill");
+        assert_eq!(app.compose().unwrap(), image, "Image has no pictogram");
+
+        app.set_icon("star-fill");
+        app.mode = Mode::Text;
+        app.text = TextEdit::new("hello");
+        app.preferred_kind = Some(protocol::Kind::Label);
+        let label = app.compose().unwrap();
+        app.set_icon("");
+        assert_eq!(app.compose().unwrap(), label, "a label printer gets no pocket pictogram");
     }
 
     #[test]
