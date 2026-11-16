@@ -56,7 +56,7 @@ An 8 pt rhythm: 8 inside a control group, 16 between groups, 24 at the window's 
 
 - A control never clips and never leaves its card. If a row of choices is wider than the card, it wraps to a second line; if a label and its control do not fit side by side, the control goes under the label.
 - Hit area at least 36 × 36 pt, even when the glyph is smaller.
-- Every icon comes from `rune_kit::glyphs` or an authored shape. No Unicode glyph or emoji as an icon.
+- Every icon comes from `rune_kit::glyphs` for the interface, and from the vendored set in `assets/icons/` for anything printed; a system symbol font is a fallback, not a source, because the user's machine may not have the same faces.
 - States, all four: resting, hover (one step lighter fill), pressed (one step darker), disabled (dim, no pointer change). Focus is the accent at 2 pt, never removed.
 - A control names its action ("Open folder", "Print"); a tooltip explains a thing, it never replaces its label.
 
