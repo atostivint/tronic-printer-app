@@ -459,6 +459,8 @@ mod tests {
 
     /// `THEME_SHEETS=dir cargo test label_sheets -- --ignored` writes one contact sheet of all
     /// seventeen label designs, each drawn at twice its dot size so small type can be judged.
+    /// Each page is masked the way the head cuts it, so the sheet shows the real rounded sticker
+    /// rather than a square page whose bitten corners are hidden.
     #[test]
     #[ignore]
     fn label_sheets() {
@@ -474,7 +476,17 @@ mod tests {
         let width = margin * 2 + cell_w;
         let height = margin * 2 + labels.len() as u32 * cell_h + (labels.len() as u32 - 1) * gap;
 
-        let pages: Vec<Bitmap> = labels.iter().copied().map(label_page).collect();
+        // The sheet has to show the die-cut: `label_svg` masks the rounded corners before the
+        // quarter turn, so draw the same masked page here instead of the raw square one.
+        let pages: Vec<Bitmap> = labels
+            .iter()
+            .copied()
+            .map(|theme| {
+                let mut page = label_page(theme);
+                label::mask_corners(&mut page);
+                page
+            })
+            .collect();
         for (theme, page) in labels.iter().zip(&pages) {
             assert_eq!((page.width, page.height), (LABEL_PAGE_W, LABEL_PAGE_H), "{} is not a 240 × 112 page", theme.id());
             assert!(inked(page) > 400, "{} rendered blank", theme.id());
@@ -499,6 +511,121 @@ mod tests {
             image::Luma([if page.get(sx, sy) { 20 } else { 255 }])
         });
         sheet.save(format!("{dir}/labels-sheet.png")).unwrap();
+    }
+
+    /// A framed or banded label must not put ink where the die-cut will bite. The six templates
+    /// with an edge frame round that edge with `LABEL_CORNER`, so none of their ink reaches the
+    /// part of a corner square that `label::mask_corners` cuts away.
+    #[test]
+    fn framed_labels_keep_their_ink_out_of_the_die_cut() {
+        let cases = [
+            (GIFT, "Alex", "from Me", ""),
+            (PARCEL, "FRAGILE", "A. Person", ""),
+            (TICKET, "ADMIT ONE", "No. 0042", ""),
+            (SALT, "SALT", "29/05/2026", ""),
+            (ADDRESS, "A. Person", "12 Rue du Pain", "75001 Paris"),
+            (JAR, "PICKLES", "Jarred 2026-11", ""),
+        ];
+        let r = crate::render::LABEL_CORNER;
+        let (w, h) = (LABEL_PAGE_W, LABEL_PAGE_H);
+        // One dot of slack for the antialiased edge: the head trims that half-dot itself, so only
+        // ink deeper in the corner counts as a frame the die-cut would bite.
+        let cut = (r + 1) * (r + 1);
+        let corners = [
+            (0usize, 0usize, r as f32 - 0.5, r as f32 - 0.5),
+            (w - r, 0, (w - r) as f32 - 0.5, r as f32 - 0.5),
+            (0, h - r, r as f32 - 0.5, (h - r) as f32 - 0.5),
+            (w - r, h - r, (w - r) as f32 - 0.5, (h - r) as f32 - 0.5),
+        ];
+        for (source, name, note, extra) in cases {
+            let filled = source
+                .replace("{{name}}", name)
+                .replace("{{note}}", note)
+                .replace("{{extra}}", extra);
+            let page = render_svg(&filled, w as u32, h as u32)
+                .unwrap_or_else(|e| panic!("{name}: the template draws: {e}"));
+            for (x0, y0, cx, cy) in corners {
+                for y in y0..y0 + r {
+                    for x in x0..x0 + r {
+                        let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+                        assert!(
+                            dx * dx + dy * dy <= cut as f32 || !page.get(x, y),
+                            "{name}: ink at ({x}, {y}) lands in the die-cut corner"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `THEME_SHEETS=dir cargo test icon_sheets -- --ignored` draws the twenty-four vendored
+    /// Bootstrap Icons at the three sizes a ticket might print one (32, 48 and 64 dots), three
+    /// columns to a row, and fails when a shape is too hollow or too solid to read at 1 bit.
+    #[test]
+    #[ignore]
+    fn icon_sheets() {
+        let Ok(dir) = std::env::var("THEME_SHEETS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Read the folder at runtime: the sheet covers whatever is vendored, and the assets are
+        // not needed by the app itself, so compile-time embedding would only hide a stray file.
+        let mut icons: Vec<(String, String)> = std::fs::read_dir("assets/icons")
+            .expect("the icons folder is vendored with the app")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("svg"))
+            .map(|p| {
+                let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+                let source = std::fs::read_to_string(&p).unwrap();
+                (name, source)
+            })
+            .collect();
+        icons.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(icons.len(), 24, "the sheet is for the twenty-four vendored icons");
+
+        let sizes = [32u32, 48u32, 64u32];
+        let (cell, gap, margin) = (64u32, 12u32, 16u32);
+        let width = margin * 2 + sizes.len() as u32 * cell + (sizes.len() as u32 - 1) * gap;
+        let height = margin * 2 + icons.len() as u32 * cell + (icons.len() as u32 - 1) * gap;
+
+        // Draw every icon at every size. The sheet and the ink check read the same bitmaps, so a
+        // shape that fails the gate is the one missing from the picture.
+        let mut rows: Vec<Vec<Bitmap>> = Vec::new();
+        for (name, source) in &icons {
+            let mut row = Vec::new();
+            for &n in &sizes {
+                // Bootstrap Icons are drawn on a 16 × 16 page and `render_svg` draws one user unit
+                // to one dot: growing the viewport lets the viewBox scale the shape to the box.
+                let scaled = source.replacen("width=\"16\" height=\"16\"", &format!("width=\"{n}\" height=\"{n}\""), 1);
+                let bmp = render_svg(&scaled, n, n).unwrap_or_else(|e| panic!("{name} at {n} dots: {e}"));
+                let dots = inked(&bmp);
+                let pct = dots as f64 / (n * n) as f64 * 100.0;
+                eprintln!("ICON {name} {n}: {pct:.1}% ({dots}/{} dots)", n * n);
+                assert!((8.0..=70.0).contains(&pct), "{name} at {n} dots covers {pct:.1}% of the box, outside 8%..70%");
+                row.push(bmp);
+            }
+            rows.push(row);
+        }
+
+        let sheet = image::GrayImage::from_fn(width, height, |x, y| {
+            let (col, row) = (x as i64 - margin as i64, y as i64 - margin as i64);
+            if col < 0 || row < 0 { return image::Luma([224]); } // the mount
+            let step = (cell + gap) as i64;
+            let (ci, ri) = (col / step, row / step);
+            let (in_col, in_row) = (col % step, row % step);
+            if ci < 0 || ci >= sizes.len() as i64 || ri < 0 || ri >= rows.len() as i64
+                || in_col >= cell as i64 || in_row >= cell as i64 {
+                return image::Luma([224]); // the gap between cells
+            }
+            let n = sizes[ci as usize];
+            let off = ((cell - n) / 2) as i64; // centre a smaller icon in its 64-dot cell
+            let (sx, sy) = (in_col - off, in_row - off);
+            if sx < 0 || sy < 0 || sx >= n as i64 || sy >= n as i64 {
+                return image::Luma([240]); // paper around the icon
+            }
+            image::Luma([if rows[ri as usize][ci as usize].get(sx as usize, sy as usize) { 20 } else { 255 }])
+        });
+        sheet.save(format!("{dir}/icons-sheet.png")).unwrap();
     }
 
     #[test]
