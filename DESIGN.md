@@ -64,6 +64,18 @@ An 8 pt rhythm: 8 inside a control group, 16 between groups, 24 at the window's 
 
 One authored moment per state change, 150–250 ms, ease-out. Motion explains where something came from (a section folding, the paper rising); nothing moves on its own except TK and the printer's effects.
 
+## Stickers
+
+A sticker is a 30 × 14 mm label read lying down, drawn on a 240 × 112 dot page: one SVG unit is one dot of the 112-dot head, one dot 0.125 mm. The sticker is 112 dots tall, so type earns every dot.
+
+- The big line is 40–52 (5–6.5 mm), and it is the only thing a passer-by reads.
+- At most one caption, at 20 (2.5 mm) or above; or no caption.
+- Nothing within 8 dots of any edge.
+- No stroke thinner than 3 dots: a 1-dot line vanishes on thermal paper.
+- At most one decoration, and it belongs to the idea — the punched hole of a price tag, the corners of a bookplate; never decoration for its own sake.
+- A long word shrinks to fit. A word cut by its clip box is worse than one set smaller.
+- Judge the set side by side, not one by one: `THEME_SHEETS=dir cargo test label_sheets -- --ignored` writes a contact sheet of all seventeen at 2×, in reading orientation.
+
 ## Craft floor
 
 - Contrast, spacing, radii and type come from this file, not from habit.
