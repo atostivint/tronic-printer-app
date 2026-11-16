@@ -1584,6 +1584,25 @@ impl Page {
         self.push(b);
     }
 
+    /// A vendored pictogram centred in the margins: its `dots × dots` box sits in the same span a
+    /// rule crosses. An unknown name leaves nothing but a blank gap as tall as the icon, so what
+    /// follows keeps its place; the gap is capped at the largest icon size for a stray size.
+    pub fn icon(&mut self, name: &str, dots: u32) -> R {
+        let bmp = match svg::icon_bitmap(name, dots) {
+            Ok(b) => b,
+            Err(_) => {
+                self.gap((dots.min(128)) as usize);
+                return Ok(());
+            }
+        };
+        let mut row = Bitmap::blank(dots as usize);
+        let inner = WIDTH_DOTS.saturating_sub(2 * self.mx as usize);
+        let left = self.mx as usize + inner.saturating_sub(dots as usize) / 2;
+        draw::or_at(&mut row, &bmp, left as i32, 0);
+        self.push(row);
+        Ok(())
+    }
+
     /// A rule with a diamond in the middle.
     pub fn flourish(&mut self) {
         let mut b = Bitmap::blank(22);

@@ -59,6 +59,53 @@ pub const FROZEN: &str = include_str!("../../assets/labels/frozen.svg");
 /// A shop receipt for the pocket roll, see [`render_svg`].
 pub const RECEIPT: &str = include_str!("../../assets/tickets/receipt.svg");
 
+/// The twenty-four vendored Bootstrap Icons, embedded at compile time: the app ships as one exe and
+/// `assets/` is not guaranteed to sit beside it. `(name, source)` pairs, one per `.svg` in
+/// `assets/icons/`, sorted by name.
+pub const ICONS: &[(&str, &str)] = &[
+    ("airplane-fill", include_str!("../../assets/icons/airplane-fill.svg")),
+    ("arrow-right-circle", include_str!("../../assets/icons/arrow-right-circle.svg")),
+    ("balloon-fill", include_str!("../../assets/icons/balloon-fill.svg")),
+    ("book-half", include_str!("../../assets/icons/book-half.svg")),
+    ("camera-fill", include_str!("../../assets/icons/camera-fill.svg")),
+    ("check-circle", include_str!("../../assets/icons/check-circle.svg")),
+    ("clock", include_str!("../../assets/icons/clock.svg")),
+    ("cup-hot-fill", include_str!("../../assets/icons/cup-hot-fill.svg")),
+    ("emoji-smile", include_str!("../../assets/icons/emoji-smile.svg")),
+    ("envelope-fill", include_str!("../../assets/icons/envelope-fill.svg")),
+    ("exclamation-triangle-fill", include_str!("../../assets/icons/exclamation-triangle-fill.svg")),
+    ("flower1", include_str!("../../assets/icons/flower1.svg")),
+    ("gift-fill", include_str!("../../assets/icons/gift-fill.svg")),
+    ("heart-fill", include_str!("../../assets/icons/heart-fill.svg")),
+    ("house-fill", include_str!("../../assets/icons/house-fill.svg")),
+    ("moon-fill", include_str!("../../assets/icons/moon-fill.svg")),
+    ("music-note-beamed", include_str!("../../assets/icons/music-note-beamed.svg")),
+    ("scissors", include_str!("../../assets/icons/scissors.svg")),
+    ("snow", include_str!("../../assets/icons/snow.svg")),
+    ("star-fill", include_str!("../../assets/icons/star-fill.svg")),
+    ("sun-fill", include_str!("../../assets/icons/sun-fill.svg")),
+    ("tag-fill", include_str!("../../assets/icons/tag-fill.svg")),
+    ("trash-fill", include_str!("../../assets/icons/trash-fill.svg")),
+    ("x-circle", include_str!("../../assets/icons/x-circle.svg")),
+];
+
+/// The source of a named icon, or `None` when it is not one of the vendored set.
+pub fn icon_source(name: &str) -> Option<&'static str> {
+    ICONS.iter().find(|(n, _)| *n == name).map(|(_, source)| *source)
+}
+
+/// Render a vendored icon into a `dots × dots` bitmap. Bootstrap Icons declare a 16 × 16 page;
+/// growing that page to `dots` lets their viewBox scale the shape, the way the icon sheet does.
+/// A name outside [`ICONS`], or a size outside 8..=128, is an error rather than a panic.
+pub fn icon_bitmap(name: &str, dots: u32) -> Result<Bitmap, String> {
+    if !(8..=128).contains(&dots) {
+        return Err(format!("an icon size must be between 8 and 128 dots, got {dots}"));
+    }
+    let source = icon_source(name).ok_or_else(|| format!("unknown icon: {name}"))?;
+    let scaled = source.replacen("width=\"16\" height=\"16\"", &format!("width=\"{dots}\" height=\"{dots}\""), 1);
+    render_svg(&scaled, dots, dots)
+}
+
 /// Rasterise `source` into a `width × height` bitmap: an opaque, dark pixel becomes a black dot and
 /// everything else stays paper. The tree is drawn as it is, at one user unit to one dot.
 ///
@@ -647,5 +694,31 @@ mod tests {
         assert!(label_svg("not an SVG at all").is_err(), "so is something that is not one");
         assert!(render_svg("", WIDTH_DOTS as u32, 600).is_err(), "and an empty string");
         assert!(render_svg(&GIFT, 0, 0).is_err(), "a design needs a size");
+    }
+
+    /// A named icon is drawn at the size asked for, with real ink on the paper.
+    #[test]
+    fn an_icon_renders_into_a_square_bitmap_with_ink() {
+        let bmp = icon_bitmap("heart-fill", 32).expect("the heart draws");
+        assert_eq!((bmp.width, bmp.height), (32, 32), "an icon is square in dots");
+        assert!(inked(&bmp) > 0, "the heart left no ink at 32 dots");
+    }
+
+    /// An unknown name, or a size off either end of the range, is a clear error and never a panic.
+    #[test]
+    fn an_unknown_icon_or_size_is_an_error_not_a_panic() {
+        assert!(icon_bitmap("not-an-icon", 32).is_err(), "a name outside ICONS is refused");
+        assert!(icon_bitmap("heart-fill", 4).is_err(), "4 dots is below the range");
+        assert!(icon_bitmap("heart-fill", 129).is_err(), "129 dots is above the range");
+    }
+
+    /// Both ends of the allowed range are drawn, not refused, and neither panics.
+    #[test]
+    fn icon_sizes_at_the_range_edges_draw() {
+        for n in [8u32, 128] {
+            let bmp = icon_bitmap("star-fill", n).unwrap_or_else(|e| panic!("{n} dots: {e}"));
+            assert_eq!((bmp.width, bmp.height), (n as usize, n as usize), "the star must be {n} × {n}");
+            assert!(inked(&bmp) > 0, "the star left no ink at {n} dots");
+        }
     }
 }
