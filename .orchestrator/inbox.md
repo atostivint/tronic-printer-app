@@ -142,12 +142,63 @@ TP-08, TP-11, TP-13, TP-14, TP-15, TP-17, TP-18, TP-19, TP-22, TP-27, et les lot
   `(h / 2.3).clamp(15, 40)` pour un corps dessiné par le thème, `(h * 0.62).clamp(15, 26)` pour les
   champs. C'était 22 pt fixes : l'aperçu montrait une ligne fine là où le papier en sortait deux,
   plus grosses. `src/ui/write.rs`.
-- **TP-98b `ready`** — le troisième test de TP-98 ne compile pas (`let app` → `let mut app`, `E0596`).
+- **TP-98b `done` (`21bb5d4`)** — le `mut` manquant du troisième test (E0596), corrigé seul.
+- **TP-98c `done` (`b75a3e9`)** — la formule `h / 2.3` du corps dessiné donnait 40 pt sur Complaint :
+  le texte du champ débordait sur l'encre du ticket. Retour à 22 pt fixe, et la boîte **découpe** son
+  contenu (`.clip_rounded(4.0)`).
 - **TP-100b `done` (`21bb5d4`)** — l'état « connecté » en **bleu** (`style::linked()`, `0x3a8bff`) au lieu de
   `mint()` : la LED du boîtier est bleue quand un client est connecté. `src/ui/mod.rs`, `src/style.rs`.
-- **TP-99 `en cours`** — au démarrage, se connecter à la première imprimante détectée même sans
-  imprimante mémorisée, sans exiger un nom reconnu (`Cmd::Connect(None)`). `src/app.rs`, `src/ble.rs`.
-- **TP-95 `blocked`** — plancher de contraste (`dim()` < 4,5:1 sur `panel()`, boutons sombres sans
-  bordure), à reprendre seul sur `src/style.rs` quand TP-100b a rendu le fichier.
+- **TP-99 `done` (`9793f17`)** — au démarrage, se connecter à la première imprimante détectée même sans
+  imprimante mémorisée (`Cmd::Connect(None)`), et `pick_target` retombe sur le plus fort du scan quand
+  aucun Pocket n'y est. `src/app.rs`, `src/ble.rs`.
+- **TP-95 `done` (`6a309e7`)** — deux passes : la première baissait `dim()` à 4,6:1 pour ses cinquante
+  usages (non) ; gardée : `dim()` inchangé, `dim_soft()` opaque calé au plancher 4,5:1 pour les deux
+  seuls endroits qui fadaient (touche Print désactivée, numéro de version), et `control_border()`
+  (blanc 16 %) posé dans le kit comme anneau des boutons sombres.
+- **TP-101 `done` (`c15e73e`, QA `#171`)** — scène rééquilibrée par HY4 Flash : `STAGE_FOOT_GAP` (10 pt)
+  remplace le padding bas de la scène, `stage_group_w`/`stage_pads`/`machine_scale` nomment la
+  géométrie, le groupe prend la largeur du plus large des deux et se centre par `ml`, et le boîtier
+  cède à la **largeur** de la scène autant qu'à la hauteur (le `fit` du ticket n'est jamais touché).
+  Captures `run\z-*.png` (avant : `run\y-text.png`) : boîtier plus grand, ticket posé plus bas, écart
+  boîtier → pied resserré. 416 tests verts, dont `the_group_is_centred_and_its_footer_stays_close`.
+- **Reste sur TP-101** : `stage_foot_gap()` n'est utilisé que par son test (le champ `out.gap` prend
+  `STAGE_FOOT_GAP` directement) — à raccorder pour éteindre l'avertissement dead-code.
+- **Modèles (soir du 2026-11-16)** : HY4 Flash (`opencode-go/hy4-flash-free`) est le worker par défaut.
+  **Le local `bc250` est arrêté sur demande de l'utilisateur** — s'il n'y a plus de gratuit, on s'arrête
+  et on demande, au lieu de repartir sur le local.
+- **TP-102 `done`** — `run\QA.md` réécrit pour `#170` (checklist française : aperçu = papier, connexion
+  bleue et auto, lisibilité, invariants de mise en page).
+- **QA `#170`** (`6a309e7`, 415 tests) — capture de saisie relue : boîte de 22 pt tenant deux lignes
+  dans son cadre, encre du ticket intacte, pastille au-dessus à droite, lampe du boîtier bleue.
 - **Modèles** : gratuits revenus (sonde `opencode/flint-40b-free`), ils passent devant ; le local
   `bc250/Qwen3.6-35B-A3B-UD-IQ2_XXS` reste le secours. Aucune session gratuite ou locale réutilisée.
+- **2026-11-14 (soir)** : `opencode/flint-40b-free` a de nouveau rendu « Free usage limit reached » au
+  milieu de TP-101 (rien n'a été écrit dans l'arbre, vérifié par `git status`). Retour au local pour
+  cette tâche, et sonde de nouveau les gratuits avant l'item suivant au lieu de supposer.
+
+## File du 2026-11-16 (HY4 Flash, `#171` `c15e73e`, 416 tests)
+- **Modèle** : `opencode-go/hy4-flash-free` par défaut (choix utilisateur). **Local `bc250` arrêté sur
+  demande de l'utilisateur** : s'il n'y a plus de gratuit, on s'arrête et on demande.
+- **TP-101 `done`** — scène rééquilibrée : `STAGE_FOOT_GAP` remplace le padding bas, groupe calé sur le
+  plus large de {boîtier, ticket} et centré par `ml`, boîtier qui cède à la largeur comme à la hauteur.
+  Reste : `stage_foot_gap()` utilisé seulement par son test (avertissement dead-code).
+- **TP-101b/101c** — le local avait rendu deux fois rien puis un no-op ; HY4 Flash a fait le vrai travail
+  en une passe (avec un dépassement d'étapes, mais diff complet et tests verts).
+- **TP-21 `rayé`** — vérifié sur `run\a-write-flight.png` : la boîte tombe juste sur le champ d'un billet
+  tourné. Ce n'était pas un reste à faire.
+- **TP-105 `done` (`b1d1e6b`)** — `HANDOFF.md` figé sur `#171` (état vrai, cinq commits, backlog à quatre
+  items) et `run\QA.md` section `#171`. Coquille à corriger ligne 9 : « la cède la place à la scène ».
+## Nuit du 2026-11-16 → 17 (étiquettes, ticket de caisse)
+- **Constat sur les 17 étiquettes** (240 × 112 points, étiquette 30 × 14 mm, 1 point = 0,125 mm) :
+  les légendes sont toutes entre **14 et 17 points** (1,7–2,1 mm) et les titres vont de **24 à 52**
+  sans logique. Six designs n'ont aucun élément dominant : `exlibris` 24, `address` 19/18/18,
+  `frozen` 28, `financial` 28, `soy` 30, `ticket` 30. C'est la critique à retenir : sur 14 mm de haut,
+  il faut un seul gros mot (≥ 40 points = 5 mm) et au plus une légende lisible (≥ 20 points = 2,5 mm).
+- **Règle de design posée** : titre ≥ 40 et ≤ 52, légende ≥ 20 ou supprimée, rien à moins de 8 points
+  d'un bord, aucun trait sous 3 points, une seule décoration, personnalité du thème conservée.
+- **TP-107** — test `label_sheets` : planche contact des 17 étiquettes en orientation de lecture
+  (240 × 112 à 2×), pour les juger côte à côte. Avant ça, aucune revue visuelle n'existait.
+- **TP-108a / 108b** — application de la règle sur les 17 fichiers, en deux lots de fichiers disjoints.
+- **TP-104b `fait`, à vérifier** — ticket de caisse : PAID flotte entre TOTAL et le montant, le pied
+  passe au-dessus de la dentelure, l'adresse a sa boîte. Reste **TP-104c** : « SELF-CHECKOUT 07 »,
+  la ligne de chiffres et « THANK YOU » sont à 10–12 points (1,2–1,5 mm) et se lisent comme des taches.

@@ -2,12 +2,12 @@
   <!-- A bookplate: a hairline bracket in each corner and the owner's name, which is the plate. No
        "EX LIBRIS" line: the corners say whose book it is. -->
   <rect width="240" height="112" fill="#ffffff"/>
-  <g stroke="#000000" stroke-width="1" fill="none">
+  <g stroke="#000000" stroke-width="3" fill="none">
     <path d="M14 32 L14 14 L32 14"/>
     <path d="M226 32 L226 14 L208 14"/>
     <path d="M14 80 L14 98 L32 98"/>
     <path d="M226 80 L226 98 L208 98"/>
   </g>
   <defs><clipPath id="inside"><rect x="30" y="22" width="180" height="68"/></clipPath></defs>
-  <text x="120" y="66" text-anchor="middle" font-family="Arial" font-size="24" font-weight="bold" fill="#000000">{{name}}</text>
+  <text data-fit="30,22,210,90" x="120" y="66" text-anchor="middle" font-family="Arial" font-size="40" font-weight="bold" fill="#000000">{{name}}</text>
 </svg>

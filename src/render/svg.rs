@@ -61,16 +61,165 @@ pub const RECEIPT: &str = include_str!("../../assets/tickets/receipt.svg");
 
 /// Rasterise `source` into a `width × height` bitmap: an opaque, dark pixel becomes a black dot and
 /// everything else stays paper. The tree is drawn as it is, at one user unit to one dot.
+///
+/// A template may put `data-fit="x0,y0,x1,y1"` on its big `<text>`: the area, in page units, the
+/// line has to stay inside. When that line would touch the box, its `font-size` steps down through
+/// [`FIT_SCALES`] and the page is drawn again, so a long word shrinks instead of being cut by its
+/// clip path. A drawing without the note — the receipt, or an older template — is drawn as before.
 pub fn render_svg(source: &str, width: u32, height: u32) -> Result<Bitmap, String> {
     if width == 0 || height == 0 {
         return Err("an SVG needs a width and a height in dots".into());
     }
+    let Some(line) = fit_line(source) else {
+        return render_plain(source, width, height);
+    };
+    let px = fitted_px(&line, width, height);
+    let fitted = with_font_size(&line.element, px);
+    render_plain(&source.replace(&line.element, &fitted), width, height)
+}
+
+/// The faces a fitted line tries, largest first: the declared size and four steps down. Five is
+/// enough to take a ten-letter word from a cut edge to clean paper.
+const FIT_SCALES: [f32; 5] = [1.0, 0.92, 0.85, 0.78, 0.72];
+/// A fitted line never goes below this: a smaller word is not worth printing.
+const FIT_FLOOR: f32 = 22.0;
+
+/// Draw `source` as it is, one user unit to one dot. [`render_svg`] wraps this with the fitting
+/// pass; this is the pass itself, and the one used to measure the line on its own.
+fn render_plain(source: &str, width: u32, height: u32) -> Result<Bitmap, String> {
     let mut options = usvg::Options::default();
     options.fontdb = fonts();
     let tree = usvg::Tree::from_str(source, &options).map_err(|e| format!("this SVG cannot be read: {e}"))?;
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| format!("cannot make a {width} × {height} picture"))?;
     resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
     Ok(ink(&pixmap, width as usize, height as usize))
+}
+
+/// A `<text>` that says where its own line may live: the whole element, its declared `font-size`,
+/// and the safe box `(x0, y0, x1, y1)` in page units.
+struct FitLine {
+    element: String,
+    px: f32,
+    box_: [f32; 4],
+}
+
+/// Find the big line's note in the source text. `usvg` drops attributes it does not know, so the
+/// drawing itself is read. A missing, blank or malformed `data-fit` is no note at all: the template
+/// then renders exactly as it did before the fit pass existed.
+fn fit_line(source: &str) -> Option<FitLine> {
+    let mut from = 0;
+    while let Some(rel) = source[from..].find("<text") {
+        let start = from + rel;
+        let after = start + "<text".len();
+        if !matches!(source.as_bytes().get(after), Some(b) if b.is_ascii_whitespace() || *b == b'>') {
+            from = after;
+            continue;
+        }
+        let Some(open_rel) = source[after..].find('>') else { break };
+        let open = after + open_rel;
+        let tag = &source[start..=open];
+        let Some(close_rel) = source[open + 1..].find("</text>") else { break };
+        let end = open + 1 + close_rel + "</text>".len();
+        from = end;
+
+        let Some(box_) = attr(tag, "data-fit").and_then(parse_box) else { continue };
+        let Some(px) = attr(tag, "font-size")
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|px| px.is_finite() && *px > 0.0)
+        else { continue };
+        return Some(FitLine { element: source[start..end].to_string(), px, box_ });
+    }
+    None
+}
+
+/// The value span of `name=".."` or `name='..'` in an opening tag. The name has to start an
+/// attribute, so `data-fit` is not found inside another attribute's value.
+fn attr_span(tag: &str, name: &str) -> Option<(usize, usize)> {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        let mut from = 0;
+        while let Some(rel) = tag[from..].find(&needle) {
+            let i = from + rel;
+            if i == 0 || tag.as_bytes()[i - 1].is_ascii_whitespace() {
+                let start = i + needle.len();
+                if let Some(end) = tag[start..].find(quote) {
+                    return Some((start, start + end));
+                }
+            }
+            from = i + needle.len();
+        }
+    }
+    None
+}
+
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let (a, b) = attr_span(tag, name)?;
+    Some(&tag[a..b])
+}
+
+/// Four finite numbers, and a box with room inside it. Anything else is ignored rather than
+/// trusted: a stray comma in a drawing must not panic the renderer.
+fn parse_box(s: &str) -> Option<[f32; 4]> {
+    let parts: Vec<&str> = s.split(',').collect();
+    if parts.len() != 4 { return None; }
+    let mut b = [0.0; 4];
+    for (v, part) in b.iter_mut().zip(parts) {
+        *v = part.trim().parse::<f32>().ok()?;
+        if !v.is_finite() { return None; }
+    }
+    (b[2] > b[0] && b[3] > b[1]).then_some(b)
+}
+
+/// The face the line settles on: the first step at which its ink clears the box, or the last
+/// (smallest) one when even that is too wide. Shrinking stops there instead of looping.
+fn fitted_px(line: &FitLine, width: u32, height: u32) -> f32 {
+    for scale in FIT_SCALES {
+        let px = (line.px * scale).max(FIT_FLOOR);
+        if line_fits(&with_font_size(&line.element, px), &line.box_, width, height) {
+            return px;
+        }
+    }
+    (line.px * FIT_SCALES[FIT_SCALES.len() - 1]).max(FIT_FLOOR)
+}
+
+/// The same `<text>` with a different `font-size`; its note stays with it, so the fitted page can
+/// be drawn by swapping this one element back into the source.
+fn with_font_size(element: &str, px: f32) -> String {
+    let open = element.find('>').expect("a fitted line has an opening tag");
+    let (head, tail) = element.split_at(open + 1);
+    if let Some((a, b)) = attr_span(head, "font-size") {
+        let mut out = String::with_capacity(element.len() + 8);
+        out.push_str(&head[..a]);
+        out.push_str(&format!("{px}"));
+        out.push_str(&head[b..]);
+        out.push_str(tail);
+        out
+    } else {
+        element.to_string()
+    }
+}
+
+/// True when the line's own ink stays clear of the box's edges. The line is measured on its own,
+/// on blank paper: a frame, an oval or a clip path drawn by the template is not the word, and must
+/// not be mistaken for it reaching the edge.
+fn line_fits(element: &str, box_: &[f32; 4], width: u32, height: u32) -> bool {
+    let solo = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\"><rect width=\"{width}\" height=\"{height}\" fill=\"#ffffff\"/>{element}</svg>");
+    let Ok(bitmap) = render_plain(&solo, width, height) else { return false };
+    let mut bounds: Option<(usize, usize, usize, usize)> = None;
+    for y in 0..bitmap.height {
+        for x in 0..bitmap.width {
+            if bitmap.get(x, y) {
+                let b = bounds.get_or_insert((x, y, x, y));
+                b.0 = b.0.min(x);
+                b.1 = b.1.min(y);
+                b.2 = b.2.max(x);
+                b.3 = b.3.max(y);
+            }
+        }
+    }
+    // A blank line touches nothing, so it fits at the declared size.
+    let Some((x0, y0, x1, y1)) = bounds else { return true };
+    (x0 as f32) > box_[0] && (y0 as f32) > box_[1] && (x1 as f32) < box_[2] && (y1 as f32) < box_[3]
 }
 
 /// Rasterise an SVG label (a design page [`label::LABEL_PAGE_W`] × [`label::LABEL_PAGE_H`]) into
@@ -197,6 +346,159 @@ mod tests {
             assert_eq!((tag.width, tag.height), (LABEL_WIDTH, LABEL_HEIGHT), "{source} is not a 112 × 240 tag");
             assert!(inked(&tag) > 400, "{source} has no ink: {}", inked(&tag));
         }
+    }
+
+    use crate::render::label::{LABEL_PAGE_H, LABEL_PAGE_W};
+    use crate::render::theme::{self, Ctx, Fields, Target, Theme};
+
+    /// The 240 × 112 design page of a label theme, with the same placeholders the app fills when
+    /// the fields are left at their hints. This is the page as it is read (before the quarter turn
+    /// into the 112 × 240 print), so the sheet can be judged for legibility at the size it is read.
+    fn label_page(theme: Theme) -> Bitmap {
+        let fields = Fields::new();
+        let ctx = Ctx::new("", &fields).with_theme(theme);
+        let (source, name, note, extra): (&str, String, String, String) = match theme {
+            Theme::LabelAddress => (ADDRESS, ctx.field(theme, "to"), ctx.field(theme, "line1"), ctx.field(theme, "line2")),
+            Theme::LabelGift => (GIFT, ctx.field(theme, "to"), format!("from {}", ctx.field(theme, "from")), String::new()),
+            Theme::LabelShelf => (SHELF, ctx.field(theme, "name"), theme::date_of(&ctx, theme), String::new()),
+            Theme::LabelName => (NAME, ctx.field(theme, "name"), ctx.field(theme, "note"), String::new()),
+            Theme::LabelParcel => (PARCEL, ctx.field_or(theme, "note", "FRAGILE"), ctx.field(theme, "to"), String::new()),
+            Theme::LabelFreezer => (FREEZER, ctx.field(theme, "name"), theme::date_of(&ctx, theme), String::new()),
+            Theme::LabelPlant => (PLANT, ctx.field(theme, "name"), ctx.field(theme, "care"), String::new()),
+            Theme::LabelStamp => (STAMP, ctx.field(theme, "value"), "TRONIC POST".into(), String::new()),
+            Theme::LabelTicket => (TICKET, ctx.field_or(theme, "event", "ADMIT ONE"), ctx.field(theme, "serial"), String::new()),
+            Theme::LabelJar => (JAR, ctx.field(theme, "name"), theme::date_of(&ctx, theme), String::new()),
+            Theme::LabelDanger => (DANGER, "FRAGILE".into(), ctx.field(theme, "note"), String::new()),
+            Theme::LabelPrice => (PRICE, ctx.field(theme, "price"), ctx.field(theme, "note"), String::new()),
+            Theme::LabelExlibris => (EXLIBRIS, ctx.field(theme, "name"), String::new(), String::new()),
+            Theme::LabelFinancial => (FINANCIAL, ctx.field(theme, "title"), ctx.field(theme, "note"), String::new()),
+            Theme::LabelSoy => (SOY, ctx.field(theme, "name"), theme::date_of(&ctx, theme), String::new()),
+            Theme::LabelSalt => (SALT, ctx.field(theme, "name"), theme::date_of(&ctx, theme), String::new()),
+            Theme::LabelFrozen => (FROZEN, ctx.field(theme, "name"), theme::date_of(&ctx, theme), String::new()),
+            _ => panic!("{} is not a label theme", theme.id()),
+        };
+        let filled = source
+            .replace("{{name}}", &escape(&name))
+            .replace("{{note}}", &escape(&note))
+            .replace("{{extra}}", &escape(&extra));
+        render_svg(&filled, LABEL_PAGE_W as u32, LABEL_PAGE_H as u32).unwrap_or_else(|e| panic!("{}: {e}", theme.id()))
+    }
+
+    /// The face the engine settles on for a filled template, with the declared face and the box
+    /// the drawing gave its big line.
+    fn face_for(source: &str, name: &str, note: &str) -> (f32, f32, [f32; 4]) {
+        let filled = source.replace("{{name}}", name).replace("{{note}}", note);
+        let line = fit_line(&filled).expect("the template gives its big line a safe box");
+        (fitted_px(&line, LABEL_PAGE_W as u32, LABEL_PAGE_H as u32), line.px, line.box_)
+    }
+
+    /// The dots the big line puts on the page, isolated by drawing the same page with that one
+    /// `<text>` removed: frames, bands and ovals are in both pictures and cancel out.
+    fn line_ink(page: &Bitmap, without: &Bitmap) -> Bitmap {
+        let mut out = Bitmap::blank_at(page.width, page.height);
+        for y in 0..page.height {
+            for x in 0..page.width {
+                if page.get(x, y) != without.get(x, y) {
+                    out.set(x, y);
+                }
+            }
+        }
+        out
+    }
+
+    /// A word too wide for its box shrinks until its own ink leaves the box's edge columns, and is
+    /// never clipped there. The four words that used to read as cut on the sheet.
+    #[test]
+    fn long_big_lines_shrink_before_touching_the_box() {
+        let cases = [
+            (JAR, "SOURDOUGH", "Jarred 2026-11"),
+            (EXLIBRIS, "Alex Dupont", ""),
+            (SOY, "SOY SAUCE", "29/05/2026"),
+            (FROZEN, "GREEN PEAS", "2026-11"),
+        ];
+        for (source, name, note) in cases {
+            let filled = source.replace("{{name}}", name).replace("{{note}}", note);
+            let line = fit_line(&filled).expect("the template gives its big line a safe box");
+            let px = fitted_px(&line, LABEL_PAGE_W as u32, LABEL_PAGE_H as u32);
+            let page = render_svg(&filled, LABEL_PAGE_W as u32, LABEL_PAGE_H as u32).unwrap();
+            let without = render_plain(&filled.replace(&line.element, ""), LABEL_PAGE_W as u32, LABEL_PAGE_H as u32).unwrap();
+            let ink = line_ink(&page, &without);
+            let (x0, y0, x1, y1) = (line.box_[0] as usize, line.box_[1] as usize, line.box_[2] as usize, line.box_[3] as usize);
+            for x in [x0, x1] {
+                let touching: Vec<usize> = (y0..y1).filter(|&y| ink.get(x, y)).collect();
+                assert!(touching.is_empty(), "{name}: ink on the box's edge column {x} at rows {touching:?} (size {px} of {})", line.px);
+            }
+            assert!(px < line.px, "{name}: the long line was not shrunk ({px} of {})", line.px);
+            eprintln!("FIT {name}: {px} / {} px, box {:?}", line.px, line.box_);
+        }
+    }
+
+    /// A short word stays at the size the drawing declares: fitting is not a global rescale.
+    #[test]
+    fn a_short_big_line_keeps_the_declared_size() {
+        let (px, declared, _) = face_for(SHELF, "MILK", "Best before 2026-12");
+        assert_eq!(px, declared, "MILK was resized although it fits");
+        eprintln!("FIT MILK: {px} / {declared} px");
+    }
+
+    /// No note, or a broken one, is no note: the page is drawn exactly as the template says, and
+    /// nothing panics on a stray comma or a missing number.
+    #[test]
+    fn a_bad_fit_note_is_ignored_not_fatal() {
+        let filled = JAR.replace("{{name}}", "SOURDOUGH").replace("{{note}}", "Jarred 2026-11");
+        let declared = render_plain(&filled, LABEL_PAGE_W as u32, LABEL_PAGE_H as u32).unwrap();
+        for bad in [
+            filled.replace(" data-fit=\"8,8,232,96\"", ""),
+            filled.replace("data-fit=\"8,8,232,96\"", "data-fit=\"\""),
+            filled.replace("8,8,232,96", "one,two,three,four"),
+            filled.replace("8,8,232,96", "8,8,232"),
+        ] {
+            assert_eq!(render_svg(&bad, LABEL_PAGE_W as u32, LABEL_PAGE_H as u32).unwrap(), declared, "a bad note changed the drawing");
+        }
+    }
+
+    /// `THEME_SHEETS=dir cargo test label_sheets -- --ignored` writes one contact sheet of all
+    /// seventeen label designs, each drawn at twice its dot size so small type can be judged.
+    #[test]
+    #[ignore]
+    fn label_sheets() {
+        let Ok(dir) = std::env::var("THEME_SHEETS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // The label themes in the built-in order: the order the gallery shows them in.
+        let labels: Vec<Theme> = Theme::BUILTIN.into_iter().filter(|t| t.target() == Target::Label).collect();
+        assert_eq!(labels.len(), 17, "the sheet is for the seventeen label designs");
+
+        let (scale, gap, margin) = (2u32, 8u32, 16u32);
+        let (cell_w, cell_h) = (LABEL_PAGE_W as u32 * scale, LABEL_PAGE_H as u32 * scale);
+        let width = margin * 2 + cell_w;
+        let height = margin * 2 + labels.len() as u32 * cell_h + (labels.len() as u32 - 1) * gap;
+
+        let pages: Vec<Bitmap> = labels.iter().copied().map(label_page).collect();
+        for (theme, page) in labels.iter().zip(&pages) {
+            assert_eq!((page.width, page.height), (LABEL_PAGE_W, LABEL_PAGE_H), "{} is not a 240 × 112 page", theme.id());
+            assert!(inked(page) > 400, "{} rendered blank", theme.id());
+        }
+
+        let sheet = image::GrayImage::from_fn(width, height, |x, y| {
+            if x < margin || x >= margin + cell_w {
+                return image::Luma([224]); // light grey mount around the designs
+            }
+            let rel = y as i64 - margin as i64;
+            if rel < 0 {
+                return image::Luma([224]);
+            }
+            let step = (cell_h + gap) as i64;
+            let (idx, in_cell) = ((rel / step) as usize, rel % step);
+            if idx >= pages.len() || in_cell >= cell_h as i64 {
+                return image::Luma([224]); // the 8-dot gap between two designs
+            }
+            let page = &pages[idx];
+            let sx = ((x - margin) / scale) as usize;
+            let sy = (in_cell as u32 / scale) as usize;
+            image::Luma([if page.get(sx, sy) { 20 } else { 255 }])
+        });
+        sheet.save(format!("{dir}/labels-sheet.png")).unwrap();
     }
 
     #[test]

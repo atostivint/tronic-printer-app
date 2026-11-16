@@ -36,6 +36,12 @@ continue that domain instead of starting from scratch. `files` is the current co
 
 ## Rules
 - Fill `session` as soon as the first worker returns its `sessionID`.
+- **Default worker model since 2026-11-16: `opencode-go/hy4-flash-free` ("HY4 Flash", free, variants
+  none/high).** Chosen by the user. `opencode/hy4-flash-free` is the same model on the other provider.
+  Free ⇒ never reuse a child session; launch a fresh child per task.
+- **The local `bc250` models are off (user's call, 2026-11-16 evening).** Do not launch a `bc250/...`
+  child again tonight, not even as a fallback. If every free model refuses, stop and ask the user
+  instead of reaching for the local box. History: it returned three empty or no-op runs on TP-101.
 - A dead or wrong session: clear the cell and start a new one. Never guess an ID.
 - One active item per domain. Queue the rest in `inbox.md`.
 - Update the row before replying to the user.

@@ -3,8 +3,8 @@
   <rect width="240" height="112" fill="#ffffff"/>
   <defs><clipPath id="inside"><rect x="8" y="8" width="224" height="96"/></clipPath></defs>
   <g clip-path="url(#inside)">
-    <text x="120" y="60" text-anchor="middle" font-family="Arial" font-size="46" font-weight="bold" fill="#000000">{{name}}</text>
+    <text data-fit="8,8,232,104" x="120" y="60" text-anchor="middle" font-family="Arial" font-size="46" font-weight="bold" fill="#000000">{{name}}</text>
   </g>
-  <rect x="88" y="70" width="64" height="2" fill="#000000"/>
-  <text x="120" y="94" text-anchor="middle" font-family="Arial" font-size="17" fill="#000000">{{note}}</text>
+  <rect x="88" y="70" width="64" height="3" fill="#000000"/>
+  <text x="120" y="94" text-anchor="middle" font-family="Arial" font-size="20" fill="#000000">{{note}}</text>
 </svg>

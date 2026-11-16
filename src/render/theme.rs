@@ -1218,6 +1218,9 @@ fn svg_row(what: &str, price: Option<i64>, i: usize) -> String {
 /// band, one row per line of text with the price at the end, and the amount they add up to.
 fn svg_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     let store = ctx.field_or(Theme::Receipt, "store", "FRESH MART");
+    let address = ctx.field_or(Theme::Receipt, "address", "12 Rue du Pain");
+    let date = ctx.field_or(Theme::Receipt, "date", "today");
+    let date = if date == "today" { today() } else { date };
     let mut total = 0;
     let mut rows = String::new();
     for (i, line) in ctx.lines().iter().take(SVG_ROWS).enumerate() {
@@ -1225,7 +1228,12 @@ fn svg_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
         total += price.unwrap_or(0);
         rows.push_str(&svg_row(what.trim(), price, i));
     }
-    let source = svg::RECEIPT.replace("{{store}}", &svg::escape(&store)).replace("{{lines}}", &rows).replace("{{total}}", &money(total));
+    let source = svg::RECEIPT
+        .replace("{{store}}", &svg::escape(&store))
+        .replace("{{address}}", &svg::escape(&address))
+        .replace("{{date}}", &svg::escape(&date))
+        .replace("{{lines}}", &rows)
+        .replace("{{total}}", &money(total));
     let b = svg::render_svg(&source, WIDTH_DOTS as u32, SVG_RECEIPT_H)?;
     // An SVG has no boxes of its own, so the receipt names its writable parts where the drawing
     // puts them: the shop's name in its black band, the item lines under it, the rest of the

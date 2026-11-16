@@ -4,8 +4,8 @@
   <rect width="240" height="112" fill="#ffffff"/>
   <defs><clipPath id="inside"><rect x="8" y="6" width="224" height="58"/></clipPath></defs>
   <g clip-path="url(#inside)">
-    <text x="120" y="56" text-anchor="middle" font-family="Arial" font-size="28" font-weight="bold" fill="#000000">{{name}}</text>
+    <text data-fit="8,6,232,64" x="120" y="52" text-anchor="middle" font-family="Arial" font-size="40" font-weight="bold" fill="#000000">{{name}}</text>
   </g>
   <rect x="0" y="70" width="240" height="30" fill="#000000"/>
-  <text x="120" y="90" text-anchor="middle" font-family="Arial" font-size="16" fill="#ffffff">{{note}}</text>
+  <text x="120" y="90" text-anchor="middle" font-family="Arial" font-size="20" fill="#ffffff">{{note}}</text>
 </svg>
