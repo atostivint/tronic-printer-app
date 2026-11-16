@@ -202,3 +202,23 @@ TP-08, TP-11, TP-13, TP-14, TP-15, TP-17, TP-18, TP-19, TP-22, TP-27, et les lot
 - **TP-104b `fait`, à vérifier** — ticket de caisse : PAID flotte entre TOTAL et le montant, le pied
   passe au-dessus de la dentelure, l'adresse a sa boîte. Reste **TP-104c** : « SELF-CHECKOUT 07 »,
   la ligne de chiffres et « THANK YOU » sont à 10–12 points (1,2–1,5 mm) et se lisent comme des taches.
+
+## Bilan des étiquettes (`b237fc8`)
+- **TP-107 `done`** — test ignoré `label_sheets` dans `src/render/svg.rs` : planche contact des 17
+  étiquettes en orientation de lecture, 240 × 112 à 2×, une colonne. Commande :
+  `THEME_SHEETS=dir` + `test label_sheets -- --ignored` (en PowerShell, passer les args en tableau,
+  sinon le `--` est avalé). C'est l'outil de revue qui manquait.
+- **TP-108a/b `done`** — les 17 SVG : grande ligne 40–52, légende ≥ 20, traits ≥ 3 points, marges 8.
+  Six designs n'avaient aucun dominant (exlibris 24, address 19/18/18, frozen 28, financial 28,
+  soy 30, ticket 30).
+- **TP-110 `done`** — agrandir a fait déborder les mots longs (`SOURDOUGH` → « SOURDOUGI », etc.).
+  `render_svg` lit maintenant `data-fit="x0,y0,x1,y1"` sur le `<text>`, dessine la ligne seule sur
+  papier blanc, et descend par paliers (1.0, 0.92, 0.85, 0.78, 0.72, plancher 22) jusqu'à ce que
+  l'encre quitte les bords de la boîte. Résultat mesuré : SOURDOUGH 34, Alex Dupont 28,8,
+  SOY SAUCE 31,2, GREEN PEAS 28,8 ; MILK garde ses 46. 419 tests verts, dont 3 sur ces mots.
+- **TP-111 `done` (`f1f0194`)** — `DESIGN.md` a sa section « Stickers » : canevas et unités, planchers
+  de taille, marge 8, trait ≥ 3, une seule décoration, rétrécir plutôt que couper, planche contact.
+- **TP-112 `en cours`** — `danger` : rayures + triangle + FRAGILE + « Do not drop » = quatre niveaux
+  sur 14 mm ; il en reste au plus deux.
+- **Reste à faire après** : rebuild QA (le ticket de caisse n'a pas encore été vu avec ses légendes
+  à 16/14/14), puis `HANDOFF.md`/`run\QA.md` sur la nouvelle build.

@@ -1,23 +1,26 @@
-# Handoff (snapshot of 2026-11-16, after the stage/ink/blue pass)
+# Handoff (snapshot of 2026-11-17, after the sticker fit pass)
 
 Read `AGENTS.md` first (rules, build, code map). This file is the state of the work and the backlog.
 Update it when you finish something; keep it short and true.
 
 ## Repository state
-- Branch `feat/fx-revamp`, HEAD `c15e73e`, app copy `v1.2.0 #171`, **416 tests green**.
+- Branch `feat/fx-revamp`, HEAD `34d9ed3`, app copy `v1.2.0 #176`, **419 tests green**.
 - Nothing pushed. The QA copy in `run\` is rebuilt by `.\tools\qa.ps1`.
 - Build from PowerShell via `.\tools\build.ps1`, with your own `CARGO_TARGET_DIR`; one build at a time.
 - Workers run on `opencode-go/hy4-flash-free`; the local `bc250` models are off for tonight by the
   user's request.
 
-### Today's commits (2026-11-16, newest first)
-- `c15e73e` — stage group centred, footer close, case gives way to the stage.
-- `6a309e7` — secondary ink keeps its own colour; faded uses get a floor blend; dark controls get a ring.
-- `b75a3e9` — themed body box keeps 22 pt and clips to its frame.
-- `9793f17` — a fresh install reaches for the first printer the scan finds.
-- `21bb5d4` — open write box uses the ticket's own type size; connected reads blue, not green.
+### Today's commits (2026-11-17, newest first)
+- `34d9ed3` — danger sticker keeps one warning symbol.
+- `b237fc8` — stickers: one big word at 40+, one readable caption, a long word shrinks instead of being cut.
+- `f1f0194` — design doc: what a 14 mm sticker owes the reader.
+- `3eb3621` — the footer gap comes from its helper.
+- `b1d1e6b` — handoff pinned on 171.
+- Previous day (2026-11-16): stage group centred, secondary ink colour, themed body box clipping,
+  fresh-install connect, write-box type size and blue connected reads (`c15e73e`, `6a309e7`, `b75a3e9`,
+  `9793f17`, `21bb5d4`).
 
-## What works (verified by snapshots and tests on 2026-11-16)
+## What works (verified by snapshots and tests through 2026-11-17)
 - Top bar keeps only the brand and the device picker (Device: …); the four modes, the size readout, Options and FX have
   left it. The gallery folds on the left (64 pt rail of four mode tiles + caret when shut, 340 pt panel when open).
 - No translucent card frames. Theme name, coral star, `cm · fit NN%` and the printer's name sit above the scene; under it
@@ -43,11 +46,22 @@ Update it when you finish something; keep it short and true.
   MCP (stdio + HTTP), 7 palettes, Ctrl+P, drag and drop, silly forms blank to write on, `tools/qa.ps1` and the French
   checklist in `run\QA.md`.
 
+### Stickers
+- A sticker is a 30 × 14 mm tag on a 240 × 112 dot page read lying down (1 dot = 0.125 mm). The seventeen
+  templates in `assets/labels/` set the big line at 40–52 and every caption at 20 or none, keep 8 dots of
+  margin and no stroke under 3 dots. Each big `<text>` carries `data-fit="x0,y0,x1,y1"`; `render_svg`
+  (`src/render/svg.rs`) reads that box, draws the line alone on blank paper and steps the font size down
+  (1.0, 0.92, 0.85, 0.78, 0.72; floor 22) until no ink touches the box edge. Measured: SOURDOUGH 34,
+  Alex Dupont 28.8, SOY SAUCE 31.2, GREEN PEAS 28.8, MILK keeps 46.
+- `THEME_SHEETS=dir` + `cargo test label_sheets -- --ignored` writes `labels-sheet.png`: all seventeen at
+  2×, reading orientation. In PowerShell pass the args as an array or `--` gets eaten.
+- The Receipt SVG got back the address, the date row, CASH/CHANGE, the PAID stamp and the torn edge; its
+  small captions went from 10–12 to 14–16 dots (seen on `run\e-theme.png` at `#176`).
+
 ## What is left
-- `stage_foot_gap()` is only used by its test — wire it into `out.gap(...)` to kill the dead-code warning.
-- The Receipt SVG theme dropped the address, CASH/CHANGE, the PAID stamp and the torn edge — being restored under TP-104.
 - Saving a preset from the current settings is decided but not built.
 - `startup_chooser()` still opens the drawer on first launch, which auto-connect has made mostly redundant.
+- Remaining dead-code warnings: `contrast`, `invert`, `NAME`, `sort_printers`.
 
 ## Before starting any item
 1. `git worktree list` and `git branch -a`: the work may already exist on a branch or in a worktree.
