@@ -1703,6 +1703,11 @@ const MACHINE_H: f32 = 290.0;
 const MACHINE_MIN: f32 = 0.5;
 /// The stage's padding round the preview (`stage-frame`), which the machine shares with a ghost.
 const STAGE_PAD: f32 = 18.0;
+/// The room between the stage frame and the footer row. The frame keeps its side and top padding
+/// but none at the bottom, so this gap is the whole space between the printer's foot and its pill
+/// and key. It stays within `STAGE_PAD`: what the stage has left over belongs above the ticket,
+/// where a longer ticket would grow, not between the case and its own controls.
+const STAGE_FOOT_GAP: f32 = 10.0;
 
 /// A label printer gets a scene of its own (`label_stage`): the case turned, the tag coming out of
 /// its slot. A pocket printer keeps its ticket standing out of the slit above the case, so the two
@@ -1979,6 +1984,35 @@ fn preview_w(s: &App) -> f32 {
         .unwrap_or(render::PREVIEW_WIDTH as f32)
 }
 
+/// The group's own frame on the stage: the machine and the ticket are each centred in the stage,
+/// so the wider of the two sets the box whose side pads have to match. The ticket is never made
+/// narrower here — this only names the frame they already occupy.
+fn stage_group_w(machine_w: f32, sheet_w: f32) -> f32 {
+    machine_w.max(sheet_w)
+}
+
+/// Side pads of that frame inside a stage of `stage_w`, measured from the stage frame's outer edge.
+/// Both come from one number, so a narrow stage centres the group exactly as a wide one does.
+fn stage_pads(stage_w: f32, group_w: f32) -> (f32, f32) {
+    let pad = (stage_w - group_w) / 2.0;
+    (pad, pad)
+}
+
+/// How much the printer gives way: the ticket keeps its own `fit` untouched, the case shrinks to
+/// the height it leaves and to the width of the stage (or it would run under the panels with
+/// unequal pads). It never grows past full size or sinks below `MACHINE_MIN`.
+fn machine_scale(room: f32, shown_ticket_h: f32, stage_w: f32) -> f32 {
+    let by_height = ((room - shown_ticket_h) / (MACHINE_H - SLIT_FRONT)).clamp(MACHINE_MIN, 1.0);
+    let by_width = ((stage_w - 2.0 * STAGE_PAD) / MACHINE_W).clamp(MACHINE_MIN, 1.0);
+    by_height.min(by_width)
+}
+
+/// The room between the machine's foot and the footer row. The stage frame ends at the drop zone
+/// (no bottom padding) and the column gap is all that is left, so the pair reads as one group.
+fn stage_foot_gap() -> f32 {
+    STAGE_FOOT_GAP
+}
+
 /// How a ticket is scaled to fit the stage whole, and (for a turned ticket) the scale and height of
 /// the printer-plus-ticket group. Shared by the stage and by the top bar's `fit NN%`, so the two
 /// never disagree.
@@ -2180,7 +2214,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     let k = if turned || side_by_side {
         1.0
     } else if has_paper && room.is_finite() {
-        ((room - shown_ticket_h) / (MACHINE_H - SLIT_FRONT)).clamp(MACHINE_MIN, 1.0)
+        // The ticket's fit is never traded away to close a gap: only the case gives way, and it
+        // gives way to the stage's width as well as to the height the ticket leaves.
+        machine_scale(room, shown_ticket_h, stage_w.unwrap_or(f32::MAX))
     } else {
         1.0
     };
@@ -2188,8 +2224,12 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     let group = if side_by_side {
         label_stage(s, armed, sheet, label_scene_k(drop_h, stage_w, label_pair_w(w_px)))
     } else {
+        // The group's own frame, not the stage's full width: `drop_zone`'s `items_center` then gives
+        // it a left pad equal to its right one for a plain ticket, a long one and a turned label.
+        let group_w = stage_group_w(MACHINE_W * k, w_px * fit);
         let pocket = col()
             .key("stage-group")
+            .w(group_w)
             .child(at_machine(printer_body(s, armed), k))
             .child(
                 col()
@@ -2204,7 +2244,12 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
         if turned {
             pocket.w(MACHINE_W).h(frame_h).scale(group_k).rotate(-std::f32::consts::FRAC_PI_2)
         } else {
-            pocket.w_full().h_full().scale(1.0).rotate(0.0)
+            // `h_full` keeps the group's foot pinned to the drop zone: the room the stage has left
+            // over stays above the ticket, never between the case and the footer. The pad comes from
+            // `stage_pads` rather than from a fixed inset, so the frame is centred for real — first
+            // frame (no layout yet) falls back to the stage's own padding.
+            let (left, _) = stage_pads(stage_w.unwrap_or(group_w + 2.0 * STAGE_PAD), group_w);
+            pocket.h_full().self_start().ml((left - STAGE_PAD).max(0.0)).scale(1.0).rotate(0.0)
         }
     };
     let mut drop_zone = col()
@@ -2306,6 +2351,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
         .min_w(0.0)
         .min_h(0.0)
         .padding(18.0)
+        // No bottom padding: the drop zone reaches the frame's bottom edge, so the printer's foot
+        // and the footer below it read as one group instead of two scenes in a tall stage.
+        .pb(0.0)
         .gap(12.0)
         .items_center();
     // No frame of its own: the page is the panel now. Only a drag over the stage lights the coral
@@ -2322,7 +2370,7 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     // `min_w(0.0)`: the scene is the row's soft child. Without it its min width is its content's —
     // the 600 pt printer case, the turned label pair — and the row, which cannot shrink the three
     // fixed columns, grew past the window and had the settings column clipped at its right edge.
-    let mut out = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).gap(10.0).child(stage);
+    let mut out = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).gap(STAGE_FOOT_GAP).child(stage);
     if !side_by_side {
         out = out.child(print_footer(s));
     }
@@ -2524,6 +2572,32 @@ mod tests {
         let row_of_three = 3.0 * THEME_W + 2.0 * 10.0;
         assert!(row_of_three <= SIDE_PANEL_W - 2.0 * PAD, "three thumbnails do not fit the galleries column");
         assert!(row_of_three > SETTINGS_PANEL_W - 2.0 * PAD, "the wider column buys nothing");
+    }
+
+    #[test]
+    fn the_group_is_centred_and_its_footer_stays_close() {
+        // The group's frame is the wider of the machine and the ticket. One pad is computed for both
+        // sides, so no ticket drifts towards a panel on a wide stage or a narrow one. The machine
+        // gives way to the stage's width; the ticket's fit is never part of that trade.
+        let group = |stage_w: f32, sheet_w: f32| stage_group_w(MACHINE_W * machine_scale(700.0, 252.0, stage_w), sheet_w);
+        for (stage_w, sheet_w) in [(1096.0, 464.0), (527.0, 464.0), (1096.0, 520.0), (527.0, 520.0)] {
+            let group_w = group(stage_w, sheet_w);
+            let (left, right) = stage_pads(stage_w, group_w);
+            assert!((left - right).abs() <= 2.0, "{stage_w}: {left} pt left, {right} pt right");
+            assert!(left >= 0.0 && right >= 0.0, "{stage_w}: the frame {group_w} runs off the stage");
+            assert!((left + group_w + right - stage_w).abs() < 1e-3, "the pads do not add up at {stage_w}");
+        }
+        // A turned label's pair is the frame in that scene; the same rule centres it.
+        let pair_w = label_pair_w(252.0);
+        let (left, right) = stage_pads(527.0, pair_w * label_scene_k(Some(700.0), Some(527.0), pair_w));
+        assert!((left - right).abs() <= 2.0, "the label pair is off centre: {left}, {right}");
+        assert_eq!(machine_scale(700.0, 252.0, 1096.0), 1.0, "a wide stage shows the case whole");
+        let k = machine_scale(700.0, 252.0, 527.0);
+        assert!(k < 1.0 && k >= MACHINE_MIN, "a narrow stage must shrink the case: {k}");
+        assert!(MACHINE_W * k <= 527.0 - 2.0 * STAGE_PAD + 1e-3, "the case runs off the narrow stage");
+        // The printer's foot is the frame's bottom edge: only the column gap lies between it and
+        // the footer. Leftover height belongs above the ticket, never here.
+        assert!(stage_foot_gap() <= STAGE_PAD, "the footer is {} pt below the case", stage_foot_gap());
     }
 
     #[test]
