@@ -2370,7 +2370,7 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     // `min_w(0.0)`: the scene is the row's soft child. Without it its min width is its content's —
     // the 600 pt printer case, the turned label pair — and the row, which cannot shrink the three
     // fixed columns, grew past the window and had the settings column clipped at its right edge.
-    let mut out = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).gap(STAGE_FOOT_GAP).child(stage);
+    let mut out = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).gap(stage_foot_gap()).child(stage);
     if !side_by_side {
         out = out.child(print_footer(s));
     }
