@@ -68,6 +68,11 @@ const DRAWER: f32 = 360.0;
 const COL_W: f32 = DRAWER - 4.0 * PAD;
 /// The gap between two settings of the strip under the paper.
 const STRIP_GAP: f32 = 16.0;
+/// A pictogram chip in the Text settings card: a square paper swatch holding the icon preview.
+/// 28 pt with a 4 pt gap fits eight chips across the settings card's 264 pt inner width, so the
+/// twenty-five chips (none + twenty-four icons) wrap onto four lines instead of running off it.
+const ICON_CHIP: f32 = 28.0;
+const ICON_CHIP_GAP: f32 = 4.0;
 /// The build stamp is a footnote, smaller than any label.
 const STAMP_FONT: rune::TextStyle = rune::TextStyle::new(10.5, 500.0);
 
@@ -446,6 +451,55 @@ fn text_settings(s: &App) -> El {
     out
 }
 
+/// The Text-mode pictogram picker, under the strip in the Theme settings card: a "none" chip then
+/// the twenty-four vendored icons, each a small paper swatch with its preview fitted in. The chosen
+/// one (if any) is lit coral; the icon's name is the tooltip, not a visible caption. A press picks
+/// it at once — `set_icon` touches the app, so the preview rebuilds on the next frame.
+fn pictogram_section(s: &App) -> El {
+    let paper = style::rgb(0xFAF6EC);
+    let chosen = s.icon.trim();
+    let mut tiles = row().w_full().gap(ICON_CHIP_GAP).flex_wrap();
+
+    // The first chip clears the pictogram. A small close cross stands in for the icon preview.
+    let none_on = chosen.is_empty();
+    tiles = tiles.child(
+        el()
+            .key("icon-none")
+            .role("button")
+            .label("No pictogram".to_string())
+            .focusable(true)
+            .size(ICON_CHIP, ICON_CHIP)
+            .radius(6.0)
+            .center()
+            .fill(paper)
+            .border(if none_on { 2.0 } else { 1.0 }, if none_on { coral() } else { ink().alpha(0.12) })
+            .help("No pictogram")
+            .child(icon(&glyphs::CLOSE, 16.0).color(ink()))
+            .on_press(|s: &mut App| s.set_icon("")),
+    );
+
+    for &(name, _) in render::svg::ICONS {
+        let on = chosen == name;
+        let mut chip = el()
+            .key(format!("icon-{name}"))
+            .role("button")
+            .label(name.to_string())
+            .focusable(true)
+            .size(ICON_CHIP, ICON_CHIP)
+            .radius(6.0)
+            .center()
+            .fill(paper)
+            .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { ink().alpha(0.12) })
+            .help(name)
+            .on_press(move |s: &mut App| s.set_icon(name));
+        if let Some(image) = s.icon_thumbs.get(name) {
+            chip = chip.pixels_fit(image.pixels(), SurfaceFit::Fit);
+        }
+        tiles = tiles.child(chip);
+    }
+    col().w_full().gap(ROW_GAP).child(caption("Pictogram")).child(tiles)
+}
+
 /// Thumbnails per row in the gallery, and their size in points.
 const THUMB: f32 = 80.0;
 
@@ -810,7 +864,9 @@ fn terminal_settings(s: &App) -> El {
 /// drawer used, only laid out beside their names instead of in a card.
 fn settings_strip(s: &App) -> El {
     match s.mode {
-        Mode::Text => text_settings(s),
+        // The strip stays exactly where it was; the pictogram chips sit under it in the same card.
+        // The other tabs keep the card they have today.
+        Mode::Text => col().w_full().gap(ROW_GAP).child(text_settings(s)).child(pictogram_section(s)),
         Mode::Image => image_settings(s),
         Mode::Codes => code_settings(s),
         Mode::Terminal => terminal_settings(s),

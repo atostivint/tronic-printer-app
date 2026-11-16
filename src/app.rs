@@ -269,6 +269,9 @@ pub struct App {
     pub print_label_once: bool,
     /// Small pictures of every theme, for the Text tab's gallery.
     pub theme_thumbs: std::collections::HashMap<Theme, Image>,
+    /// Small pictures of the vendored pictograms, for the Text tab's settings card. Keyed by the
+    /// name in [`crate::render::svg::ICONS`], the same key [`App::set_icon`] takes.
+    pub icon_thumbs: BTreeMap<&'static str, Image>,
     /// Themes whose example would not draw: no picture, and no use trying again every frame.
     pub theme_bad: std::collections::HashSet<Theme>,
     /// What the last read of the themes folder gave (how many, and which files were refused).
@@ -380,6 +383,7 @@ impl Default for App {
             mcp_port: TextEdit::new(&crate::mcp_setup::http_port().to_string()),
             print_label_once: false,
             theme_thumbs: Default::default(),
+            icon_thumbs: Default::default(),
             theme_bad: Default::default(),
             theme_report: Default::default(),
             theme_sig: 0,
@@ -1594,9 +1598,30 @@ impl App {
         }
     }
 
+    /// Draw a small picture of every vendored pictogram, once. It goes through the same RGBA path
+    /// as the theme thumbnails, so a snapshot (headless) waits for the decode and shows the icons
+    /// on its first frame. Called from [`App::make_theme_thumbs`], which runs at startup and on the
+    /// first live frames.
+    pub fn make_icon_thumbs(&mut self) {
+        if !self.icon_thumbs.is_empty() {
+            return;
+        }
+        let Some(cache) = &self.images else { return };
+        for &(name, _) in render::svg::ICONS {
+            let Ok(bitmap) = render::svg::icon_bitmap(name, 48) else { continue };
+            let (w, h, rgba) = render::thumb_rgba(&bitmap);
+            let image = cache.rgba(w, h, rgba);
+            if rune::is_headless() {
+                let _ = image.wait();
+            }
+            self.icon_thumbs.insert(name, image);
+        }
+    }
+
     /// Draw the next theme that has no small picture yet (all of them when `all`). True while
     /// some are still missing.
     pub fn make_theme_thumbs(&mut self, all: bool) -> bool {
+        self.make_icon_thumbs();
         let Some(cache) = &self.images else { return false };
         for theme in Theme::all() {
             if self.theme_thumbs.contains_key(&theme) || self.theme_bad.contains(&theme) {
@@ -3270,6 +3295,35 @@ mod tests {
         let mut app = App::default();
         assert!(app.tick_theme_thumbs().is_none());
         assert!(app.theme_thumbs.is_empty());
+        assert!(app.icon_thumbs.is_empty(), "and no pictogram pictures either");
+    }
+
+    #[test]
+    fn every_vendored_pictogram_gets_a_thumbnail() {
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let mut app = App { images: Some(ImageCache::new(waker)), ..App::default() };
+        assert!(app.icon_thumbs.is_empty());
+        app.make_icon_thumbs();
+        assert_eq!(app.icon_thumbs.len(), 24, "one picture per vendored icon");
+        for &(name, _) in render::svg::ICONS {
+            assert!(app.icon_thumbs.contains_key(name), "{name} has a picture");
+        }
+        // Built once: a second call leaves the map alone.
+        let before = app.icon_thumbs.len();
+        app.make_icon_thumbs();
+        assert_eq!(app.icon_thumbs.len(), before);
+    }
+
+    #[test]
+    fn setting_then_clearing_the_icon_leaves_it_empty_and_touches_the_app() {
+        let mut app = App::default();
+        assert!(app.icon.is_empty());
+        app.set_icon("heart-fill");
+        assert_eq!(app.icon, "heart-fill");
+        app.dirty = false;
+        app.set_icon("");
+        assert!(app.icon.is_empty(), "the pictogram was removed");
+        assert!(app.dirty, "changing it asks for a redraw");
     }
 
     #[test]
