@@ -51,6 +51,18 @@ pub struct IconPlacement {
     pub y: i32,
 }
 
+/// One pictogram being dragged on the preview. Rune's `Drag.dx/dy` is the pointer's *total*
+/// travel since the press, not the per-frame step, so the placement's start is kept and every
+/// move sets an absolute position from it instead of adding the travel again and again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IconDrag {
+    pub index: usize,
+    pub x0: i32,
+    pub y0: i32,
+    pub dx0: f32,
+    pub dy0: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Text,
@@ -254,6 +266,9 @@ pub struct App {
     /// Every pictogram drawn on the pocket ticket, in the order they were picked. Each is ORed
     /// where it sits, so several can overlap. Labels and blank sheets receive none of them.
     pub placements: Vec<IconPlacement>,
+    /// The pictogram currently being dragged, with the position and pointer travel it started
+    /// from. `None` when no drag is active.
+    pub icon_drag: Option<IconDrag>,
     /// What is written in the form's boxes, by field key. Keyed, not positional: a theme reloaded
     /// under the form cannot move a value into another field's box.
     pub theme_edits: BTreeMap<&'static str, TextEdit>,
@@ -384,6 +399,7 @@ impl Default for App {
             theme: Theme::Plain,
             icon: String::new(),
             placements: Vec::new(),
+            icon_drag: None,
             theme_edits: BTreeMap::new(),
             theme_bodies: BTreeMap::new(),
             editing: None,
@@ -650,6 +666,42 @@ impl App {
             p.y = (p.y + dy).max(0);
         }
         self.touch();
+    }
+
+    /// Start dragging the placement at `index`. `dx0`/`dy0` are the pointer's travel at the press
+    /// (normally zero, but given by the view so no hidden state is read). Keeping both the start
+    /// position and the start travel lets every later move set an absolute position.
+    pub fn begin_icon_drag(&mut self, index: usize, dx0: f32, dy0: f32) {
+        self.icon_drag = self.placements.get(index).map(|p| IconDrag {
+            index,
+            x0: p.x,
+            y0: p.y,
+            dx0,
+            dy0,
+        });
+    }
+
+    /// Put the dragged placement where the pointer now says. `dx`/`dy` are the pointer's *total*
+    /// travel since the press and `fit` turns window points into paper dots, so adding them to the
+    /// recorded start keeps the icon under the pointer instead of letting it run away. Clamped
+    /// exactly as [`App::move_icon`] clamps.
+    pub fn drag_icon_to(&mut self, dx: f32, dy: f32, fit: f32) {
+        let Some(drag) = self.icon_drag else { return };
+        // A collapsed stage has no usable scale; ignore the move rather than divide by zero.
+        if fit <= 0.0 {
+            return;
+        }
+        let Some(p) = self.placements.get_mut(drag.index) else { return };
+        let max_x = protocol::WIDTH_DOTS as i32 - ICON_DOTS as i32;
+        p.x = (drag.x0 + ((dx - drag.dx0) / fit) as i32).clamp(0, max_x);
+        p.y = (drag.y0 + ((dy - drag.dy0) / fit) as i32).max(0);
+        self.touch();
+    }
+
+    /// The pointer was released or the gesture was cancelled: forget the drag, so later moves do
+    /// nothing until a new press begins one.
+    pub fn end_icon_drag(&mut self) {
+        self.icon_drag = None;
     }
 
     /// The box a part of the form is written in. Boxes are made when first written on: a theme
@@ -2241,6 +2293,56 @@ mod tests {
         assert_eq!(app.placements[0].x, 0, "x stops at the left edge");
         app.move_icon(0, 0, -10_000);
         assert_eq!(app.placements[0].y, 0, "y never goes above the paper");
+    }
+
+    #[test]
+    fn a_drag_uses_absolute_pointer_travel_so_the_icon_stays_under_the_cursor() {
+        let mut app = tall_plain_app();
+        app.add_icon("star-fill");
+        assert_eq!((app.placements[0].x, app.placements[0].y), (ICON_DEFAULT_X, ICON_DEFAULT_Y));
+        app.dirty = false;
+        app.begin_icon_drag(0, 0.0, 0.0);
+        // Rune reports total travel since the press, so these frames repeat the whole 10/20/30
+        // points. An incremental move would land at 24 + 10 + 20 + 30 = 84.
+        for travel in [10.0_f32, 20.0, 30.0] {
+            app.drag_icon_to(travel, travel, 1.0);
+        }
+        assert_eq!((app.placements[0].x, app.placements[0].y), (54, 54));
+        assert!(app.dirty, "a move asks for a redraw");
+        // The same travel again changes nothing: no fresh offset is added on each frame.
+        app.drag_icon_to(30.0, 30.0, 1.0);
+        assert_eq!((app.placements[0].x, app.placements[0].y), (54, 54));
+        // Letting go ends the drag: later travel reports cannot move the icon or touch the app.
+        app.end_icon_drag();
+        app.dirty = false;
+        app.drag_icon_to(100.0, 100.0, 1.0);
+        assert_eq!((app.placements[0].x, app.placements[0].y), (54, 54));
+        assert!(!app.dirty, "and nothing after the release touches the app");
+    }
+
+    #[test]
+    fn an_icon_drag_turns_pointer_points_into_paper_dots_at_the_stage_fit() {
+        let mut app = tall_plain_app();
+        app.add_icon("star-fill");
+        let fit = 0.87_f32;
+        app.begin_icon_drag(0, 0.0, 0.0);
+        for travel in [10.0_f32, 20.0, 30.0] {
+            app.drag_icon_to(travel, 0.0, fit);
+        }
+        // 30 / 0.87 = 34.48..., so the box sits at 24 + 34, not 24 + 30.
+        assert_eq!(app.placements[0].x, ICON_DEFAULT_X + (30.0_f32 / fit) as i32);
+        assert_eq!(app.placements[0].x, 58);
+        app.drag_icon_to(30.0, 0.0, fit);
+        assert_eq!(app.placements[0].x, 58, "a repeated travel is still absolute");
+        // A press that reports travel already under way subtracts it, so the icon does not jump.
+        app.end_icon_drag();
+        app.begin_icon_drag(0, 10.0, 0.0);
+        app.drag_icon_to(20.0, 0.0, 1.0);
+        assert_eq!(app.placements[0].x, 68, "only the travel since the press counts");
+        // Clamped the same way as a programmatic move.
+        app.drag_icon_to(10_000.0, -10_000.0, 1.0);
+        assert_eq!(app.placements[0].x, protocol::WIDTH_DOTS as i32 - ICON_DOTS as i32);
+        assert_eq!(app.placements[0].y, 0);
     }
 
     #[test]

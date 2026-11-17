@@ -2183,6 +2183,10 @@ fn stage_fit(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> (f32, f32, f
     // the stage's width divided by that scale, and the ticket gets what the printer leaves.
     let group_k = if turned && room.is_finite() { (room / MACHINE_W).clamp(0.3, 1.0) } else { 1.0 };
     let frame_h = stage_w.map_or(MACHINE_W * 2.0, |w| (w - 36.0) / group_k);
+    // Cap the ticket's display scale by the stage's width too, so the whole paper fits
+    // horizontally instead of running past the stage's right padding. Floored at each branch's
+    // existing minimum, so a narrow stage never shrinks the sheet below what it already did.
+    let width_cap = stage_w.map(|w| (w - 2.0 * STAGE_PAD) / preview_w(s).max(1.0));
     let fit = if turned {
         // A turned ticket lies across the frame: its length (`full * fit`) must fit the window
         // the printer leaves above the slit. Once the group is turned, its first edge must also
@@ -2193,9 +2197,17 @@ fn stage_fit(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> (f32, f32, f
         let ticket_floor = MACHINE_H - SLIT_FRONT;
         let window = (frame_h - ticket_floor - 24.0)
             .min(frame_h / 2.0 + MACHINE_W / 2.0 - ticket_floor);
-        (window / ticket_h.max(1.0)).clamp(0.25, 1.0)
+        let height_fit = (window / ticket_h.max(1.0)).clamp(0.25, 1.0);
+        match width_cap {
+            Some(wc) => height_fit.min(wc.max(0.25)).clamp(0.25, 1.0),
+            None => height_fit,
+        }
     } else if has_paper && room.is_finite() && s.editing.is_none() {
-        ((room - printer_min).max(160.0) / ticket_h.max(1.0)).clamp(0.45, 1.0)
+        let height_fit = ((room - printer_min).max(160.0) / ticket_h.max(1.0)).clamp(0.45, 1.0);
+        match width_cap {
+            Some(wc) => height_fit.min(wc.max(0.45)).clamp(0.45, 1.0),
+            None => height_fit,
+        }
     } else {
         1.0
     };
@@ -3194,5 +3206,179 @@ mod tests {
     fn the_stage_favourite_star_describes_its_action() {
         assert_eq!(fav_label(true), "Remove from favourites");
         assert_eq!(fav_label(false), "Add to favourites");
+    }
+
+    // ---- TP-147: whole-scene layout at several window widths --------------------
+    //
+    // The tests above check one pure helper at a time. They all passed while a narrow
+    // window still showed a broken scene: a tiny sheet, spilled text and a chip over
+    // the paper, with the right column untouched. The helpers never described the
+    // *composition*. Rune's public headless `Runtime` builds the real element tree
+    // without a window, and `Runtime::elements()` reports the boxes it actually laid
+    // out (`ElementInfo::rect`, in window points). These tests measure that tree at
+    // three widths and assert the invariants a human sees.
+    use std::collections::BTreeMap;
+
+    /// Build one scene at one window width and return (key -> rect) plus every rect.
+    /// The `stage-frame` width the helpers read comes from `cx.layout_with`, which
+    /// answers from the previous frame, so force a few full commits before measuring.
+    fn measured_scene(width: f32, setup: impl FnOnce(&mut App)) -> (BTreeMap<String, [f32; 4]>, Vec<[f32; 4]>) {
+        let mut app = App::default();
+        // Headless frames never wake a shell; a no-op waker lets `refresh` make a preview.
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        app.images = Some(rune::ImageCache::new(waker));
+        setup(&mut app);
+        let mut rt = rune::Runtime::new(app, view, (width, 940.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        let mut named = BTreeMap::new();
+        let mut all = Vec::new();
+        for e in rt.elements() {
+            all.push(e.rect);
+            if let Some(key) = e.key {
+                named.entry(key).or_insert(e.rect);
+            }
+        }
+        (named, all)
+    }
+
+    /// The three widths a real window can actually take: the app's 1140 pt minimum
+    /// (`main.rs`, `AppSpec.min_size`, applied as winit `min_inner_size`) and two wider
+    /// ones. 900 pt is deliberately absent: a restored or tiled window still cannot go
+    /// below the minimum, so measuring there tested a state the shipped app never shows.
+    /// Height is fixed so only width varies.
+    const SCENE_WIDTHS: [f32; 3] = [1140.0, 1280.0, 1600.0];
+
+    fn scene_text(s: &mut App) {
+        s.drawer_open = false;
+    }
+
+    fn scene_form(s: &mut App) {
+        s.drawer_open = true;
+        s.set_theme(render::Theme::Complaint);
+        s.text = rune::TextEdit::new("The coffee machine ate my coin and gave me nothing.");
+        s.refresh();
+    }
+
+    fn scene_receipt_icon(s: &mut App) {
+        s.drawer_open = false;
+        s.set_theme(render::Theme::Receipt);
+        s.text = rune::TextEdit::new("");
+        s.add_icon("heart-fill");
+        s.add_icon("star-fill");
+        s.refresh();
+    }
+
+    fn scene_at(width: f32, setup: fn(&mut App)) -> (BTreeMap<String, [f32; 4]>, Vec<[f32; 4]>) {
+        measured_scene(width, setup)
+    }
+
+    /// `rect` is [x, y, w, h]: every part must be finite and a width/height non-negative.
+    fn assert_finite(label: &str, r: [f32; 4]) {
+        for (i, v) in r.iter().enumerate() {
+            assert!(v.is_finite(), "{label}: rect[{i}] = {v} (NaN/infinite)");
+        }
+        assert!(r[2] >= -0.5 && r[3] >= -0.5, "{label}: negative size {:?}", r);
+    }
+
+    #[test]
+    fn no_element_has_a_nan_or_negative_box_at_any_width() {
+        // A single NaN in a scale or a pad silently drops an element from the layout.
+        for width in SCENE_WIDTHS {
+            for (scene, setup) in [("text", scene_text as fn(&mut App)), ("form", scene_form as fn(&mut App)), ("receipt-icon", scene_receipt_icon as fn(&mut App))] {
+                let (_, all) = scene_at(width, setup);
+                assert!(!all.is_empty(), "{scene} @{width}: the tree has no elements");
+                for r in all {
+                    assert_finite(&format!("{scene} @{width}"), r);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_stage_and_its_paper_fit_the_columns_at_every_width() {
+        for width in SCENE_WIDTHS {
+            for (scene, setup) in [("text", scene_text as fn(&mut App)), ("form", scene_form as fn(&mut App)), ("receipt-icon", scene_receipt_icon as fn(&mut App))] {
+                let (named, _) = scene_at(width, setup);
+                let stage = *named.get("stage-frame").unwrap_or_else(|| panic!("{scene} @{width}: no stage-frame"));
+                assert!(stage[2] > 0.0 && stage[3] > 0.0, "{scene} @{width}: the stage has no room: {:?}", stage);
+                // The stage must not cross the fixed right column.
+                if let Some(&right) = named.get("right-panels") {
+                    assert!(stage[0] + stage[2] <= right[0] + 1.0, "{scene} @{width}: the stage ({:?}) crosses the right column ({:?})", stage, right);
+                }
+                // The sheet, when there is one, sits wholly inside the stage.
+                if let Some(&paper) = named.get("paper") {
+                    assert!(paper[0] >= stage[0] - 1.0 && paper[0] + paper[2] <= stage[0] + stage[2] + 1.0,
+                        "{scene} @{width}: the paper {:?} runs outside the stage {:?}", paper, stage);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_gallery_never_overlaps_the_stage() {
+        for width in SCENE_WIDTHS {
+            // The form scene opens the drawer; that is the tightest layout.
+            let (named, _) = scene_at(width, scene_form);
+            let stage = *named.get("stage-frame").expect("a form has a stage");
+            let drawer = *named.get("themes-panel").unwrap_or_else(|| panic!("@{width}: drawer open but no gallery panel"));
+            assert!(drawer[0] + drawer[2] <= stage[0] + 1.0,
+                "@{width}: the gallery {:?} overlaps the stage {:?}", drawer, stage);
+        }
+    }
+
+    #[test]
+    fn the_pictogram_viewport_is_three_lines_and_its_chips_fit_the_card() {
+        // The picker lives in Text mode. A fixed 80 pt viewport must not grow with the
+        // number of icons, and its wrapped chip rows must stay inside the card.
+        let lines = ICON_CHIP * 3.0 + ICON_CHIP_GAP * 2.0;
+        assert_eq!(lines, 80.0, "three lines of chips are 80 pt");
+        for width in SCENE_WIDTHS {
+            let (named, _) = scene_at(width, scene_receipt_icon);
+            let viewport = *named.get("pictogram-scroll").unwrap_or_else(|| panic!("@{width}: no pictogram picker"));
+            assert!((viewport[3] - lines).abs() <= 1.0, "@{width}: the picker is {} pt tall, expected {lines}", viewport[3]);
+            // True picker chips only: `icon-handle-*` are drag handles drawn on the
+            // paper, and `icon-none` is the special "remove all" chip. Neither is
+            // a wrapped picker chip.
+            let chips: Vec<(&String, [f32; 4])> = named.iter().filter(|(k, _)| k.starts_with("icon-") && !k.starts_with("icon-handle-") && !k.starts_with("icon-none")).map(|(k, r)| (k, *r)).collect();
+            assert!(!chips.is_empty(), "@{width}: no pictogram chips were drawn");
+            // Chips scrolled below the 80 pt window are legitimately outside it; only
+            // those whose rect intersects the viewport must sit inside it.
+            let intersects = |chip: [f32; 4]| {
+                chip[0] < viewport[0] + viewport[2] && chip[0] + chip[2] > viewport[0]
+                    && chip[1] < viewport[1] + viewport[3] && chip[1] + chip[3] > viewport[1]
+            };
+            let mut visible = 0usize;
+            for (key, chip) in &chips {
+                assert_finite(&format!("chip @{width}"), *chip);
+                // No chip may be wider than the card that holds the picker.
+                assert!(chip[2] <= viewport[2] + 1.0, "@{width}: chip {key} is wider than the card: {:?}", chip);
+                if intersects(*chip) {
+                    visible += 1;
+                    assert!(chip[0] >= viewport[0] - 1.0 && chip[0] + chip[2] <= viewport[0] + viewport[2] + 1.0,
+                        "@{width}: a chip {:?} leaves the picker {:?}", chip, viewport);
+                    assert!(chip[1] >= viewport[1] - 1.0 && chip[1] + chip[3] <= viewport[1] + viewport[3] + 1.0,
+                        "@{width}: a chip {:?} leaves the picker {:?}", chip, viewport);
+                }
+            }
+            // At least one full row of nine chips must be visible.
+            assert!(visible >= 9, "@{width}: only {visible} chips visible, expected at least one full row of nine");
+        }
+    }
+
+    #[test]
+    fn the_footer_fits_the_stage_and_stays_below_the_printer() {
+        for width in SCENE_WIDTHS {
+            let (named, _) = scene_at(width, scene_text);
+            let stage = *named.get("stage-frame").expect("a text stage");
+            let footer = *named.get("stage-footer").unwrap_or_else(|| panic!("@{width}: no footer row"));
+            assert!(footer[2] <= stage[2] + 1.0, "@{width}: footer {:?} is wider than the stage {:?}", footer, stage);
+            if let Some(&group) = named.get("stage-group") {
+                assert!(footer[1] >= group[1] + group[3] - 1.0,
+                    "@{width}: the footer {:?} sits on the printer {:?}", footer, group);
+            }
+        }
     }
 }

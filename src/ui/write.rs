@@ -99,11 +99,21 @@ pub(crate) fn icon_layer(s: &App, full: f32, fit: f32) -> El {
                 .border(1.5, coral().alpha(0.18))
                 .hover(coral().alpha(0.9))
                 .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
-                    // A still pointer fires Move every frame with a zero delta: no state change and
-                    // no repaint then, so dragging one icon does not redraw the whole ticket.
-                    if d.phase == Phase::Move && (d.dx != 0.0 || d.dy != 0.0) {
-                        s.move_icon(index, (d.dx / fit) as i32, (d.dy / fit) as i32);
-                        tx.instant();
+                    if d.cancelled() {
+                        s.end_icon_drag();
+                        return;
+                    }
+                    match d.phase {
+                        Phase::Down => s.begin_icon_drag(index, d.dx, d.dy),
+                        // A still pointer fires Move every frame with a zero delta: no state change
+                        // and no repaint then, so dragging one icon does not redraw the whole ticket.
+                        Phase::Move if d.dx != 0.0 || d.dy != 0.0 => {
+                            // `dx`/`dy` are total travel since the press, not a per-frame step.
+                            s.drag_icon_to(d.dx, d.dy, fit);
+                            tx.instant();
+                        }
+                        Phase::Up => s.end_icon_drag(),
+                        _ => {}
                     }
                 }),
         );
