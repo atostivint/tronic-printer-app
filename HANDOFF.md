@@ -4,7 +4,7 @@ Read `AGENTS.md` first (rules, build, code map). This file is the state of the w
 Update it when you finish something; keep it short and true.
 
 ## Repository state
-- Branch `feat/fx-revamp`, HEAD `0ac5186`, app copy `v1.2.0 #191`,
+- Branch `feat/fx-revamp`, HEAD `72701a4`, app copy `v1.2.0 #195`,
   **435 tests green**.
 - Nothing pushed. The QA copy in `run\` is rebuilt by `.\tools\qa.ps1`.
 - Build from PowerShell via `.\tools\build.ps1`, with your own `CARGO_TARGET_DIR`; one build at a time.
@@ -56,6 +56,9 @@ Update it when you finish something; keep it short and true.
   Alex Dupont 28.8, SOY SAUCE 31.2, GREEN PEAS 28.8, MILK keeps 46.
 - `THEME_SHEETS=dir` + `cargo test label_sheets -- --ignored` writes `labels-sheet.png`: all seventeen at
   2×, reading orientation. In PowerShell pass the args as an array or `--` gets eaten.
+- The same tool writes `labels-sheet-1x.png` at real size (one dot = one pixel, die-cut masked). Judging at
+  1:1 caught two defects the 2× sheet hid: SOURDOUGH nearly touched the jar's edges (safe box tightened,
+  now 31.2 dots) and GREEN PEAS touched the oval (one more shrink step, `FIT_SCALES` ends at 0.65, now 26 dots).
 - The Receipt SVG got back the address, the date row, CASH/CHANGE, the PAID stamp and the torn edge; its
   small captions went from 10–12 to 14–16 dots (seen on `run\e-theme.png` at `#176`).
 
@@ -84,6 +87,12 @@ Update it when you finish something; keep it short and true.
 - Golden-table audit: 18 hashes deliberately moved (the receipt and the seventeen `label-*` designs), the
   other 44 themes unchanged and still matching — the coupon and the fridge among the unchanged; the comment
   says the table was audited, not pasted.
+- The shelf grew to 42 icons: the 24 originals plus a silly set (faces, cake, cookie, fried egg, controller,
+  dice, thumb, piggy bank, rocket, fire, lightning, bug, robot, headphones). `dice-5-fill` was refused at
+  81.2 % ink and swapped for the outline `dice-5` at 35.2 %.
+- The picker viewport is fixed at three lines (80 pt) and scrolls through all 43 chips; the chosen one is
+  promoted to the front so its coral border stays visible, and a `SCROLL FOR MORE ⌄` caption in the palette's
+  secondary ink tells the user there is more.
 
 ## What is left
 - Saving a preset from the current settings is decided but not built.
