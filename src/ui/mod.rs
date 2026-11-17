@@ -69,9 +69,10 @@ const COL_W: f32 = DRAWER - 4.0 * PAD;
 /// The gap between two settings of the strip under the paper.
 const STRIP_GAP: f32 = 16.0;
 /// A pictogram chip in the Text settings card: a square paper swatch holding the icon preview.
-/// 28 pt with a 4 pt gap fits eight chips across the settings card's 264 pt inner width, so the
-/// twenty-five chips (none + twenty-four icons) wrap onto four lines instead of running off it.
-const ICON_CHIP: f32 = 28.0;
+/// 24 pt with a 4 pt gap fits nine chips across the settings card's 264 pt inner width
+/// (9 × 24 + 8 × 4 = 248), so the twenty-five chips (none + twenty-four icons) wrap onto three
+/// lines (9 / 9 / 7) instead of four — the fourth row used to be clipped by the bottom of the card.
+const ICON_CHIP: f32 = 24.0;
 const ICON_CHIP_GAP: f32 = 4.0;
 /// The build stamp is a footnote, smaller than any label.
 const STAMP_FONT: rune::TextStyle = rune::TextStyle::new(10.5, 500.0);
@@ -474,7 +475,9 @@ fn pictogram_section(s: &App) -> El {
             .fill(paper)
             .border(if none_on { 2.0 } else { 1.0 }, if none_on { coral() } else { ink().alpha(0.12) })
             .help("No pictogram")
-            .child(icon(&glyphs::CLOSE, 16.0).color(ink()))
+            // Paper swatch: draw with the paper kit's own ink, which is dark in every palette.
+            // `ink()` is white in the default palette and vanished against the cream fill.
+            .child(icon(&glyphs::CLOSE, 16.0).color(style::paper_kit().c.text_base))
             .on_press(|s: &mut App| s.set_icon("")),
     );
 
@@ -493,7 +496,14 @@ fn pictogram_section(s: &App) -> El {
             .help(name)
             .on_press(move |s: &mut App| s.set_icon(name));
         if let Some(image) = s.icon_thumbs.get(name) {
-            chip = chip.pixels_fit(image.pixels(), SurfaceFit::Fit);
+            // Fit the preview inside a square inset of the paper swatch. Painting the pixels on
+            // the chip itself cropped a wide glyph at the swatch's edge; a centred child keeps the
+            // picture, the paper fill underneath and the chip's border, press and tooltip intact.
+            chip = chip.child(
+                el()
+                    .size(ICON_CHIP - 4.0, ICON_CHIP - 4.0)
+                    .pixels_fit(image.pixels(), SurfaceFit::Fit),
+            );
         }
         tiles = tiles.child(chip);
     }

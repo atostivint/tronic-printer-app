@@ -203,6 +203,24 @@ TP-08, TP-11, TP-13, TP-14, TP-15, TP-17, TP-18, TP-19, TP-22, TP-27, et les lot
   passe au-dessus de la dentelure, l'adresse a sa boîte. Reste **TP-104c** : « SELF-CHECKOUT 07 »,
   la ligne de chiffres et « THANK YOU » sont à 10–12 points (1,2–1,5 mm) et se lisent comme des taches.
 
+## Pictogrammes sur les tickets (2026-11-17, suite)
+- **Décision utilisateur** : réutiliser un jeu existant, pas inventer. `assets/icons/` porte 24 SVG de
+  **Bootstrap Icons** (MIT, `LICENSE` incluse, variantes pleines). Six ont été échangées pour passer
+  la porte d'encre 8–70 % en 1 bit (`arrow-right` → `arrow-right-circle`, `book-fill` → `book-half`,
+  `clock-fill`/`check-circle-fill`/`emoji-smile-fill`/`x-circle-fill` → variantes cerclées).
+- **Correction de fond** : la ligne « aucun glyphe Unicode comme icône » de `DESIGN.md` venait de moi,
+  pas de l'utilisateur. Remplacée : icônes d'interface depuis `rune_kit`, icônes imprimées depuis
+  `assets/icons/`, une fonte système n'étant qu'un secours.
+- **Moteur** : `svg::ICONS` (24 paires `include_str!`), `icon_bitmap(name, dots)` (8–128 points, erreur
+  propre), `Page::icon(name, dots)` centré entre les marges. **426 tests** puis 428.
+- **Emplacement libre** : clé `_icon` sur tous les tickets de poche — une ligne de 40 points sous le
+  ticket, 4 points d'air, jamais sur l'encre ; rien sur étiquettes, Image, Codes, feuille blanche.
+- **UI** : pastilles d'images dans la carte Theme settings (mode Texte) + croix « aucun ». Deux passes
+  de correction : vignettes ajustées dans la pastille (elles étaient rognées), 22 puis 24 points de
+  large pour tenir en trois lignes au lieu de quatre, et la croix repassée en encre papier (elle était
+  blanche sur crème, donc invisible).
+- **Reste** : les cases déclarées par thème (reçu près du TOTAL, coupon près du titre) ; et l'inspiration
+  à reprendre des captures de l'utilisateur, qu'il doit ré-envoyer (elles ont été perdues à la compaction).
 ## Bilan des étiquettes (`b237fc8`)
 - **TP-107 `done`** — test ignoré `label_sheets` dans `src/render/svg.rs` : planche contact des 17
   étiquettes en orientation de lecture, 240 × 112 à 2×, une colonne. Commande :
