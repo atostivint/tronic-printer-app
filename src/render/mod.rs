@@ -242,6 +242,27 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
 }
 
+/// Paper and ink, as RGB channels, shared by the gallery thumbnails and the pictogram pictures.
+const THUMB_PAPER: [f32; 3] = [250.0, 246.0, 236.0];
+const THUMB_INK: [f32; 3] = [27.0, 22.0, 32.0];
+
+/// Turn a grid of ink coverage (0 = paper, 1 = ink) into RGBA pixels in the gallery's colours.
+/// `covered(x, y)` gives the ink fraction at pixel `(x, y)`; the caller supplies the picture size,
+/// so a halved thumbnail and a 1:1 pictogram share this one pixel loop.
+fn covered_rgba(w: usize, h: usize, mut covered: impl FnMut(usize, usize) -> f32) -> (u32, u32, Vec<u8>) {
+    let mut out = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let c = covered(x, y);
+            for channel in 0..3 {
+                out.push((THUMB_PAPER[channel] + (THUMB_INK[channel] - THUMB_PAPER[channel]) * c) as u8);
+            }
+            out.push(255);
+        }
+    }
+    (w as u32, h as u32, out)
+}
+
 /// A small picture of a ticket for a gallery: every 2 x 2 dots become one pixel, shaded by how
 /// much of it is ink. The picture takes the bitmap's real width, so a pocket ticket gives 192
 /// pixels across. A label leaves the head at 112 × 240 but is read lying down, so its picture is
@@ -258,18 +279,19 @@ pub fn thumb_rgba(bitmap: &Bitmap) -> (u32, u32, Vec<u8>) {
 /// The halving, shading part of [`thumb_rgba`], on a page already lying the right way.
 fn thumb_of(bitmap: &Bitmap) -> (u32, u32, Vec<u8>) {
     let (w, h) = (bitmap.width / 2, bitmap.height.div_ceil(2).max(1));
-    let (paper, ink) = ([250.0f32, 246.0, 236.0], [27.0f32, 22.0, 32.0]);
-    let mut out = Vec::with_capacity(w * h * 4);
-    for y in 0..h {
-        for x in 0..w {
-            let covered = (0..4).filter(|k| bitmap.get(x * 2 + k % 2, y * 2 + k / 2)).count() as f32 / 4.0;
-            for c in 0..3 {
-                out.push((paper[c] + (ink[c] - paper[c]) * covered) as u8);
-            }
-            out.push(255);
-        }
-    }
-    (w as u32, h as u32, out)
+    covered_rgba(w, h, |x, y| {
+        (0..4).filter(|k| bitmap.get(x * 2 + k % 2, y * 2 + k / 2)).count() as f32 / 4.0
+    })
+}
+
+/// A pictogram as a crisp RGBA picture, one bitmap dot to one texture pixel, in the gallery's
+/// paper/ink colours. Unlike [`thumb_rgba`] it never turns the bitmap (a pictogram prints the way
+/// it is drawn, so a rotated arrow would be wrong) and never halves it (a 48-dot icon keeps all
+/// 48 pixels of its detail for the picker to scale down). It shares the pixel loop with
+/// [`thumb_of`], using one dot instead of a 2 x 2 block per pixel.
+pub fn icon_rgba(bitmap: &Bitmap) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (bitmap.width, bitmap.height.max(1));
+    covered_rgba(w, h, |x, y| if bitmap.get(x, y) { 1.0 } else { 0.0 })
 }
 
 /// Blank paper each side of the 48 mm the head prints: the roll is 58 mm (464 dots) wide.
@@ -331,6 +353,22 @@ mod tests {
         assert!(px[0] < 60, "a fully inked square is dark");
         assert!(px[4] > 100 && px[4] < 230, "a quarter-inked one is a light grey");
         assert!(px[(WIDTH_DOTS / 2) * 4] > 240, "a blank one is paper");
+    }
+
+    #[test]
+    fn an_icon_picture_is_one_to_one_with_the_bitmap() {
+        // The picker's pictograms must keep their orientation and every dot: a 32-dot
+        // arrow-right-circle stays a 32-pixel right arrow. A quarter turn would point it up, and
+        // halving would make it 16 pixels across; either would fail the full-grid check below.
+        let bitmap = svg::icon_bitmap("arrow-right-circle", 32).expect("the icon draws");
+        let (w, h, px) = icon_rgba(&bitmap);
+        assert_eq!((w as usize, h as usize), (32, 32), "one texture pixel per dot, no halving");
+        let dark = |x: usize, y: usize| px[(y * w as usize + x) * 4] < 100;
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                assert_eq!(dark(x, y), bitmap.get(x, y), "pixel ({x}, {y}) is ink exactly where the bitmap is");
+            }
+        }
     }
 
     #[test]

@@ -1609,7 +1609,7 @@ impl App {
         let Some(cache) = &self.images else { return };
         for &(name, _) in render::svg::ICONS {
             let Ok(bitmap) = render::svg::icon_bitmap(name, 48) else { continue };
-            let (w, h, rgba) = render::thumb_rgba(&bitmap);
+            let (w, h, rgba) = render::icon_rgba(&bitmap);
             let image = cache.rgba(w, h, rgba);
             if rune::is_headless() {
                 let _ = image.wait();
