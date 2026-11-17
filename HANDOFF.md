@@ -67,15 +67,23 @@ Update it when you finish something; keep it short and true.
 - The reserved field `_icon` gives every pocket ticket one free pictogram: a 40-dot row under the ticket,
   4 dots of air, never over the theme's ink. Nothing on labels, Image, Codes or the blank sheet; an unknown
   name leaves the ticket bit-identical.
+- Themed slots: the receipt (`_icon.receipt`, the 48-dot box beside the PAID stamp), the coupon
+  (`_icon.coupon`, its dashed divider) and the fridge sheet (`_icon.fridge`, its magnet) draw their own
+  pictogram in place of the decoration they already had; a themed ticket does not also get the free `_icon`
+  row (it used to print the same pictogram twice). An empty slot changes nothing: without a pictogram the
+  coupon and the fridge draw exactly what they drew before.
 - Picker in Theme settings (Text mode): a "Pictogram" caption, a "none" cross chip, then the 24 icons as
   24 pt paper swatches holding a 20 pt preview, nine to a line over three lines, the chosen one circled in the
   palette accent, each with its name as a tooltip.
 - Thumbnails use `render::icon_rgba`: one dot to one pixel, no quarter turn. The shared `thumb_rgba` turns
   anything that is not 384 dots wide (label thumbnails must lie down) — that made the arrow point up and the
   music note read as a "C".
-- Snapshot `--scene icon`: a Plain ticket with a heart under it and the picker beside it. Still open: per-theme
-  icon slots (the receipt's near TOTAL, a coupon's near its title) — the free row is the only placement so far;
-  and the inspiration pass on the user's screenshots, which have to be re-sent.
+- Snapshot `--scene icon`: a Plain ticket with a heart under it and the picker beside it. Still open: the
+  user's inspiration pass on their screenshots, which have to be re-sent, and a physical print of a ticket with
+  a pictogram.
+- Golden-table audit: 18 hashes deliberately moved (the receipt and the seventeen `label-*` designs), the
+  other 44 themes unchanged and still matching — the coupon and the fridge among the unchanged; the comment
+  says the table was audited, not pasted.
 
 ## What is left
 - Saving a preset from the current settings is decided but not built.
