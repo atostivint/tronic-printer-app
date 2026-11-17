@@ -4,7 +4,8 @@ Read `AGENTS.md` first (rules, build, code map). This file is the state of the w
 Update it when you finish something; keep it short and true.
 
 ## Repository state
-- Branch `feat/fx-revamp`, HEAD `34d9ed3`, app copy `v1.2.0 #176`, **419 tests green**.
+- Branch `feat/fx-revamp`, HEAD `91225f7` + the uncommitted pictogram-thumbnail fix, app copy `v1.2.0 #184`,
+  **429 tests green**.
 - Nothing pushed. The QA copy in `run\` is rebuilt by `.\tools\qa.ps1`.
 - Build from PowerShell via `.\tools\build.ps1`, with your own `CARGO_TARGET_DIR`; one build at a time.
 - Workers run on `opencode-go/hy4-flash-free`; the local `bc250` models are off for tonight by the
@@ -57,6 +58,24 @@ Update it when you finish something; keep it short and true.
   2×, reading orientation. In PowerShell pass the args as an array or `--` gets eaten.
 - The Receipt SVG got back the address, the date row, CASH/CHANGE, the PAID stamp and the torn edge; its
   small captions went from 10–12 to 14–16 dots (seen on `run\e-theme.png` at `#176`).
+
+### Pictograms
+- 24 monochrome pictograms from Bootstrap Icons (MIT), vendored in `assets/icons/` with their `LICENSE`.
+  `svg::ICONS` embeds them; `svg::icon_bitmap(name, dots)` renders one at 8–128 dots and `Page::icon` centres
+  it in a page's margins. Six keep the plain name instead of `-fill`: a solid version blew past the ink gate
+  (`arrow-right` alone hit 7.8 % and vanished, five `-fill` came in at 71–75 % and read as blobs).
+- The reserved field `_icon` gives every pocket ticket one free pictogram: a 40-dot row under the ticket,
+  4 dots of air, never over the theme's ink. Nothing on labels, Image, Codes or the blank sheet; an unknown
+  name leaves the ticket bit-identical.
+- Picker in Theme settings (Text mode): a "Pictogram" caption, a "none" cross chip, then the 24 icons as
+  24 pt paper swatches holding a 20 pt preview, nine to a line over three lines, the chosen one circled in the
+  palette accent, each with its name as a tooltip.
+- Thumbnails use `render::icon_rgba`: one dot to one pixel, no quarter turn. The shared `thumb_rgba` turns
+  anything that is not 384 dots wide (label thumbnails must lie down) — that made the arrow point up and the
+  music note read as a "C".
+- Snapshot `--scene icon`: a Plain ticket with a heart under it and the picker beside it. Still open: per-theme
+  icon slots (the receipt's near TOTAL, a coupon's near its title) — the free row is the only placement so far;
+  and the inspiration pass on the user's screenshots, which have to be re-sent.
 
 ## What is left
 - Saving a preset from the current settings is decided but not built.
