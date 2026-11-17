@@ -263,6 +263,17 @@ fn scene_theme(s: &mut App) {
     s.fav_themes = vec![render::Theme::Receipt.id().into(), render::Theme::Fortune.id().into()];
 }
 
+/// A receipt whose own pictogram slot is filled, so the composed ticket carries the icon drawn
+/// at `RECEIPT_ICON_X/Y` in `render/theme.rs`. The icon row is added in `refresh`, which a single
+/// headless frame may skip, so it is called explicitly here.
+fn scene_receipt_icon(s: &mut App) {
+    scene_online(s);
+    s.text = rune::TextEdit::new("");
+    s.set_theme(render::Theme::Receipt);
+    s.set_icon("heart-fill");
+    s.refresh();
+}
+
 /// A silly form with its parts outlined, ready to be written on. The drawer is open: the theme
 /// gallery is where a different form is picked.
 fn scene_form(s: &mut App) {
@@ -514,7 +525,7 @@ fn main() {
         chrome::dress_when_ready(TITLE);
     }
     let spec = AppSpec::<App> {
-        scenes: &[("text", scene_text), ("icon", scene_icon), ("online", scene_online), ("label-online", scene_label_online), ("label-image", scene_label_image), ("printers", scene_printers), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("connecting", scene_connecting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
+        scenes: &[("text", scene_text), ("icon", scene_icon), ("online", scene_online), ("label-online", scene_label_online), ("label-image", scene_label_image), ("printers", scene_printers), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("connecting", scene_connecting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
         min_size: Some((1140.0, 640.0)),
         setup: Some(setup),
         poll: Some(poll),
