@@ -695,6 +695,16 @@ impl Theme {
         }
     }
 
+    /// The slot this theme declares for a pictogram it draws itself (fed by `_icon.<slot>`), or
+    /// `None` when it declares none. A theme with a slot places the image inside its own design, so
+    /// the app must not also stack its free row under the ticket (see `App::with_icon`).
+    pub fn icon_slot(self) -> Option<&'static str> {
+        match self {
+            Theme::Receipt => Some("receipt"),
+            _ => None,
+        }
+    }
+
     /// The text this theme drew for `key` in the last [`render_mapped`], as the ticket shows it:
     /// what a text box over that part starts from. A value the user typed wins; else the hint the
     /// theme printed (a shop's default name, today's date) counts, because it is ink on the paper.
@@ -1258,7 +1268,7 @@ fn svg_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     let mut b = svg::render_svg(&source, WIDTH_DOTS as u32, SVG_RECEIPT_H)?;
     // A theme's own pictogram, placed at a spot this design chose. An empty or unknown name
     // leaves the page byte-for-byte as the SVG engine drew it.
-    if let Some(name) = ctx.icon_slot("receipt") {
+    if let Some(name) = Theme::Receipt.icon_slot().and_then(|slot| ctx.icon_slot(slot)) {
         if let Ok(icon) = svg::icon_bitmap(name, RECEIPT_ICON_DOTS) {
             draw::or_at(&mut b, &icon, RECEIPT_ICON_X as i32, RECEIPT_ICON_Y as i32);
         }

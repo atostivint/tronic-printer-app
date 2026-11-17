@@ -565,6 +565,11 @@ impl App {
         if self.mode != Mode::Text || self.on_a_label_printer() || self.shows_blank_sheet() {
             return ticket;
         }
+        // A theme that draws the pictogram in a slot of its own design has already inked it onto
+        // the ticket: stacking the free row too would print the same image twice.
+        if self.theme.icon_slot().is_some() {
+            return ticket;
+        }
         let name = self.icon.trim();
         if name.is_empty() {
             return ticket;
@@ -600,10 +605,11 @@ impl App {
         }
         if !self.icon.trim().is_empty() {
             out.insert(ICON_FIELD.into(), self.icon.clone());
-            // The receipt also draws this pictogram in a slot of its own design, fed by the same
-            // picker. Other themes read only their own slots, so they keep the free row alone.
-            if self.theme == Theme::Receipt {
-                out.insert("_icon.receipt".into(), self.icon.clone());
+            // A theme that declares a slot draws this pictogram in a spot of its own design (the
+            // receipt uses it beside the PAID stamp). Other themes read no slot and keep the free
+            // row alone.
+            if let Some(slot) = self.theme.icon_slot() {
+                out.insert(format!("_icon.{slot}"), self.icon.clone());
             }
         }
         out
@@ -2117,6 +2123,21 @@ mod tests {
         assert_eq!(&with.data[..bare.data.len()], &bare.data[..], "the theme's ink is not moved");
         app.refresh();
         assert_eq!(app.composed.as_ref().unwrap(), &with, "the preview and the print carry it too");
+    }
+
+    #[test]
+    fn a_theme_with_its_own_icon_slot_gets_no_extra_row() {
+        let mut app = App::default();
+        app.set_theme(Theme::Receipt);
+        let bare = app.compose().expect("a plain receipt");
+        app.set_icon("heart-fill");
+        let with = app.compose().expect("the receipt with its own slot drawn");
+        assert_eq!(with.height, bare.height, "the receipt keeps its height: no 44-dot free row");
+        assert_ne!(with, bare, "the pictogram is drawn inside the receipt's slot");
+        assert_eq!(app.theme_fields().get("_icon.receipt").map(String::as_str), Some("heart-fill"), "the slot carries the icon");
+        // The preview goes through `refresh` (which also calls `with_icon`), so it must not grow.
+        app.refresh();
+        assert_eq!(app.composed.as_ref().unwrap().height, bare.height, "the preview has no free row either");
     }
 
     #[test]
