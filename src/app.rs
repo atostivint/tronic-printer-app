@@ -4242,4 +4242,166 @@ and another one"));
         );
         assert!(app.dirty, "the reset asks for a redraw");
     }
+
+    /// Compose a Plain ticket with a fixed body and the given text settings. No printer is
+    /// connected and `space_after` stays at zero, so `composed` is exactly the text bitmap — the
+    /// same one the print path sends (see `refresh`, which reads it from the themed drawing).
+    fn plain_ticket(body: &str, opts: TextOpts) -> Bitmap {
+        let mut app = App::default();
+        app.text = TextEdit::new(body);
+        app.text_opts = opts;
+        app.refresh();
+        app.composed.expect("a Plain ticket composes")
+    }
+
+    #[test]
+    fn text_options_change_the_composed_ticket() {
+        const BODY: &str = "Hello, ticket!";
+        let base = TextOpts::default(); // px 32, Sans, Left, invert false
+        let baseline = plain_ticket(BODY, base);
+
+        // px 32 -> 48 grows the glyphs, so the composed ticket is taller.
+        let big = plain_ticket(BODY, TextOpts { px: 48.0, ..base });
+        assert!(big.height > baseline.height, "px 48 makes the ticket taller than px 32 ({} > {})", big.height, baseline.height);
+
+        // Sans -> Mono redraws the same words with different pixels.
+        let mono = plain_ticket(BODY, TextOpts { font: FontChoice::Mono, ..base });
+        assert_ne!(mono.data, baseline.data, "a different font draws a different bitmap");
+
+        // invert swaps ink and paper: every used pixel is complemented, in both halves.
+        let inverted = plain_ticket(BODY, TextOpts { invert: true, ..base });
+        assert_eq!((inverted.width, inverted.height), (baseline.width, baseline.height));
+        for y in 0..baseline.height {
+            for x in 0..baseline.width {
+                assert_eq!(inverted.get(x, y), !baseline.get(x, y), "invert swaps pixel ({x},{y})");
+            }
+        }
+        let dark = |b: &Bitmap| b.data.iter().map(|byte| byte.count_ones() as usize).sum::<usize>();
+        let dark_above_half = |b: &Bitmap| {
+            let half = b.height / 2;
+            (0..half).flat_map(|y| (0..b.width).map(move |x| (x, y))).filter(|&(x, y)| b.get(x, y)).count()
+        };
+        let dark_below_half = |b: &Bitmap| {
+            let half = b.height / 2;
+            (half..b.height).flat_map(|y| (0..b.width).map(move |x| (x, y))).filter(|&(x, y)| b.get(x, y)).count()
+        };
+        assert!(dark(&inverted) > dark(&baseline), "invert darkens the paper, not just the letters");
+        assert!(dark_above_half(&inverted) > dark_above_half(&baseline), "the top half is no longer mostly paper");
+        assert!(dark_below_half(&inverted) > dark_below_half(&baseline), "and the bottom half gains ink too");
+
+        // Left -> Center -> Right slides the ink rightwards, measured by its horizontal centroid.
+        let centroid = |b: &Bitmap| {
+            let (mut sx, mut n) = (0u128, 0u128);
+            for y in 0..b.height {
+                for x in 0..b.width {
+                    if b.get(x, y) {
+                        sx += x as u128;
+                        n += 1;
+                    }
+                }
+            }
+            sx as f64 / n as f64
+        };
+        let center = plain_ticket(BODY, TextOpts { align: render::Align::Center, ..base });
+        let right = plain_ticket(BODY, TextOpts { align: render::Align::Right, ..base });
+        assert!(centroid(&baseline) < centroid(&center), "Center is right of Left");
+        assert!(centroid(&center) < centroid(&right), "Right is right of Center");
+    }
+
+    #[test]
+    fn each_theme_draws_its_own_body() {
+        const BODY: &str = "Coffee 2.50\nCroissant 1.80\nTotal 4.30";
+        let mut app = App::default();
+        let mut seen: Vec<(Theme, Bitmap)> = Vec::new();
+        for theme in [Theme::Plain, Theme::Receipt, Theme::Fine, Theme::Fridge] {
+            app.theme = theme;
+            app.text = TextEdit::new(BODY);
+            app.refresh();
+            let drawn = app.composed.clone().expect("each theme composes");
+            for (other, before) in &seen {
+                assert_ne!(&drawn, before, "{theme:?} and {other:?} must not draw the same ticket");
+            }
+            seen.push((theme, drawn));
+        }
+        // Switching back reproduces the first ticket byte-for-byte: nothing written or drawn on
+        // one theme travelled into another.
+        app.theme = Theme::Plain;
+        app.text = TextEdit::new(BODY);
+        app.refresh();
+        assert_eq!(app.composed.as_ref().unwrap(), &seen[0].1, "Plain again is bit-identical");
+    }
+
+    #[test]
+    fn reset_writing_restores_the_sample() {
+        const EDITED: &str = "Nothing like the sample 99.99";
+        let mut app = App::default();
+        app.set_theme(Theme::Receipt);
+        app.refresh();
+        let baseline = app.composed.clone().expect("Receipt's untouched sample composes");
+
+        app.text = TextEdit::new(EDITED);
+        app.edit_for("store").replace_text("AN ALTERED SHOP");
+        app.refresh();
+        assert_ne!(app.composed.as_ref().unwrap(), &baseline, "editing the body and a field changes the ticket");
+
+        app.reset_writing();
+        app.refresh();
+        assert_eq!(app.composed.as_ref().unwrap(), &baseline, "reset returns to the sample byte-for-byte");
+    }
+
+    #[test]
+    fn space_after_adds_blank_rows() {
+        let mut app = App::default();
+        app.text = TextEdit::new("A short ticket");
+        app.refresh();
+        let before = app.composed.clone().expect("a real Plain ticket");
+
+        let mm = 3u8;
+        let added = mm as usize * render::DOTS_PER_MM;
+        assert!(added > 0, "the test asks for some blank paper");
+        app.space_after = mm;
+        app.refresh();
+        let after = app.composed.clone().expect("the ticket with blank paper below");
+
+        assert_eq!(after.height, before.height + added, "exactly mm × DOTS_PER_MM rows are added");
+        assert_eq!(after.width, before.width, "the width does not change");
+        assert_eq!(&after.data[..before.data.len()], before.data.as_slice(), "the original ticket rows are untouched");
+        assert!(after.data[before.data.len()..].iter().all(|b| *b == 0), "the appended rows are blank");
+    }
+
+    #[test]
+    fn theme_switch_does_not_leak_a_pictogram_placement() {
+        // "A label ticket never receives a placement" is covered by its own test above.
+        const BODY: &str = "A note for the fridge";
+        let mut app = App::default();
+        app.text = TextEdit::new(BODY);
+        let plain_bare = app.compose().unwrap();
+        app.add_icon("star-fill");
+        let plain_with = app.compose().unwrap();
+        assert!(added_ink(&plain_bare, &plain_with, ICON_DEFAULT_X, ICON_DEFAULT_Y) > 0, "icon drawn on Plain");
+
+        // The placement lives on the app, not on the theme: it survives a switch to Fine.
+        app.set_theme(Theme::Fine);
+        app.text = TextEdit::new(BODY);
+        app.refresh();
+        let fine_with = app.composed.clone().unwrap();
+        assert_eq!(app.placements.len(), 1, "set_theme does not drop the placement");
+
+        let mut fine_app = App::default();
+        fine_app.theme = Theme::Fine;
+        fine_app.text = TextEdit::new(BODY);
+        fine_app.refresh();
+        let fine_bare = fine_app.composed.unwrap();
+        assert_ne!(&fine_with, &fine_bare, "the placement is still drawn on the new theme");
+        let x = ICON_DEFAULT_X.clamp(0, fine_bare.width.saturating_sub(ICON_DOTS as usize) as i32);
+        let y = ICON_DEFAULT_Y.min(fine_bare.height.saturating_sub(ICON_DOTS as usize) as i32);
+        assert!(added_ink(&fine_bare, &fine_with, x, y) > 0, "icon ink lands in its box on Fine too");
+
+        // And it is still there on the way back, byte for byte.
+        app.set_theme(Theme::Plain);
+        app.text = TextEdit::new(BODY);
+        app.refresh();
+        assert_eq!(app.placements.len(), 1, "and it survives the switch back");
+        assert_eq!(app.composed.as_ref().unwrap(), &plain_with, "Plain is bit-identical with the icon");
+    }
 }

@@ -3411,6 +3411,53 @@ mod tests {
         rt
     }
 
+    /// Measured rect `[x, y, w, h]` of the element keyed `key` in the last laid-out frame.
+    fn rect_of(rt: &rune::Runtime<App>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element keyed {key} in the headless tree"))
+            .rect
+    }
+
+    /// Centre of the element keyed `key` — the point a real finger would press.
+    fn center_of(rt: &rune::Runtime<App>, key: &str) -> (f32, f32) {
+        let r = rect_of(rt, key);
+        (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+    }
+
+    /// Drive a real headless click. Press and release are separate pointer events with a frame
+    /// between them, so the `on_press` handler runs on the state the press saw, as in a window.
+    fn click_at(rt: &mut rune::Runtime<App>, at: (f32, f32)) {
+        rt.pointer_down(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Drive a real headless drag. `delta` is the pointer's total travel in window points from
+    /// the press. A frame between each event lets `Phase::Down`, `Phase::Move` and `Phase::Up`
+    /// handlers run and update the state before the next event arrives.
+    fn drag_by(rt: &mut rune::Runtime<App>, from: (f32, f32), delta: (f32, f32)) {
+        let to = (from.0 + delta.0, from.1 + delta.1);
+        rt.pointer_down(from.0, from.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(to.0, to.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(to.0, to.1);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// A Text scene with no placements but `heart-fill` highlighted, so that chip leads the
+    /// picker (right after "none") and is guaranteed inside the three-line viewport.
+    fn scene_picker(s: &mut App) {
+        s.drawer_open = false;
+        s.set_theme(render::Theme::Receipt);
+        s.text = rune::TextEdit::new("");
+        s.set_icon("heart-fill");
+        s.refresh();
+    }
+
     #[test]
     fn a_handle_over_a_field_wins_the_press() {
         let rt = picked_scene(scene_receipt_icon);
@@ -3531,5 +3578,104 @@ mod tests {
         assert_eq!(lamp_color(&linked, true), amber(), "connected and printing is amber");
         assert_eq!(lamp_color(&Link::Connecting, false), amber(), "connecting is amber");
         assert_eq!(lamp_color(&Link::Offline, false), red(), "offline is red");
+    }
+
+    // ---- TP-153: autonomous FUNCTIONAL tests over real headless pointer input --------
+    //
+    // The tests above measure boxes or call state helpers. These drive Rune's real pointer
+    // entry points (`pointer_down` / `pointer_move` / `pointer_up`) at a measured element's
+    // centre, with a `frame()` between events so the handlers actually run, then assert the
+    // App's state — never a helper's return value. Nothing here prints on hardware.
+
+    #[test]
+    fn clicking_a_pictogram_chip_adds_a_placement() {
+        let mut rt = picked_scene(scene_picker);
+        assert!(rt.state.placements.is_empty(), "the picker scene starts with no pictogram");
+        let at = center_of(&rt, "icon-heart-fill");
+        assert!(rt.contains("icon-heart-fill", at.0, at.1), "the chip's centre is not inside its box");
+        click_at(&mut rt, at);
+        // State after the interaction: the chip's on_press called add_icon.
+        assert_eq!(rt.state.placements.len(), 1, "one click pinned one pictogram");
+        assert_eq!(rt.state.placements[0].name, "heart-fill", "the clicked chip's pictogram was pinned");
+        assert_eq!(rt.state.icon, "heart-fill", "the clicked chip is the highlighted one");
+    }
+
+    #[test]
+    fn dragging_a_handle_on_the_paper_moves_only_it() {
+        // Two placements, moved apart so handle-0 is the topmost thing at its own centre. Two
+        // overlapping handles would hand the press to handle-1 (see the overlap test above).
+        fn scene(s: &mut App) {
+            scene_receipt_icon(s);
+            s.move_icon(1, 200 - 24, 0);
+            s.refresh();
+        }
+        let mut rt = picked_scene(scene);
+        let handle = rect_of(&rt, "icon-handle-0");
+        assert_finite("icon-handle-0", handle);
+        let at = (handle[0] + handle[2] * 0.5, handle[1] + handle[3] * 0.5);
+        // The handle is 40 paper points wide (`ICON_HANDLE` in write.rs) and drawn at the stage
+        // fit, so its drawn width gives us the fit the drag handler divides the travel by.
+        let fit = handle[2] / 40.0;
+        assert!(fit > 0.0 && fit <= 1.001, "handle width {} gives an impossible fit {}", handle[2], fit);
+        let picked = rt.element_at(at.0, at.1).expect("nothing pickable at the handle centre");
+        assert_eq!(picked.key(), Some("icon-handle-0"), "the press picked {:?}, not handle-0", picked.key());
+
+        let before = (rt.state.placements[0].x, rt.state.placements[0].y);
+        let other = (rt.state.placements[1].x, rt.state.placements[1].y);
+        let delta = (24.0_f32, 16.0_f32);
+        drag_by(&mut rt, at, delta);
+
+        // State after the interaction: dx/fit and dy/fit paper dots, ±1 for float truncation.
+        let expected_dx = (delta.0 / fit) as i32;
+        let expected_dy = (delta.1 / fit) as i32;
+        let after = (rt.state.placements[0].x, rt.state.placements[0].y);
+        assert!((after.0 - (before.0 + expected_dx)).abs() <= 1, "x {:?} -> {:?}, expected +{} (fit {fit})", before.0, after.0, expected_dx);
+        assert!((after.1 - (before.1 + expected_dy)).abs() <= 1, "y {:?} -> {:?}, expected +{} (fit {fit})", before.1, after.1, expected_dy);
+        assert_eq!((rt.state.placements[1].x, rt.state.placements[1].y), other, "the other placement did not move");
+        assert_eq!(rt.state.editing, None, "dragging a handle opens no write box");
+    }
+
+    #[test]
+    fn clicking_none_removes_every_pictogram() {
+        let mut rt = picked_scene(scene_receipt_icon);
+        assert_eq!(rt.state.placements.len(), 2, "the icon scene pins two pictograms");
+        let at = center_of(&rt, "icon-none");
+        assert!(rt.contains("icon-none", at.0, at.1), "the none chip's centre is not inside it");
+        click_at(&mut rt, at);
+        assert!(rt.state.placements.is_empty(), "clicking none unpins every pictogram");
+        assert!(rt.state.icon.is_empty(), "no pictogram stays highlighted");
+    }
+
+    #[test]
+    fn clicking_a_field_outline_opens_its_box() {
+        // The gallery drawer covers the paper, so its outlines are not pickable. Use a themed
+        // ticket with the drawer closed: the paper's writable outlines are then on the stage.
+        let mut rt = picked_scene(|s: &mut App| {
+            s.drawer_open = false;
+            s.set_theme(render::Theme::Receipt);
+            s.refresh();
+        });
+        assert_eq!(rt.state.editing, None, "no write box is open yet");
+        // Find an outline whose centre is picked to itself: overlapping outlines can otherwise
+        // hand a press to a field drawn above them, and then a different box would open.
+        let outlines: Vec<(String, (f32, f32))> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| {
+                let key = e.key?;
+                if !key.starts_with("outline-") {
+                    return None;
+                }
+                Some((key, (e.rect[0] + e.rect[2] * 0.5, e.rect[1] + e.rect[3] * 0.5)))
+            })
+            .collect();
+        assert!(!outlines.is_empty(), "the ticket has no writable field outlines");
+        let (outline, at) = outlines
+            .into_iter()
+            .next()
+            .expect("a writable field outline exists");
+        let field = outline.strip_prefix("outline-").expect("an outline key has the prefix");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.editing, Some(field), "the field whose outline was pressed is being written");
     }
 }
