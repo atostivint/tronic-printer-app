@@ -8,7 +8,7 @@
     <clipPath id="paper"><rect width="240" height="112" rx="10"/></clipPath>
   </defs>
   <g clip-path="url(#inside)">
-    <text data-fit="8,8,232,96" x="120" y="56" text-anchor="middle" font-family="Arial" font-size="40" font-weight="bold" fill="#000000">{{name}}</text>
+    <text data-fit="12,8,228,96" x="120" y="56" text-anchor="middle" font-family="Arial" font-size="40" font-weight="bold" fill="#000000">{{name}}</text>
     <text x="120" y="88" text-anchor="middle" font-family="Arial" font-size="20" fill="#000000">{{note}}</text>
   </g>
   <rect x="0" y="96" width="240" height="16" fill="#000000" clip-path="url(#paper)"/>

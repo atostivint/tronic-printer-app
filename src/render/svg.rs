@@ -143,9 +143,9 @@ pub fn render_svg(source: &str, width: u32, height: u32) -> Result<Bitmap, Strin
     render_plain(&source.replace(&line.element, &fitted), width, height)
 }
 
-/// The faces a fitted line tries, largest first: the declared size and four steps down. Five is
+/// The faces a fitted line tries, largest first: the declared size and five steps down. Six is
 /// enough to take a ten-letter word from a cut edge to clean paper.
-const FIT_SCALES: [f32; 5] = [1.0, 0.92, 0.85, 0.78, 0.72];
+const FIT_SCALES: [f32; 6] = [1.0, 0.92, 0.85, 0.78, 0.72, 0.65];
 /// A fitted line never goes below this: a smaller word is not worth printing.
 const FIT_FLOOR: f32 = 22.0;
 
@@ -512,11 +512,17 @@ mod tests {
     fn a_bad_fit_note_is_ignored_not_fatal() {
         let filled = JAR.replace("{{name}}", "SOURDOUGH").replace("{{note}}", "Jarred 2026-11");
         let declared = render_plain(&filled, LABEL_PAGE_W as u32, LABEL_PAGE_H as u32).unwrap();
+        // Read the box off the template instead of hardcoding it: tightening an edge must not
+        // quietly turn this test into a no-op whose "bad" notes are still valid.
+        let line = fit_line(&filled).expect("the template gives its big line a safe box");
+        let [x0, y0, x1, y1] = line.box_;
+        let value = format!("{x0},{y0},{x1},{y1}");
+        let attribute = format!("data-fit=\"{value}\"");
         for bad in [
-            filled.replace(" data-fit=\"8,8,232,96\"", ""),
-            filled.replace("data-fit=\"8,8,232,96\"", "data-fit=\"\""),
-            filled.replace("8,8,232,96", "one,two,three,four"),
-            filled.replace("8,8,232,96", "8,8,232"),
+            filled.replace(&format!(" {attribute}"), ""),
+            filled.replace(&attribute, "data-fit=\"\""),
+            filled.replace(&value, "one,two,three,four"),
+            filled.replace(&value, &format!("{x0},{y0},{x1}")),
         ] {
             assert_eq!(render_svg(&bad, LABEL_PAGE_W as u32, LABEL_PAGE_H as u32).unwrap(), declared, "a bad note changed the drawing");
         }
@@ -536,10 +542,10 @@ mod tests {
         let labels: Vec<Theme> = Theme::BUILTIN.into_iter().filter(|t| t.target() == Target::Label).collect();
         assert_eq!(labels.len(), 17, "the sheet is for the seventeen label designs");
 
-        let (scale, gap, margin) = (2u32, 8u32, 16u32);
-        let (cell_w, cell_h) = (LABEL_PAGE_W as u32 * scale, LABEL_PAGE_H as u32 * scale);
-        let width = margin * 2 + cell_w;
-        let height = margin * 2 + labels.len() as u32 * cell_h + (labels.len() as u32 - 1) * gap;
+        // The same margins and gaps at both scales; only the cell size changes. The pages above
+        // are drawn once and reused, so the two sheets differ only in how many screen pixels one
+        // head dot covers: 2× to inspect detail, 1× to judge legibility at final size.
+        let (gap, margin) = (8u32, 16u32);
 
         // The sheet has to show the die-cut: `label_svg` masks the rounded corners before the
         // quarter turn, so draw the same masked page here instead of the raw square one.
@@ -557,25 +563,32 @@ mod tests {
             assert!(inked(page) > 400, "{} rendered blank", theme.id());
         }
 
-        let sheet = image::GrayImage::from_fn(width, height, |x, y| {
-            if x < margin || x >= margin + cell_w {
-                return image::Luma([224]); // light grey mount around the designs
-            }
-            let rel = y as i64 - margin as i64;
-            if rel < 0 {
-                return image::Luma([224]);
-            }
-            let step = (cell_h + gap) as i64;
-            let (idx, in_cell) = ((rel / step) as usize, rel % step);
-            if idx >= pages.len() || in_cell >= cell_h as i64 {
-                return image::Luma([224]); // the 8-dot gap between two designs
-            }
-            let page = &pages[idx];
-            let sx = ((x - margin) / scale) as usize;
-            let sy = (in_cell as u32 / scale) as usize;
-            image::Luma([if page.get(sx, sy) { 20 } else { 255 }])
-        });
-        sheet.save(format!("{dir}/labels-sheet.png")).unwrap();
+        let write_sheet = |scale: u32, name: &str| {
+            let (cell_w, cell_h) = (LABEL_PAGE_W as u32 * scale, LABEL_PAGE_H as u32 * scale);
+            let width = margin * 2 + cell_w;
+            let height = margin * 2 + labels.len() as u32 * cell_h + (labels.len() as u32 - 1) * gap;
+            let sheet = image::GrayImage::from_fn(width, height, |x, y| {
+                if x < margin || x >= margin + cell_w {
+                    return image::Luma([224]); // light grey mount around the designs
+                }
+                let rel = y as i64 - margin as i64;
+                if rel < 0 {
+                    return image::Luma([224]);
+                }
+                let step = (cell_h + gap) as i64;
+                let (idx, in_cell) = ((rel / step) as usize, rel % step);
+                if idx >= pages.len() || in_cell >= cell_h as i64 {
+                    return image::Luma([224]); // the gap between two designs
+                }
+                let page = &pages[idx];
+                let sx = ((x - margin) / scale) as usize;
+                let sy = (in_cell as u32 / scale) as usize;
+                image::Luma([if page.get(sx, sy) { 20 } else { 255 }])
+            });
+            sheet.save(format!("{dir}/{name}")).unwrap();
+        };
+        write_sheet(2, "labels-sheet.png");
+        write_sheet(1, "labels-sheet-1x.png");
     }
 
     /// A framed or banded label must not put ink where the die-cut will bite. The six templates

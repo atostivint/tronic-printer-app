@@ -452,10 +452,18 @@ fn text_settings(s: &App) -> El {
     out
 }
 
-/// The Text-mode pictogram picker, under the strip in the Theme settings card: a "none" chip then
-/// the twenty-four vendored icons, each a small paper swatch with its preview fitted in. The chosen
-/// one (if any) is lit coral; the icon's name is the tooltip, not a visible caption. A press picks
-/// it at once — `set_icon` touches the app, so the preview rebuilds on the next frame.
+/// The Text-mode pictogram picker, under the strip in the Theme settings card: a "none" chip,
+/// then the chosen pictogram if any, then every other vendored icon in alphabetical order, each a
+/// small paper swatch with its preview fitted in. Promoting the chosen chip keeps its coral border
+/// in the first line however far down the list it sits. The icon's name is the tooltip, not a
+/// visible caption. A press picks it at once — `set_icon` touches the app, so the preview rebuilds
+/// on the next frame.
+///
+/// With forty-two icons the chips wrap onto five lines. They live in a viewport fixed at three
+/// lines (80 pt): the overflow scrolls instead of growing the card, so adding an icon no longer
+/// pushes the card's bottom down — the defect the old three-line row used to guard against. A
+/// quiet caption and a down chevron under the viewport say that more icons wait below, since the
+/// scroll bar follows the system preference and hides at rest.
 fn pictogram_section(s: &App) -> El {
     let paper = style::rgb(0xFAF6EC);
     let chosen = s.icon.trim();
@@ -481,7 +489,16 @@ fn pictogram_section(s: &App) -> El {
             .on_press(|s: &mut App| s.set_icon("")),
     );
 
-    for &(name, _) in render::svg::ICONS {
+    // The chosen pictogram leads the alphabetical list so its coral border is always on screen.
+    // It is skipped in the main pass below, so no chip is duplicated, and a stale or unknown name
+    // in state simply adds no chip — every vendored icon still appears exactly once.
+    let mut names: Vec<&'static str> = Vec::with_capacity(render::svg::ICONS.len());
+    if let Some(&(name, _)) = render::svg::ICONS.iter().find(|(name, _)| *name == chosen) {
+        names.push(name);
+    }
+    names.extend(render::svg::ICONS.iter().map(|(name, _)| *name).filter(|name| *name != chosen));
+
+    for name in names {
         let on = chosen == name;
         let mut chip = el()
             .key(format!("icon-{name}"))
@@ -507,7 +524,28 @@ fn pictogram_section(s: &App) -> El {
         }
         tiles = tiles.child(chip);
     }
-    col().w_full().gap(ROW_GAP).child(caption("Pictogram")).child(tiles)
+    // Three lines tall and clipped: `scroll` overflows the row's wrapped lines inside the fixed
+    // height, and `scroll_bar` overlays a wheel/drag thumb. `take_box_placement` (called by
+    // `scroll_bar`) moves this fixed height onto the scroll bar's wrapper, so the viewport fills
+    // exactly 80 pt and the card keeps its height however many icons there are.
+    const VIEW_H: f32 = ICON_CHIP * 3.0 + ICON_CHIP_GAP * 2.0;
+    let viewport = col()
+        .key("pictogram-scroll")
+        .w_full()
+        .h(VIEW_H)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(tiles);
+    // A scroll bar only follows the system preference and fades out at rest, so on its own it
+    // cannot tell a user that the three visible lines are not the whole set. This hint does. It
+    // uses the palette's own secondary ink — the same as the other disclosure rows — so it reads
+    // on the card in every palette, and one line at 14 pt adds no noticeable height to the card.
+    let more = row()
+        .gap(4.0)
+        .center_y()
+        .h(14.0)
+        .child(caption("Scroll for more"))
+        .child(icon(&glyphs::CHEVRON_DOWN, 14.0).color(dim()).a11y_hidden());
+    col().w_full().gap(ROW_GAP).child(caption("Pictogram")).child(viewport.scroll_bar(kit())).child(more)
 }
 
 /// Thumbnails per row in the gallery, and their size in points.
