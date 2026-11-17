@@ -600,6 +600,11 @@ impl App {
         }
         if !self.icon.trim().is_empty() {
             out.insert(ICON_FIELD.into(), self.icon.clone());
+            // The receipt also draws this pictogram in a slot of its own design, fed by the same
+            // picker. Other themes read only their own slots, so they keep the free row alone.
+            if self.theme == Theme::Receipt {
+                out.insert("_icon.receipt".into(), self.icon.clone());
+            }
         }
         out
     }

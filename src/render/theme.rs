@@ -907,6 +907,13 @@ fn effect_by_id(v: &str) -> Effect {
     }
 }
 
+/// Fields whose key starts with `_` are settings of the app, never text on the ticket:
+/// `_shuffle`, `_closing` and `_editing` drive the forms, `_font.<key>`, `_size.<key>` and
+/// `_effect.<key>` set a part's look, and `_icon` names the pictogram the app stacks on a free
+/// row under every pocket ticket. A theme can also declare a slot of its own, keyed `_icon.<slot>`
+/// (the receipt uses `_icon.receipt`): a theme asks for its slot by name through [`Ctx::icon_slot`]
+/// and draws it where its own design leaves room, without moving the app's free row. A slot one
+/// theme declares is read by that theme alone, so it never prints on another's paper.
 impl<'a> Ctx<'a> {
     pub fn new(body: &'a str, fields: &'a Fields) -> Ctx<'a> {
         // Empty fields count as missing, so they do not change the numbers and speckle.
@@ -1016,6 +1023,13 @@ impl<'a> Ctx<'a> {
             style.effect = effect_by_id(v);
         }
         style
+    }
+
+    /// The pictogram named for one of this theme's own slots (`_icon.<slot>`), or `None` when the
+    /// field is missing or empty. This is distinct from the free `_icon` row the app draws under
+    /// the ticket: a theme reads only the slot it declares, at a spot its design chose.
+    pub fn icon_slot(&self, slot: &str) -> Option<&str> {
+        self.fields.get(&format!("_icon.{slot}")).map(|v| v.trim()).filter(|v| !v.is_empty())
     }
 
     /// Non-empty lines of the body.
@@ -1195,6 +1209,13 @@ const SVG_ROW_STEP: usize = 32;
 const SVG_ROWS: usize = 8;
 /// Height of the receipt design, in dots: about 7.5 cm of roll.
 const SVG_RECEIPT_H: u32 = 600;
+/// The receipt's own pictogram slot: a 48-dot box in the clear band to the right of the PAID
+/// stamp, beside CASH/CHANGE. Measured against the rendered ticket, this box keeps 7 dots of
+/// paper above it (the total), 9 below (the dashed rule), 7 to the left (the stamp) and 14 to
+/// the right (the right-hand amounts), so it never touches the ink around it.
+const RECEIPT_ICON_X: usize = 252;
+const RECEIPT_ICON_Y: usize = 460;
+const RECEIPT_ICON_DOTS: u32 = 48;
 
 /// One row of the receipt: the item against the left margin, its price against the right one, on
 /// the same baseline. Two `<text>` elements, because an SVG template has no table layout.
@@ -1234,7 +1255,14 @@ fn svg_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
         .replace("{{date}}", &svg::escape(&date))
         .replace("{{lines}}", &rows)
         .replace("{{total}}", &money(total));
-    let b = svg::render_svg(&source, WIDTH_DOTS as u32, SVG_RECEIPT_H)?;
+    let mut b = svg::render_svg(&source, WIDTH_DOTS as u32, SVG_RECEIPT_H)?;
+    // A theme's own pictogram, placed at a spot this design chose. An empty or unknown name
+    // leaves the page byte-for-byte as the SVG engine drew it.
+    if let Some(name) = ctx.icon_slot("receipt") {
+        if let Ok(icon) = svg::icon_bitmap(name, RECEIPT_ICON_DOTS) {
+            draw::or_at(&mut b, &icon, RECEIPT_ICON_X as i32, RECEIPT_ICON_Y as i32);
+        }
+    }
     // An SVG has no boxes of its own, so the receipt names its writable parts where the drawing
     // puts them: the shop's name in its black band, the item lines under it, the rest of the
     // ticket as the text area. The parts a user can write on are the words on the paper.
@@ -1800,6 +1828,22 @@ mod tests {
         b.data.iter().map(|x| x.count_ones()).sum()
     }
 
+    /// The bounding box of the dots set in `b` inside the half-open rectangle, in page dots.
+    fn ink_bbox(b: &Bitmap, x0: usize, y0: usize, x1: usize, y1: usize) -> Option<(usize, usize, usize, usize)> {
+        let mut box_: Option<(usize, usize, usize, usize)> = None;
+        for y in y0..y1.min(b.height) {
+            for x in x0..x1.min(b.width) {
+                if b.get(x, y) {
+                    box_ = Some(match box_ {
+                        None => (x, y, x, y),
+                        Some((ax, ay, bx, by)) => (ax.min(x), ay.min(y), bx.max(x), by.max(y)),
+                    });
+                }
+            }
+        }
+        box_
+    }
+
     fn draw_theme(theme: Theme, body: &str) -> Bitmap {
         draw_theme_fields(theme, body, &Fields::new())
     }
@@ -2109,6 +2153,54 @@ mod tests {
         let mine = render(Theme::Receipt, "Tea 1.00", &Fields::from([("store".to_string(), "MY OWN SHOP".to_string())]), TextOpts::default()).unwrap();
         assert_ne!(mine, preset_ticket, "typing a shop changes nothing");
         assert_eq!(binding_of("MY OWN SHOP").as_deref(), Some("store"), "the typed shop is not the ink on the paper");
+    }
+
+    #[test]
+    fn a_receipt_slot_draws_the_named_pictogram_in_its_own_space() {
+        let plain = draw_theme(Theme::Receipt, Theme::Receipt.sample());
+        let fields = Fields::from([("_icon.receipt".to_string(), "heart-fill".to_string())]);
+        let with = draw_theme_fields(Theme::Receipt, Theme::Receipt.sample(), &fields);
+        assert_ne!(with, plain, "the slot put the pictogram on the paper");
+        // The slot is a reserved key: it does not change the seed, so nothing outside the 48-dot
+        // box moves — the pictogram is laid over an empty part of the same receipt.
+        for y in 0..plain.height {
+            for x in 0..plain.width {
+                let inside = (RECEIPT_ICON_X..RECEIPT_ICON_X + RECEIPT_ICON_DOTS as usize).contains(&x)
+                    && (RECEIPT_ICON_Y..RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize).contains(&y);
+                if !inside {
+                    assert_eq!(with.get(x, y), plain.get(x, y), "a dot outside the slot changed at {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_or_unknown_receipt_slot_keeps_the_receipt_byte_for_byte() {
+        let plain = draw_theme(Theme::Receipt, Theme::Receipt.sample());
+        for name in ["", "  ", "not-an-icon"] {
+            let fields = Fields::from([("_icon.receipt".to_string(), name.to_string())]);
+            assert_eq!(draw_theme_fields(Theme::Receipt, Theme::Receipt.sample(), &fields), plain, "slot {name:?}");
+        }
+        // A slot another theme declares never reaches this paper.
+        let other = Fields::from([("_icon.diner".to_string(), "heart-fill".to_string())]);
+        assert_eq!(draw_theme_fields(Theme::Receipt, Theme::Receipt.sample(), &other), plain);
+    }
+
+    #[test]
+    fn the_receipt_pictogram_clears_the_ink_it_sits_beside() {
+        let fields = Fields::from([("_icon.receipt".to_string(), "heart-fill".to_string())]);
+        let with = draw_theme_fields(Theme::Receipt, Theme::Receipt.sample(), &fields);
+        let icon = super::svg::icon_bitmap("heart-fill", RECEIPT_ICON_DOTS).expect("a vendored icon");
+        let (ix0, iy0, ix1, iy1) = ink_bbox(&icon, 0, 0, icon.width, icon.height).expect("the icon has ink");
+        let icon_box = (ix0 + RECEIPT_ICON_X, iy0 + RECEIPT_ICON_Y, ix1 + RECEIPT_ICON_X, iy1 + RECEIPT_ICON_Y);
+
+        // The line beside the slot: the right-hand CASH/CHANGE amounts, anchored to the margin.
+        let line = ink_bbox(&with, 300, RECEIPT_ICON_Y, 384, RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize).expect("the right-hand amounts are there");
+        assert!(icon_box.2 + 6 <= line.0, "the pictogram touches the amounts: {icon_box:?} vs {line:?}");
+
+        // The dashed rule under CHANGE, and the solid area below it, keep their paper too.
+        let below = ink_bbox(&with, RECEIPT_ICON_X, RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize, RECEIPT_ICON_X + RECEIPT_ICON_DOTS as usize, RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize + 20).expect("the dashed rule is there");
+        assert!(icon_box.3 + 6 <= below.1, "the pictogram touches the rule below: {icon_box:?} vs {below:?}");
     }
 
     #[test]
@@ -2437,6 +2529,12 @@ mod tests {
         if let Ok(t) = svg_ticket(&Ctx::new(Theme::Receipt.sample(), &Fields::new())) {
             let img = image::GrayImage::from_fn(t.width as u32, t.height as u32, |x, y| image::Luma([if t.get(x as usize, y as usize) { 20 } else { 244 }]));
             img.save(format!("{dir}/svg-receipt.png")).unwrap();
+        }
+        // The same receipt with its own pictogram slot filled, to see where the theme put it.
+        let slot = Fields::from([("_icon.receipt".to_string(), "heart-fill".to_string())]);
+        if let Ok(t) = svg_ticket(&Ctx::new(Theme::Receipt.sample(), &slot)) {
+            let img = image::GrayImage::from_fn(t.width as u32, t.height as u32, |x, y| image::Luma([if t.get(x as usize, y as usize) { 20 } else { 244 }]));
+            img.save(format!("{dir}/svg-receipt-icon.png")).unwrap();
         }
     }
 
