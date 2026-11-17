@@ -4,8 +4,8 @@ Read `AGENTS.md` first (rules, build, code map). This file is the state of the w
 Update it when you finish something; keep it short and true.
 
 ## Repository state
-- Branch `feat/fx-revamp`, HEAD `91225f7` + the uncommitted pictogram-thumbnail fix, app copy `v1.2.0 #184`,
-  **429 tests green**.
+- Branch `feat/fx-revamp`, HEAD `0ac5186`, app copy `v1.2.0 #191`,
+  **435 tests green**.
 - Nothing pushed. The QA copy in `run\` is rebuilt by `.\tools\qa.ps1`.
 - Build from PowerShell via `.\tools\build.ps1`, with your own `CARGO_TARGET_DIR`; one build at a time.
 - Workers run on `opencode-go/hy4-flash-free`; the local `bc250` models are off for tonight by the
