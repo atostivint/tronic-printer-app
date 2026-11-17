@@ -2,9 +2,11 @@
 
 Read `AGENTS.md` first (rules, build, code map). This file is the state of the work and the backlog.
 Update it when you finish something; keep it short and true.
+- Working rule (every agent): on any UI/design decision, critique your own decision — two or three concrete
+  objections, and what would change your mind — not just a description of what you did.
 
 ## Repository state
-- Branch `feat/fx-revamp`, HEAD `72701a4`, app copy `v1.2.0 #195`,
+- Branch `feat/fx-revamp`, HEAD `a1d1977`, app copy `v1.2.0 #197`,
   **435 tests green**.
 - Nothing pushed. The QA copy in `run\` is rebuilt by `.\tools\qa.ps1`.
 - Build from PowerShell via `.\tools\build.ps1`, with your own `CARGO_TARGET_DIR`; one build at a time.
@@ -39,6 +41,8 @@ Update it when you finish something; keep it short and true.
   `jobs.rs` (the window stops at 5 copies). The title bar follows the palette.
 - 43 built-in themes, including `greentext` and `banner`. Train tickets expose `operator`, `train`, `price`, `class`
   (`MAX_FIELDS = 8`), each with a writable region and a generated fallback; same text gives the same ticket (`Ctx::seed`).
+- Fine ticket: the angled UNPAID stamp is gone (it muddied "42.00 EUR"); its caption clears the digits by 8 dots,
+  the double frame and height stay, and the joke lives on in "PAY WITHIN 30 DAYS" / "Appeals: shout into a pillow."
 - Long tickets are scaled to fit the stage whole ("fit NN%" turns coral); the ghost stands beside the printer on a wide
   stage; clicking a part to write on brings the ticket back to 100%.
 - Unchanged and still true: printing on real hardware (text, pictures with 4 dithers, QR/barcodes, terminal one-shot and
@@ -75,6 +79,9 @@ Update it when you finish something; keep it short and true.
   pictogram in place of the decoration they already had; a themed ticket does not also get the free `_icon`
   row (it used to print the same pictogram twice). An empty slot changes nothing: without a pictogram the
   coupon and the fridge draw exactly what they drew before.
+- The free row is now Plain-only (#197): it fell outside the frame on themed tickets and read as a stray sticker.
+  Themed tickets use their own declared slot (Receipt, Coupon, Fridge); a theme with no slot shows one quiet line
+  in Theme settings: "This ticket has no place for a pictogram."
 - Picker in Theme settings (Text mode): a "Pictogram" caption, a "none" cross chip, then the 24 icons as
   24 pt paper swatches holding a 20 pt preview, nine to a line over three lines, the chosen one circled in the
   palette accent, each with its name as a tooltip.
