@@ -6,8 +6,8 @@ Update it when you finish something; keep it short and true.
   objections, and what would change your mind — not just a description of what you did.
 
 ## Repository state
-- Branch `feat/fx-revamp`, HEAD `a1d1977`, app copy `v1.2.0 #197`,
-  **435 tests green**.
+- Branch `feat/fx-revamp`, HEAD `4327f45`, app copy `v1.2.0 #200`,
+  **440 tests green**.
 - Nothing pushed. The QA copy in `run\` is rebuilt by `.\tools\qa.ps1`.
 - Build from PowerShell via `.\tools\build.ps1`, with your own `CARGO_TARGET_DIR`; one build at a time.
 - Workers run on `opencode-go/hy4-flash-free`; the local `bc250` models are off for tonight by the
@@ -71,35 +71,35 @@ Update it when you finish something; keep it short and true.
   `svg::ICONS` embeds them; `svg::icon_bitmap(name, dots)` renders one at 8–128 dots and `Page::icon` centres
   it in a page's margins. Six keep the plain name instead of `-fill`: a solid version blew past the ink gate
   (`arrow-right` alone hit 7.8 % and vanished, five `-fill` came in at 71–75 % and read as blobs).
-- The reserved field `_icon` gives every pocket ticket one free pictogram: a 40-dot row under the ticket,
-  4 dots of air, never over the theme's ink. Nothing on labels, Image, Codes or the blank sheet; an unknown
-  name leaves the ticket bit-identical.
-- Themed slots: the receipt (`_icon.receipt`, the 48-dot box beside the PAID stamp), the coupon
-  (`_icon.coupon`, its dashed divider) and the fridge sheet (`_icon.fridge`, its magnet) draw their own
-  pictogram in place of the decoration they already had; a themed ticket does not also get the free `_icon`
-  row (it used to print the same pictogram twice). An empty slot changes nothing: without a pictogram the
-  coupon and the fridge draw exactly what they drew before.
-- The free row is now Plain-only (#197): it fell outside the frame on themed tickets and read as a stray sticker.
-  Themed tickets use their own declared slot (Receipt, Coupon, Fridge); a theme with no slot shows one quiet line
-  in Theme settings: "This ticket has no place for a pictogram."
-- Picker in Theme settings (Text mode): a "Pictogram" caption, a "none" cross chip, then the 24 icons as
-  24 pt paper swatches holding a 20 pt preview, nine to a line over three lines, the chosen one circled in the
-  palette accent, each with its name as a tooltip.
+- Pictograms are placements, not one fixed icon: `App.placements` is a list of `{name, x, y}` in paper dots.
+  Clicking a picker chip adds one at (24, 24); there is no cap. A row of placed chips, each with a cross,
+  removes one; the "none" chip removes all. An unknown name leaves the ticket bit-identical.
+- Every pocket Text ticket can hold placements, themed ones included — the old "no place for a pictogram"
+  restriction is gone. Labels, Codes, Image and the blank sheet never do. The `_icon` / `_icon.receipt` /
+  `_icon.coupon` / `_icon.fridge` slots and the Plain-only free row are gone with it.
+- Each placement has a draggable 40 × 40 faint-coral handle on the paper. The drag delta is divided by the
+  stage's `fit` so the icon follows the pointer when the ticket is shown at 87–93 %. Coordinates are clamped
+  to the paper; on a short ticket the icon is clamped back onto the sheet instead of being silently skipped.
+- A placement may cover printed ink — the user's explicit choice after being warned, so an icon dropped on the
+  Fine ticket's total covers it. Self-critique: an icon over the amount makes the fine unreadable (I would gate
+  drops on writable regions if asked); free placement can crowd a short ticket (clamping saves it, a nudge-back
+  would be friendlier); no cap can turn a ticket into a wall of icons (a visible count or undo would change my
+  mind about leaving it uncapped).
+- Picker in Theme settings (Text mode): a "Pictogram" caption, a "none" cross chip, then the icons as
+  24 pt paper swatches holding a 20 pt preview, each with its name as a tooltip. The viewport is fixed at three
+  lines (80 pt) and scrolls through all chips, with a `SCROLL FOR MORE ⌄` caption in the palette's secondary ink.
 - Thumbnails use `render::icon_rgba`: one dot to one pixel, no quarter turn. The shared `thumb_rgba` turns
   anything that is not 384 dots wide (label thumbnails must lie down) — that made the arrow point up and the
   music note read as a "C".
-- Snapshot `--scene icon`: a Plain ticket with a heart under it and the picker beside it. Still open: the
-  user's inspiration pass on their screenshots, which have to be re-sent, and a physical print of a ticket with
-  a pictogram.
+- Snapshots: `--scene icon` shows two pictograms on a one-line Plain ticket; `--scene receipt-icon` shows one
+  on a receipt. Still open: a physical print of a ticket with pictograms, and the user's inspiration screenshots
+  (to be re-sent).
 - Golden-table audit: 18 hashes deliberately moved (the receipt and the seventeen `label-*` designs), the
   other 44 themes unchanged and still matching — the coupon and the fridge among the unchanged; the comment
   says the table was audited, not pasted.
 - The shelf grew to 42 icons: the 24 originals plus a silly set (faces, cake, cookie, fried egg, controller,
   dice, thumb, piggy bank, rocket, fire, lightning, bug, robot, headphones). `dice-5-fill` was refused at
   81.2 % ink and swapped for the outline `dice-5` at 35.2 %.
-- The picker viewport is fixed at three lines (80 pt) and scrolls through all 43 chips; the chosen one is
-  promoted to the front so its coral border stays visible, and a `SCROLL FOR MORE ⌄` caption in the palette's
-  secondary ink tells the user there is more.
 
 ## What is left
 - Saving a preset from the current settings is decided but not built.
