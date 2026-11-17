@@ -154,20 +154,45 @@ pub fn pharmacy(c: &Ctx) -> R {
 pub fn coupon(c: &Ctx) -> R {
     let t = Theme::Coupon;
     let mut p = Page::new(30.0);
-    p.gap(30);
-    p.text("COUPON", FontChoice::Stencil, 38.0, Align::Center)?;
-    let offer_top = p.height();
-    p.shout(&c.field(t, "offer"), FontChoice::Impact, 150.0)?;
-    let offer_bot = p.height();
-    p.gap(6);
-    p.text(c.body.trim(), FontChoice::Bold, 26.0, Align::Center)?;
-    p.gap(10);
-    p.rule((6, 5), 2, 4);
-    p.leader("CODE", &c.field(t, "code"), FontChoice::Typewriter, 26.0)?;
-    p.leader("VALID UNTIL", &c.field(t, "expires"), FontChoice::Typewriter, 22.0)?;
-    p.gap(8);
-    p.barcode(&c.number(5, 10), 50)?;
-    p.gap(30);
+    // A slot costs the design nothing when it is empty: no pictogram, so the dashed divider comes
+    // back and the ticket is the one the theme drew before the slot existed. An unknown name is no
+    // pictogram either, and the design keeps its own decoration.
+    let pin = c.icon_slot("coupon").and_then(|name| crate::render::svg::icon_source(name));
+    let offer_top;
+    let offer_bot;
+    if let Some(name) = pin {
+        // The pictogram takes the divider's place, in the 20 dots the design gave the divider, so
+        // the ticket keeps its height and nothing on it moves.
+        p.gap(30);
+        p.text("COUPON", FontChoice::Stencil, 38.0, Align::Center)?;
+        offer_top = p.height();
+        p.shout(&c.field(t, "offer"), FontChoice::Impact, 150.0)?;
+        offer_bot = p.height();
+        p.gap(6);
+        p.text(c.body.trim(), FontChoice::Bold, 26.0, Align::Center)?;
+        p.icon(name, 20)?;
+        p.leader("CODE", &c.field(t, "code"), FontChoice::Typewriter, 26.0)?;
+        p.leader("VALID UNTIL", &c.field(t, "expires"), FontChoice::Typewriter, 22.0)?;
+        p.gap(8);
+        p.barcode(&c.number(5, 10), 50)?;
+        p.gap(30);
+    } else {
+        // No pictogram: the dashed divider the design drew before the slot existed.
+        p.gap(30);
+        p.text("COUPON", FontChoice::Stencil, 38.0, Align::Center)?;
+        offer_top = p.height();
+        p.shout(&c.field(t, "offer"), FontChoice::Impact, 150.0)?;
+        offer_bot = p.height();
+        p.gap(6);
+        p.text(c.body.trim(), FontChoice::Bold, 26.0, Align::Center)?;
+        p.gap(10);
+        p.rule((6, 5), 2, 4);
+        p.leader("CODE", &c.field(t, "code"), FontChoice::Typewriter, 26.0)?;
+        p.leader("VALID UNTIL", &c.field(t, "expires"), FontChoice::Typewriter, 22.0)?;
+        p.gap(8);
+        p.barcode(&c.number(5, 10), 50)?;
+        p.gap(30);
+    }
     let mut b = p.done();
     // A cheap screen behind the discount, so the offer reads like newsprint.
     effects::halftone_in(&mut b, 14, offer_top, WIDTH_DOTS - 15, offer_bot, 7, 2);

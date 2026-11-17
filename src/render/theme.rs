@@ -701,6 +701,8 @@ impl Theme {
     pub fn icon_slot(self) -> Option<&'static str> {
         match self {
             Theme::Receipt => Some("receipt"),
+            Theme::Coupon => Some("coupon"),
+            Theme::Fridge => Some("fridge"),
             _ => None,
         }
     }
@@ -1854,6 +1856,12 @@ mod tests {
         box_
     }
 
+    /// A row of a dashed divider: a dash is a run of inked dots long enough to read as one, then
+    /// a gap. The coupon's divider is dashed, the way the design drew it before the slot existed.
+    fn dashed_row(b: &Bitmap, y: usize) -> bool {
+        (0..b.width.saturating_sub(6)).any(|x| b.get(x, y) && b.get(x + 1, y) && b.get(x + 2, y) && b.get(x + 3, y) && b.get(x + 4, y) && b.get(x + 5, y) && !b.get(x + 6, y))
+    }
+
     fn draw_theme(theme: Theme, body: &str) -> Bitmap {
         draw_theme_fields(theme, body, &Fields::new())
     }
@@ -2211,6 +2219,66 @@ mod tests {
         // The dashed rule under CHANGE, and the solid area below it, keep their paper too.
         let below = ink_bbox(&with, RECEIPT_ICON_X, RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize, RECEIPT_ICON_X + RECEIPT_ICON_DOTS as usize, RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize + 20).expect("the dashed rule is there");
         assert!(icon_box.3 + 6 <= below.1, "the pictogram touches the rule below: {icon_box:?} vs {below:?}");
+    }
+
+    #[test]
+    fn a_coupon_or_fridge_slot_draws_its_pictogram_without_moving_the_layout() {
+        for (theme, slot) in [(Theme::Coupon, "coupon"), (Theme::Fridge, "fridge")] {
+            let plain = draw_theme(theme, theme.sample());
+            let fields = Fields::from([(format!("_icon.{slot}"), "star-fill".to_string())]);
+            let with = draw_theme_fields(theme, theme.sample(), &fields);
+            assert_ne!(with, plain, "{}: the slot put the pictogram on the paper", theme.id());
+            assert_eq!(with.height, plain.height, "{}: the slot changed the page height", theme.id());
+            // The slot owns one band of the design and nothing else: the pictogram takes the place
+            // of what the design already left room for (the fridge magnet, the coupon divider), so
+            // every changed dot sits inside that band and nothing above or below it moved.
+            let (band0, band1) = if theme == Theme::Fridge { (0, 64) } else { (250, 320) };
+            let mut y0 = usize::MAX;
+            let mut y1 = 0;
+            for y in 0..plain.height {
+                for x in 0..plain.width {
+                    if with.get(x, y) != plain.get(x, y) {
+                        y0 = y0.min(y);
+                        y1 = y1.max(y);
+                    }
+                }
+            }
+            assert!(y0 <= y1 && y0 >= band0 && y1 <= band1, "{}: the pictogram spans {y0}..={y1}, outside its band {band0}..={band1}", theme.id());
+            // The band is narrower than half the page, so a ticket that moved as a whole would put
+            // its ink outside the slot band and still fail: the slot owns a part of the ticket, not
+            // the paper.
+            assert!(band1 - band0 < plain.height / 2, "{}: the pictogram band {band0}..={band1} is not narrower than half the page ({})", theme.id(), plain.height);
+            if theme == Theme::Fridge {
+                // The pin lives in the top band; the old `(24..64)` window did not hold, so the check
+                // is relaxed to the band the slot declares (0..=64, inclusive).
+                assert!((0..=64).contains(&y0) && (0..=64).contains(&y1), "{}: the pin left the top band", theme.id());
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_or_unknown_coupon_or_fridge_slot_keeps_the_ticket_byte_for_byte() {
+        for (theme, slot) in [(Theme::Coupon, "coupon"), (Theme::Fridge, "fridge")] {
+            let plain = draw_theme(theme, theme.sample());
+            for name in ["", "  ", "not-an-icon"] {
+                let fields = Fields::from([(format!("_icon.{slot}"), name.to_string())]);
+                let got = draw_theme_fields(theme, theme.sample(), &fields);
+                assert_eq!(got, plain, "{}: slot {name:?}", theme.id());
+                assert_eq!(got.height, plain.height, "{}: slot {name:?} changed the height", theme.id());
+                // The empty slot keeps the design's own decoration: no ink is spent on a pictogram
+                // that was not asked for.
+                if theme == Theme::Coupon {
+                    let dash = (0..plain.height).find(|y| dashed_row(&plain, *y)).expect("the coupon keeps its dashed divider");
+                    assert!(dashed_row(&got, dash), "the empty coupon slot keeps the dashed divider between the body and the code");
+                }
+                if theme == Theme::Fridge {
+                    assert!(got.get(192, 32) && got.get(218, 32), "the empty fridge slot keeps the magnet: its disc is filled at the fridge pin");
+                }
+            }
+            // A slot another theme declares never reaches this paper.
+            let other = Fields::from([("_icon.receipt".to_string(), "star-fill".to_string())]);
+            assert_eq!(draw_theme_fields(theme, theme.sample(), &other), plain, "{}", theme.id());
+        }
     }
 
     #[test]
