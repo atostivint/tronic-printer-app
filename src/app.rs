@@ -621,6 +621,7 @@ impl App {
         let mut out: render::Fields =
             self.theme.fields().iter().map(|f| (f.key.to_string(), self.theme_edits.get(f.key).map_or_else(String::new, |e| e.display().0.to_string()))).collect();
         // Settings of the app, not text on the ticket (see `Ctx`).
+        // Placements replaced the `_icon*` slot fields; the slots stay as a renderer capability only.
         if self.theme.shuffles() {
             out.insert("_shuffle".into(), self.form_shuffle.to_string());
         }
@@ -648,10 +649,13 @@ impl App {
         self.touch();
     }
 
-    /// Unpin the pictogram at `index`. Other placements keep their spots and order.
+    /// Unpin the pictogram at `index`. Other placements keep their spots and order. The highlighted
+    /// pictogram (`icon`) follows the remaining placements, so it is never left pointing at one
+    /// that was just removed: it names the first survivor, or nothing when none remain.
     pub fn remove_icon(&mut self, index: usize) {
         if index < self.placements.len() {
             self.placements.remove(index);
+            self.icon = self.placements.first().map(|p| p.name.clone()).unwrap_or_default();
         }
         self.touch();
     }
@@ -2275,6 +2279,18 @@ mod tests {
     }
 
     #[test]
+    fn removing_icons_keeps_the_highlight_on_a_survivor_and_clears_it_at_the_end() {
+        let mut app = tall_plain_app();
+        app.add_icon("star-fill");
+        app.add_icon("heart-fill");
+        assert_eq!(app.icon, "heart-fill");
+        app.remove_icon(0);
+        assert_eq!(app.icon, "heart-fill", "the survivor stays highlighted");
+        app.remove_icon(0);
+        assert!(app.icon.is_empty(), "nothing left to highlight");
+    }
+
+    #[test]
     fn moving_a_placement_moves_its_ink_and_clamps_to_the_paper() {
         let mut app = tall_plain_app();
         let bare = app.compose().unwrap();
@@ -2384,6 +2400,22 @@ mod tests {
         assert!(!app.theme_fields().contains_key("_icon.receipt"), "the app no longer feeds the slot");
         app.refresh();
         assert_eq!(app.composed.as_ref().unwrap(), &with, "the preview matches the print");
+    }
+
+    #[test]
+    fn theme_fields_carry_no_icon_slot_keys() {
+        for theme in [Theme::Receipt, Theme::Coupon, Theme::Fridge] {
+            let mut app = App::default();
+            app.set_theme(theme);
+            app.add_icon("heart-fill");
+            let fields = app.theme_fields();
+            assert!(
+                fields.keys().all(|k| !k.starts_with("_icon")),
+                "{:?} leaked an _icon key: {:?}",
+                theme,
+                fields.keys().filter(|k| k.starts_with("_icon")).collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

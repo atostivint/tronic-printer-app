@@ -1938,13 +1938,20 @@ fn slit_x_w(label: bool) -> (f32, f32) {
 /// when off) and a USB-C port on the side. Its controls (the connection pill and the Print key)
 /// are now a full-width footer row under the scene (`print_footer`), no longer drawn over the
 /// stage on this front or beside a shrunk case. The ticket stands above it and runs into the slit.
-fn printer_body(s: &App, armed: bool) -> El {
-    let light = match &s.link {
-        Link::Online(_) if s.printing.is_busy() => amber(),
+/// The lamp's colour without a scene: linked and idle is blue, amber while working or
+/// connecting, red when off. The view used to choose inline; a pure helper lets the four
+/// states be asserted directly (TP-150).
+fn lamp_color(link: &Link, busy: bool) -> Color {
+    match link {
+        Link::Online(_) if busy => amber(),
         Link::Online(_) => style::linked(),
         Link::Connecting => amber(),
         Link::Offline => red(),
-    };
+    }
+}
+
+fn printer_body(s: &App, armed: bool) -> El {
+    let light = lamp_color(&s.link, s.printing.is_busy());
     let online = matches!(s.link, Link::Online(_));
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
     let label = s.on_a_label_printer();
@@ -3380,5 +3387,149 @@ mod tests {
                     "@{width}: the footer {:?} sits on the printer {:?}", footer, group);
             }
         }
+    }
+
+    // ---- TP-150: UI interaction tests over the real headless tree -------------
+    //
+    // `scene_at` above measures boxes but drops the `Runtime`, and `elements()` only
+    // reports boxes, paths and parent links — it cannot pick a point. Rune's
+    // `Runtime::element_at` is the real, paint-order hit test a press uses. These tests
+    // keep the headless `Runtime` so they can ask it which element is topmost at a point.
+
+    /// Build the same headless scene as `scene_at`, but keep the `Runtime` so a point can
+    /// be picked with `element_at` — the geometry a real press uses.
+    fn picked_scene(setup: fn(&mut App)) -> rune::Runtime<App> {
+        let mut app = App::default();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        app.images = Some(rune::ImageCache::new(waker));
+        setup(&mut app);
+        let mut rt = rune::Runtime::new(app, view, (1140.0, 940.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    #[test]
+    fn a_handle_over_a_field_wins_the_press() {
+        let rt = picked_scene(scene_receipt_icon);
+        let elements = rt.elements();
+        let handle = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("icon-handle-0"))
+            .expect("receipt-icon: no icon-handle-0 in the tree");
+        let field = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("outline-store"))
+            .expect("receipt-icon: no writable store field on the ticket");
+        let r = handle.rect;
+        assert_finite("icon-handle-0", r);
+        assert_finite("outline-store", field.rect);
+        // Press where the handle genuinely sits over the writable field, not just anywhere on
+        // the handle — that overlap is where the paint order in `paper` is supposed to matter.
+        let x0 = r[0].max(field.rect[0]);
+        let y0 = r[1].max(field.rect[1]);
+        let x1 = (r[0] + r[2]).min(field.rect[0] + field.rect[2]);
+        let y1 = (r[1] + r[3]).min(field.rect[1] + field.rect[3]);
+        assert!(x1 - x0 > 1.0 && y1 - y0 > 1.0, "the handle {:?} does not overlap the store field {:?}", r, field.rect);
+        let at = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        // A real point pick, not a look at paint order: the topmost element at that spot.
+        // Both placements share the default spot, so the topmost handle is icon-handle-1 —
+        // still a pictogram handle, which is the invariant (a handle beats a field here).
+        let picked = rt.element_at(at.0, at.1).unwrap_or_else(|| panic!("nothing pickable at {at:?}"));
+        let key = picked.key().unwrap_or("");
+        assert!(
+            key.starts_with("icon-handle-"),
+            "the press at {at:?} over the field landed on {key:?} ({}), not a pictogram handle",
+            picked.path()
+        );
+        assert!(
+            key != "region-store" && key != "outline-store",
+            "a writable field box stole the handle's press: {key:?} ({})",
+            picked.path()
+        );
+    }
+
+    #[test]
+    fn all_picker_chips_can_be_reached_by_scrolling() {
+        let rt = picked_scene(scene_receipt_icon);
+        let vp = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("pictogram-scroll"))
+            .expect("no pictogram-scroll viewport")
+            .rect;
+        let chips: Vec<(String, [f32; 4])> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.key.and_then(|k| (k.starts_with("icon-") && !k.starts_with("icon-handle-")).then_some((k, e.rect))))
+            .collect();
+        assert_eq!(
+            chips.len(),
+            render::svg::ICONS.len() + 1,
+            "expected the 'none' chip + {} icons, drew {}",
+            render::svg::ICONS.len(),
+            chips.len()
+        );
+        assert_eq!(chips[0].0, "icon-none", "the 'none' chip must lead the picker");
+        // `scene_receipt_icon` pins star-fill last, so it is the chosen pictogram and leads the
+        // alphabetical chip list (after 'none'), however far down it would otherwise sit.
+        assert_eq!(
+            chips[1].0,
+            "icon-star-fill",
+            "the chosen pictogram must lead the icon chips: first three are {:?}",
+            &chips[..3]
+        );
+        let below = chips.iter().filter(|(_, r)| r[1] >= vp[1] + vp[3] - 1.0).count();
+        assert!(below > 0, "all {} chips fit the {:.0} pt viewport — scrolling is not needed", chips.len(), vp[3]);
+        let overflow = chips.iter().any(|(_, r)| r[1] + r[3] > vp[1] + vp[3] + 1.0);
+        assert!(overflow, "no chip extends past the viewport's foot");
+    }
+
+    #[test]
+    fn a_heavy_pick_does_not_grow_the_card() {
+        fn no_icons(s: &mut App) {
+            s.drawer_open = false;
+            s.set_theme(render::Theme::Receipt);
+            s.text = rune::TextEdit::new("");
+            s.refresh();
+        }
+        fn three_icons(s: &mut App) {
+            no_icons(s);
+            s.add_icon("heart-fill");
+            s.add_icon("star-fill");
+            s.add_icon("gift-fill");
+        }
+        let (empty, _) = scene_at(1140.0, no_icons);
+        let (heavy, _) = scene_at(1140.0, three_icons);
+        let lines = ICON_CHIP * 3.0 + ICON_CHIP_GAP * 2.0;
+        let empty_vp = *empty.get("pictogram-scroll").expect("no picker in the empty scene");
+        let heavy_vp = *heavy.get("pictogram-scroll").expect("no picker in the heavy scene");
+        assert!((empty_vp[3] - lines).abs() <= 1.0, "empty picker is {} pt, not {lines}", empty_vp[3]);
+        assert!((heavy_vp[3] - lines).abs() <= 1.0, "heavy picker is {} pt, not {lines}", heavy_vp[3]);
+        assert!(
+            (heavy_vp[3] - empty_vp[3]).abs() < 0.5,
+            "three icons grew the viewport from {} to {} pt",
+            empty_vp[3],
+            heavy_vp[3]
+        );
+        let empty_panel = *empty.get("right-panels").expect("no right panel in the empty scene");
+        let heavy_panel = *heavy.get("right-panels").expect("no right panel in the heavy scene");
+        assert!(
+            (heavy_panel[1] + heavy_panel[3] - (empty_panel[1] + empty_panel[3])).abs() < 1.0,
+            "three icons moved the right panel's foot from {} to {}",
+            empty_panel[1] + empty_panel[3],
+            heavy_panel[1] + heavy_panel[3]
+        );
+    }
+
+    #[test]
+    fn the_connected_lamp_is_blue() {
+        let linked = Link::Online("Mini Pocket Printer_BLE".into());
+        assert_eq!(lamp_color(&linked, false), style::linked(), "connected and idle is blue");
+        assert_eq!(lamp_color(&linked, true), amber(), "connected and printing is amber");
+        assert_eq!(lamp_color(&Link::Connecting, false), amber(), "connecting is amber");
+        assert_eq!(lamp_color(&Link::Offline, false), red(), "offline is red");
     }
 }

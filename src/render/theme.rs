@@ -921,11 +921,11 @@ fn effect_by_id(v: &str) -> Effect {
 
 /// Fields whose key starts with `_` are settings of the app, never text on the ticket:
 /// `_shuffle`, `_closing` and `_editing` drive the forms, `_font.<key>`, `_size.<key>` and
-/// `_effect.<key>` set a part's look, and `_icon` names the pictogram the app stacks on a free
-/// row under every pocket ticket. A theme can also declare a slot of its own, keyed `_icon.<slot>`
-/// (the receipt uses `_icon.receipt`): a theme asks for its slot by name through [`Ctx::icon_slot`]
-/// and draws it where its own design leaves room, without moving the app's free row. A slot one
-/// theme declares is read by that theme alone, so it never prints on another's paper.
+/// `_effect.<key>` set a part's look. The app no longer stacks a free `_icon` row under the ticket:
+/// `with_icon` ORs placements onto the page instead. A theme can still declare a slot of its own,
+/// keyed `_icon.<slot>` (the receipt uses `_icon.receipt`): it asks for it by name through
+/// [`Ctx::icon_slot`] and draws it where its own design leaves room. A slot one theme declares is
+/// read by that theme alone, so it never prints on another's paper.
 impl<'a> Ctx<'a> {
     pub fn new(body: &'a str, fields: &'a Fields) -> Ctx<'a> {
         // Empty fields count as missing, so they do not change the numbers and speckle.

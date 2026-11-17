@@ -333,7 +333,30 @@ mod tests {
     fn box_text_size_is_field_rule_for_non_body() {
         let mut app = App::default();
         app.set_theme(Theme::Receipt);
-        // Field key always uses the original formula, regardless of theme
-        assert_eq!(box_text_size(&app, "store", 40.0), (40.0 * 0.62_f32).clamp(15.0, 26.0));
+        // The field size follows the actual rule at different heights: change the formula or a
+        // constant and this fails (low clamps to the floor, high is proportional).
+        let expected = |h: f32| (h * 0.62_f32).clamp(15.0, 26.0);
+        assert_eq!(box_text_size(&app, "store", 20.0), expected(20.0));
+        assert_eq!(box_text_size(&app, "store", 80.0), expected(80.0));
+    }
+
+    #[test]
+    fn a_full_drag_gesture_on_a_handle_moves_only_the_placement() {
+        // The same state calls as the `on_drag` closure in `icon_layer`, not Rune's pointer delivery.
+        let mut app = App::default();
+        app.add_icon("star-fill");
+        assert_eq!(app.editing, None);
+        app.begin_icon_drag(0, 0.0, 0.0);
+        for travel in [10.0_f32, 20.0, 30.0] {
+            app.drag_icon_to(travel, travel, 0.87);
+        }
+        let landed = 24 + (30.0_f32 / 0.87_f32) as i32;
+        assert_eq!((app.placements[0].x, app.placements[0].y), (landed, landed));
+        // Repeating the same travel reports the same absolute position: nothing moves further.
+        app.drag_icon_to(30.0, 30.0, 0.87);
+        assert_eq!((app.placements[0].x, app.placements[0].y), (landed, landed));
+        app.end_icon_drag();
+        assert_eq!(app.editing, None);
+        assert_eq!(app.placements.len(), 1);
     }
 }
