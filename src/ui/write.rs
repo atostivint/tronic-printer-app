@@ -1,7 +1,7 @@
 //! Writing straight on the preview: the outlines, the boxes on the paper, and the bar under it.
 
 use rune::tok::type_;
-use rune::{Color, El, col, el, row, text};
+use rune::{Color, Drag, El, Phase, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant};
 
 use crate::app::App;
@@ -65,6 +65,48 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
                     }),
             );
         }
+    }
+    layer
+}
+
+/// Size of a pictogram's drag handle on the preview, in paper points (one dot is one point, so 40
+/// matches the 40-dot glyph drawn underneath).
+const ICON_HANDLE: f32 = 40.0;
+
+/// Where a placement's handle sits on the preview: the same paper offsets the bitmap uses, so the
+/// frame lands exactly on the drawn glyph. Pure so the geometry can be tested on its own.
+fn icon_handle_xy(x: i32, y: i32) -> (f32, f32) {
+    (render::PAPER_MARGIN as f32 + x as f32, render::TEETH as f32 + y as f32)
+}
+
+/// A faint frame round each pictogram pinned to the ticket, dragging it to a new spot. The frames
+/// are added *after* the field outlines (see `paper`), so a handle over a writable part wins the
+/// press; elsewhere clicking a field still opens its box. `fit` turns the pointer's screen delta
+/// into paper dots, because the stage the frames live in is scaled to fit the window.
+pub(crate) fn icon_layer(s: &App, full: f32, fit: f32) -> El {
+    let mut layer = col().absolute(0.0, 0.0).size(render::PREVIEW_WIDTH as f32, full);
+    for (index, p) in s.placements.iter().enumerate() {
+        let (x, y) = icon_handle_xy(p.x, p.y);
+        layer = layer.child(
+            el()
+                .key(format!("icon-handle-{index}"))
+                .role("button")
+                .label(format!("Move {}", p.name))
+                .focusable(true)
+                .absolute(x, y)
+                .size(ICON_HANDLE, ICON_HANDLE)
+                .radius(6.0)
+                .border(1.5, coral().alpha(0.18))
+                .hover(coral().alpha(0.9))
+                .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+                    // A still pointer fires Move every frame with a zero delta: no state change and
+                    // no repaint then, so dragging one icon does not redraw the whole ticket.
+                    if d.phase == Phase::Move && (d.dx != 0.0 || d.dy != 0.0) {
+                        s.move_icon(index, (d.dx / fit) as i32, (d.dy / fit) as i32);
+                        tx.instant();
+                    }
+                }),
+        );
     }
     layer
 }
@@ -217,6 +259,14 @@ pub(crate) fn write_bar(s: &App) -> Option<El> {
 mod tests {
     use super::*;
     use crate::render::Theme;
+
+    #[test]
+    fn an_icon_handle_sits_on_the_drawn_glyph() {
+        // The handle uses the same paper offsets as the bitmap: the pictogram's top-left corner
+        // lands at (PAPER_MARGIN + x, TEETH + y), here 40 + 24 and 12 + 24.
+        assert_eq!(icon_handle_xy(24, 24), (64.0, 36.0));
+        assert_eq!(icon_handle_xy(200, 120), (240.0, 132.0));
+    }
 
     #[test]
     fn the_writable_frame_clears_its_glyphs_and_stays_on_the_paper() {

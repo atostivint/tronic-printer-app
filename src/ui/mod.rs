@@ -2312,6 +2312,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
             }
             if !s.printing.is_busy() && s.mode == Mode::Text {
                 paper = paper.child(write_layer(s, full, turned));
+                // Handles are added last so a pictogram the user pinned over a field wins the
+                // press; everywhere else the field outlines still open their write boxes.
+                paper = paper.child(icon_layer(s, full, fit));
             }
             // An empty Codes sheet is the code box: pressing it writes the code text on the paper,
             // like the panel's own text area (the box stays up while the code is typed).
