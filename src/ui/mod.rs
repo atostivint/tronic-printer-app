@@ -464,7 +464,13 @@ fn text_settings(s: &App) -> El {
 /// pushes the card's bottom down — the defect the old three-line row used to guard against. A
 /// quiet caption and a down chevron under the viewport say that more icons wait below, since the
 /// scroll bar follows the system preference and hides at rest.
+///
+/// A framed theme with no slot of its own gets one quiet line instead: the only place a free row
+/// could land is blank paper outside the ticket's border, where it reads as a stray sticker.
 fn pictogram_section(s: &App) -> El {
+    if s.theme != Theme::Plain && s.theme.icon_slot().is_none() {
+        return text("This ticket has no place for a pictogram.".to_string()).font(type_::LABEL).color(dim()).wrap();
+    }
     let paper = style::rgb(0xFAF6EC);
     let chosen = s.icon.trim();
     let mut tiles = row().w_full().gap(ICON_CHIP_GAP).flex_wrap();

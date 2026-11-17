@@ -226,6 +226,9 @@ pub fn fine(c: &Ctx) -> R {
     p.begin("amount");
     p.gap(8);
     p.text("AMOUNT DUE", FontChoice::Sans, 18.0, Align::Center)?;
+    // Impact's digits begin at the very top of their row. Without their own gap they sit on the
+    // caption's baseline and the two lines read as one smudge.
+    p.gap(8);
     p.text(&format!("{} EUR", c.field(t, "amount")), FontChoice::Impact, 56.0, Align::Center)?;
     p.gap(8);
     p.end();
@@ -247,8 +250,6 @@ pub fn fine(c: &Ctx) -> R {
         draw::rect(&mut b, 16, top, WIDTH_DOTS - 17, bottom, 3);
         draw::rect(&mut b, 23, top + 7, WIDTH_DOTS - 24, bottom - 7, 1);
     }
-    // Unpaid, slapped on over the amount at an angle.
-    effects::stamp(&mut b, WIDTH_DOTS as i32 / 2, (amount_top + amount_h / 2) as i32 + 12, 212, 70, "UNPAID", -9.0);
     Ok(b)
 }
 

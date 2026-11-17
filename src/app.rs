@@ -557,17 +557,18 @@ impl App {
         }
     }
 
-    /// Add the one free pictogram to a pocket ticket, on a row of its own *under* the drawing.
-    /// It is stacked, never drawn over the theme, and set at the app's text margin so it sits
-    /// inside the paper's edge like the body of a Plain ticket. A blank sheet, a label job and
-    /// the other tabs keep their bitmap unchanged.
+    /// Add the one free pictogram to a **Plain** pocket ticket, on a row of its own *under* the
+    /// drawing. Plain has no frame, so the row reads as part of the sheet. A themed ticket draws
+    /// its own border and ends with its own ink: a free row would land on blank paper *outside*
+    /// that frame, like a stray sticker. The themes that place a pictogram themselves keep their
+    /// slot (`Theme::icon_slot`, fed by `theme_fields`) and get no free row either.
     fn with_icon(&self, ticket: Bitmap) -> Bitmap {
         if self.mode != Mode::Text || self.on_a_label_printer() || self.shows_blank_sheet() {
             return ticket;
         }
-        // A theme that draws the pictogram in a slot of its own design has already inked it onto
-        // the ticket: stacking the free row too would print the same image twice.
-        if self.theme.icon_slot().is_some() {
+        // Only the borderless sheet takes a free row. A themed ticket that declares a slot gets
+        // its pictogram from `theme_fields`, drawn by the theme inside its own design.
+        if self.theme != Theme::Plain {
             return ticket;
         }
         let name = self.icon.trim();
@@ -2112,6 +2113,7 @@ mod tests {
     #[test]
     fn a_pictogram_gets_its_own_row_under_a_pocket_ticket() {
         let mut app = App::default();
+        assert_eq!(app.theme, Theme::Plain, "the free row belongs to the borderless sheet");
         app.text = TextEdit::new("hello");
         let bare = app.compose().expect("a Plain ticket");
         app.set_icon("star-fill");
@@ -2180,6 +2182,16 @@ mod tests {
         let label = app.compose().unwrap();
         app.set_icon("");
         assert_eq!(app.compose().unwrap(), label, "a label printer gets no pocket pictogram");
+
+        // A framed theme has no borderless sheet to stack onto. With no slot of its own, an icon
+        // in state must leave the paper byte-for-byte alone: no stray row outside the frame.
+        app.preferred_kind = None;
+        assert!(Theme::Fine.icon_slot().is_none(), "Fine draws a frame, not a pictogram slot");
+        app.set_theme(Theme::Fine);
+        let framed = app.compose().expect("a Fine ticket");
+        app.set_icon("star-fill");
+        assert_eq!(app.compose().unwrap(), framed, "a framed ticket has no stray pictogram below its frame");
+        app.set_icon("");
     }
 
     #[test]
