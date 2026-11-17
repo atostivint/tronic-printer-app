@@ -35,14 +35,21 @@ pub struct ThumbDrag {
 /// The preview image can't be taller than this many dots (Rune's limit is 8192 pixels).
 const MAX_PREVIEW_ROWS: usize = 8000;
 
-/// Reserved theme-field key for the pictogram printed under a pocket ticket. It travels with the
-/// other fields but `Ctx` ignores it (keys starting with `_` are settings, not text). The UI will
-/// offer the vendored set from [`crate::render::svg::ICONS`] for it.
-pub const ICON_FIELD: &str = "_icon";
-/// Size of that pictogram, in dots (40 dots is about 5 mm on the 203 dpi head).
+/// Size of a pictogram, in dots (40 dots is about 5 mm on the 203 dpi head).
 const ICON_DOTS: u32 = 40;
-/// Blank rows between the ticket and its pictogram, so the two never touch.
-const ICON_AIR: usize = 4;
+/// Where a newly picked pictogram lands: just inside the paper's top-left corner, in dots.
+const ICON_DEFAULT_X: i32 = 24;
+const ICON_DEFAULT_Y: i32 = 24;
+
+/// One pictogram pinned to a pocket ticket. `x` and `y` are paper dots from the ticket's top-left
+/// and mark the icon's top-left corner. The user may drop one right over printed ink on purpose;
+/// the app only keeps the box inside the paper (see [`App::move_icon`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconPlacement {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -241,9 +248,12 @@ pub struct App {
     pub text_opts: TextOpts,
     /// How the text is dressed, and the little form that theme asks for.
     pub theme: Theme,
-    /// The pictogram added under a pocket text ticket, by name from [`crate::render::svg::ICONS`].
-    /// Empty until the UI offers one; never drawn on labels, other tabs or a blank sheet.
+    /// The name of the last pictogram picked, from [`crate::render::svg::ICONS`]. The UI highlights
+    /// its chip with this; the ink itself comes from [`App::placements`], which may hold several.
     pub icon: String,
+    /// Every pictogram drawn on the pocket ticket, in the order they were picked. Each is ORed
+    /// where it sits, so several can overlap. Labels and blank sheets receive none of them.
+    pub placements: Vec<IconPlacement>,
     /// What is written in the form's boxes, by field key. Keyed, not positional: a theme reloaded
     /// under the form cannot move a value into another field's box.
     pub theme_edits: BTreeMap<&'static str, TextEdit>,
@@ -373,6 +383,7 @@ impl Default for App {
             text_opts: TextOpts::default(),
             theme: Theme::Plain,
             icon: String::new(),
+            placements: Vec::new(),
             theme_edits: BTreeMap::new(),
             theme_bodies: BTreeMap::new(),
             editing: None,
@@ -557,33 +568,29 @@ impl App {
         }
     }
 
-    /// Add the one free pictogram to a **Plain** pocket ticket, on a row of its own *under* the
-    /// drawing. Plain has no frame, so the row reads as part of the sheet. A themed ticket draws
-    /// its own border and ends with its own ink: a free row would land on blank paper *outside*
-    /// that frame, like a stray sticker. The themes that place a pictogram themselves keep their
-    /// slot (`Theme::icon_slot`, fed by `theme_fields`) and get no free row either.
+    /// OR every pinned pictogram onto a pocket ticket where the user put it. A placement may cover
+    /// printed ink — that is the point of a free placement — so no row is added and the ticket
+    /// keeps its height. A box that would fall off a short ticket is clamped onto it, never
+    /// silently dropped: a one-line Plain body is shorter than `ICON_DEFAULT_Y + ICON_DOTS`.
     fn with_icon(&self, ticket: Bitmap) -> Bitmap {
         if self.mode != Mode::Text || self.on_a_label_printer() || self.shows_blank_sheet() {
             return ticket;
         }
-        // Only the borderless sheet takes a free row. A themed ticket that declares a slot gets
-        // its pictogram from `theme_fields`, drawn by the theme inside its own design.
-        if self.theme != Theme::Plain {
+        // No paper to draw onto. Otherwise a placement is clamped in, not skipped.
+        if ticket.width == 0 || ticket.height == 0 {
             return ticket;
         }
-        let name = self.icon.trim();
-        if name.is_empty() {
-            return ticket;
+        let mut ticket = ticket;
+        for p in &self.placements {
+            // A stale name (from an older build) is ignored, not fatal.
+            let Ok(icon) = render::svg::icon_bitmap(&p.name, ICON_DOTS) else {
+                continue;
+            };
+            let x = p.x.clamp(0, ticket.width.saturating_sub(ICON_DOTS as usize) as i32);
+            let y = p.y.min(ticket.height.saturating_sub(ICON_DOTS as usize) as i32);
+            render::draw::or_at(&mut ticket, &icon, x, y);
         }
-        // A name outside the vendored set is an error from the renderer, not a reason to change
-        // the ticket: an unknown icon leaves today's bitmap exactly as it was.
-        let Ok(icon) = render::svg::icon_bitmap(name, ICON_DOTS) else {
-            return ticket;
-        };
-        let mut row = Bitmap::blank(ICON_DOTS as usize);
-        let left = (self.text_opts.margin_x.max(0.0) as usize).min(protocol::WIDTH_DOTS - ICON_DOTS as usize);
-        render::draw::or_at(&mut row, &icon, left as i32, 0);
-        render::stack(&[ticket, row], ICON_AIR)
+        ticket
     }
 
     /// The height of the blank sheet every tab shows when it has nothing to compose: three lines
@@ -604,22 +611,44 @@ impl App {
         if self.theme.is_form() {
             out.insert("_closing".into(), if self.closing_line { "on" } else { "off" }.into());
         }
-        if !self.icon.trim().is_empty() {
-            out.insert(ICON_FIELD.into(), self.icon.clone());
-            // A theme that declares a slot draws this pictogram in a spot of its own design (the
-            // receipt uses it beside the PAID stamp). Other themes read no slot and keep the free
-            // row alone.
-            if let Some(slot) = self.theme.icon_slot() {
-                out.insert(format!("_icon.{slot}"), self.icon.clone());
-            }
-        }
         out
     }
 
-    /// Choose the pictogram printed below pocket tickets, by name from `svg::ICONS`; an empty
-    /// name removes it. The UI will offer the vendored set for this reserved field.
+    /// Set the name highlighted on the pictogram chip. The ink comes from [`App::add_icon`]; this
+    /// only tracks which pictogram was picked last so the UI can keep its border on it.
     pub fn set_icon(&mut self, name: &str) {
         self.icon = name.to_string();
+        self.touch();
+    }
+
+    /// Pin a new pictogram onto the pocket ticket. A name outside [`render::svg::ICONS`] is ignored
+    /// outright. There is no cap: every pick adds another placement, even over existing ink.
+    pub fn add_icon(&mut self, name: &str) {
+        if !render::svg::ICONS.iter().any(|(n, _)| *n == name) {
+            return;
+        }
+        self.placements.push(IconPlacement { name: name.to_string(), x: ICON_DEFAULT_X, y: ICON_DEFAULT_Y });
+        self.icon = name.to_string();
+        self.touch();
+    }
+
+    /// Unpin the pictogram at `index`. Other placements keep their spots and order.
+    pub fn remove_icon(&mut self, index: usize) {
+        if index < self.placements.len() {
+            self.placements.remove(index);
+        }
+        self.touch();
+    }
+
+    /// Drag a placement by (`dx`, `dy`) dots. The x box stays on the 384-dot paper; y only has to
+    /// stay positive — a ticket's height is known after composition, so [`App::with_icon`] clamps
+    /// the box onto a short sheet (this is only a safety net for that case).
+    pub fn move_icon(&mut self, index: usize, dx: i32, dy: i32) {
+        if let Some(p) = self.placements.get_mut(index) {
+            let max_x = protocol::WIDTH_DOTS as i32 - ICON_DOTS as i32;
+            p.x = (p.x + dx).clamp(0, max_x);
+            p.y = (p.y + dy).max(0);
+        }
         self.touch();
     }
 
@@ -2110,88 +2139,170 @@ mod tests {
         assert_eq!(app.composed.as_ref().unwrap().height, render::text("A", app.text_opts).unwrap().height);
     }
 
-    #[test]
-    fn a_pictogram_gets_its_own_row_under_a_pocket_ticket() {
+    /// Count dots that turned black inside a pictogram-sized box: how we tell where an icon landed.
+    fn added_ink(before: &Bitmap, after: &Bitmap, x: i32, y: i32) -> usize {
+        let (x, y) = (x as usize, y as usize);
+        let mut n = 0;
+        for row in y..y + ICON_DOTS as usize {
+            for col in x..x + ICON_DOTS as usize {
+                if after.get(col, row) && !before.get(col, row) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// A Plain ticket tall enough for two 40-dot boxes at y = 24.
+    fn tall_plain_app() -> App {
         let mut app = App::default();
-        assert_eq!(app.theme, Theme::Plain, "the free row belongs to the borderless sheet");
-        app.text = TextEdit::new("hello");
-        let bare = app.compose().expect("a Plain ticket");
-        app.set_icon("star-fill");
-        assert_eq!(app.theme_fields().get(ICON_FIELD).map(String::as_str), Some("star-fill"), "the reserved field travels with the others");
-        let with = app.compose().expect("the ticket with a pictogram");
-        assert!(with.height > bare.height, "the pictogram grows the ticket");
-        assert_eq!(with.height, bare.height + ICON_DOTS as usize + ICON_AIR, "one 40-dot row plus 4 dots of air");
-        assert_ne!(with, bare, "the pictogram is on the paper");
-        assert_eq!(&with.data[..bare.data.len()], &bare.data[..], "the theme's ink is not moved");
-        app.refresh();
-        assert_eq!(app.composed.as_ref().unwrap(), &with, "the preview and the print carry it too");
+        app.text = TextEdit::new("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight");
+        app
     }
 
     #[test]
-    fn a_theme_with_its_own_icon_slot_gets_no_extra_row() {
+    fn a_short_plain_ticket_still_receives_a_clamped_icon() {
+        let mut app = App::default();
+        app.text = TextEdit::new("hi");
+        let bare = app.compose().expect("a one-line Plain ticket");
+        assert!(bare.height < ICON_DEFAULT_Y as usize + ICON_DOTS as usize, "one line is shorter than the old skip threshold");
+        app.add_icon("star-fill");
+        let with = app.compose().expect("the icon composes on a short ticket");
+        assert_eq!(with.height, bare.height, "clamping never adds a row");
+
+        let x = ICON_DEFAULT_X.clamp(0, bare.width.saturating_sub(ICON_DOTS as usize) as i32);
+        let y = ICON_DEFAULT_Y.min(bare.height.saturating_sub(ICON_DOTS as usize) as i32);
+        assert!(y < ICON_DEFAULT_Y, "the box slid down onto the short paper instead of being dropped");
+        assert!(added_ink(&bare, &with, x, y) > 0, "star ink landed at the clamped spot");
+        assert!((x as usize + ICON_DOTS as usize) <= with.width, "the box stays on the paper horizontally");
+        assert!((y as usize + ICON_DOTS as usize) <= with.height, "and vertically");
+
+        // A body that is barely non-empty still keeps the icon on the paper.
+        app.placements.clear();
+        app.text = TextEdit::new("A");
+        let bare_short = app.compose().unwrap();
+        app.add_icon("star-fill");
+        let with_short = app.compose().unwrap();
+        let y_short = ICON_DEFAULT_Y.min(bare_short.height.saturating_sub(ICON_DOTS as usize) as i32);
+        assert!(added_ink(&bare_short, &with_short, x, y_short) > 0, "still drawn on an even shorter body");
+        assert!((y_short as usize + ICON_DOTS as usize) <= with_short.height, "box still on paper");
+    }
+
+    #[test]
+    fn several_placements_are_all_drawn_over_a_pocket_ticket() {
+        let mut app = tall_plain_app();
+        let bare = app.compose().expect("a Plain ticket");
+        assert!(bare.height >= ICON_DEFAULT_Y as usize + ICON_DOTS as usize, "the test paper is tall enough");
+        app.add_icon("star-fill");
+        app.add_icon("heart-fill");
+        assert_eq!(app.placements.len(), 2, "there is no cap on how many may be pinned");
+        app.move_icon(1, 176, 0); // 24 -> 200, well inside the 384-dot paper
+        let with = app.compose().unwrap();
+        assert_eq!(with.height, bare.height, "placements overwrite dots; they never add a row");
+        assert!(added_ink(&bare, &with, ICON_DEFAULT_X, ICON_DEFAULT_Y) > 0, "the first icon is drawn");
+        assert!(added_ink(&bare, &with, 200, ICON_DEFAULT_Y) > 0, "the second icon is drawn too");
+        app.refresh();
+        assert_eq!(app.composed.as_ref().unwrap(), &with, "the preview and the print carry both");
+    }
+
+    #[test]
+    fn removing_one_placement_leaves_the_other_in_place() {
+        let mut app = tall_plain_app();
+        let bare = app.compose().unwrap();
+        app.add_icon("star-fill");
+        app.add_icon("heart-fill");
+        app.move_icon(1, 176, 0);
+        app.dirty = false;
+        app.remove_icon(0);
+        assert_eq!(app.placements.len(), 1);
+        assert_eq!(app.placements[0].name, "heart-fill");
+        assert!(app.dirty, "removing asks for a redraw");
+        let with = app.compose().unwrap();
+        assert_eq!(added_ink(&bare, &with, ICON_DEFAULT_X, ICON_DEFAULT_Y), 0, "the removed icon is gone");
+        assert!(added_ink(&bare, &with, 200, ICON_DEFAULT_Y) > 0, "the other one stays");
+    }
+
+    #[test]
+    fn moving_a_placement_moves_its_ink_and_clamps_to_the_paper() {
+        let mut app = tall_plain_app();
+        let bare = app.compose().unwrap();
+        app.add_icon("star-fill");
+        let start = app.compose().unwrap();
+        assert!(added_ink(&bare, &start, ICON_DEFAULT_X, ICON_DEFAULT_Y) > 0);
+        app.dirty = false;
+        app.move_icon(0, 100, 0);
+        let moved = app.compose().unwrap();
+        assert_eq!(added_ink(&bare, &moved, ICON_DEFAULT_X, ICON_DEFAULT_Y), 0, "the old spot is clean again");
+        assert!(added_ink(&bare, &moved, ICON_DEFAULT_X + 100, ICON_DEFAULT_Y) > 0, "the ink moved with it");
+        assert!(app.dirty, "moving asks for a redraw");
+        app.move_icon(0, 10_000, 0);
+        assert_eq!(app.placements[0].x, protocol::WIDTH_DOTS as i32 - ICON_DOTS as i32, "x stops at the right edge");
+        app.move_icon(0, -10_000, 0);
+        assert_eq!(app.placements[0].x, 0, "x stops at the left edge");
+        app.move_icon(0, 0, -10_000);
+        assert_eq!(app.placements[0].y, 0, "y never goes above the paper");
+    }
+
+    #[test]
+    fn an_unknown_or_empty_name_adds_no_placement() {
+        let mut app = tall_plain_app();
+        let bare = app.compose().unwrap();
+        app.dirty = false;
+        app.add_icon("not-an-icon");
+        app.add_icon("");
+        assert!(app.placements.is_empty(), "only vendored names are pinned");
+        assert!(app.icon.is_empty(), "and the chip stays empty");
+        assert!(!app.dirty, "nothing changed, so there is nothing to redraw");
+        assert_eq!(app.compose().unwrap(), bare, "the ticket is byte-for-byte the same");
+    }
+
+    #[test]
+    fn a_label_ticket_never_receives_a_placement() {
+        let mut app = tall_plain_app();
+        app.preferred_kind = Some(protocol::Kind::Label);
+        let label = app.compose().unwrap();
+        app.add_icon("star-fill");
+        assert_eq!(app.placements.len(), 1, "the state keeps the pick");
+        assert_eq!(app.compose().unwrap(), label, "but the label has no pictogram");
+        app.refresh();
+        assert_eq!(app.composed.as_ref().unwrap(), &label, "and neither does the preview");
+    }
+
+    #[test]
+    fn a_themed_pocket_ticket_gets_the_placement_once_and_no_slot_is_fed() {
         let mut app = App::default();
         app.set_theme(Theme::Receipt);
-        let bare = app.compose().expect("a plain receipt");
-        app.set_icon("heart-fill");
-        let with = app.compose().expect("the receipt with its own slot drawn");
-        assert_eq!(with.height, bare.height, "the receipt keeps its height: no 44-dot free row");
-        assert_ne!(with, bare, "the pictogram is drawn inside the receipt's slot");
-        assert_eq!(app.theme_fields().get("_icon.receipt").map(String::as_str), Some("heart-fill"), "the slot carries the icon");
-        // The preview goes through `refresh` (which also calls `with_icon`), so it must not grow.
-        app.refresh();
-        assert_eq!(app.composed.as_ref().unwrap().height, bare.height, "the preview has no free row either");
-    }
-
-    #[test]
-    fn an_empty_or_unknown_icon_name_leaves_the_ticket_byte_for_byte() {
-        let mut app = App::default();
         app.text = TextEdit::new("hello");
-        let bare = app.compose().expect("a Plain ticket");
-        app.set_icon("not-an-icon");
-        assert_eq!(app.compose().unwrap(), bare, "an unknown name is ignored");
-        app.set_icon("");
-        assert_eq!(app.compose().unwrap(), bare, "an empty name restores today's bitmap");
-        assert!(!app.theme_fields().contains_key(ICON_FIELD), "and the reserved field is left out");
+        let bare = app.compose().unwrap();
+        app.add_icon("heart-fill");
+        let with = app.compose().unwrap();
+        assert!(bare.height >= ICON_DEFAULT_Y as usize + ICON_DOTS as usize, "the receipt is tall enough");
+        assert_eq!(with.height, bare.height, "no free row is stacked under the frame");
+        assert!(added_ink(&bare, &with, ICON_DEFAULT_X, ICON_DEFAULT_Y) > 0, "the pinned icon is drawn over the theme");
+        assert!(!app.theme_fields().contains_key("_icon.receipt"), "the app no longer feeds the slot");
+        app.refresh();
+        assert_eq!(app.composed.as_ref().unwrap(), &with, "the preview matches the print");
     }
 
     #[test]
-    fn the_pictogram_is_only_on_pocket_text_tickets() {
+    fn placements_only_reach_pocket_text_tickets() {
         let mut app = App::default();
-        app.set_icon("star-fill");
+        app.add_icon("star-fill");
         let blank = app.compose().expect("a blank sheet");
-        app.set_icon("");
+        app.placements.clear();
         assert_eq!(app.compose().unwrap(), blank, "the blank sheet has no pictogram");
 
-        app.set_icon("star-fill");
+        app.add_icon("star-fill");
         app.code_text = TextEdit::new("https://example.com");
         app.mode = Mode::Codes;
         let code = app.compose().unwrap();
-        app.set_icon("");
+        app.placements.clear();
         assert_eq!(app.compose().unwrap(), code, "Codes has no pictogram");
 
-        app.set_icon("");
         app.mode = Mode::Image;
         let image = app.compose().unwrap();
-        app.set_icon("star-fill");
+        app.add_icon("star-fill");
         assert_eq!(app.compose().unwrap(), image, "Image has no pictogram");
-
-        app.set_icon("star-fill");
-        app.mode = Mode::Text;
-        app.text = TextEdit::new("hello");
-        app.preferred_kind = Some(protocol::Kind::Label);
-        let label = app.compose().unwrap();
-        app.set_icon("");
-        assert_eq!(app.compose().unwrap(), label, "a label printer gets no pocket pictogram");
-
-        // A framed theme has no borderless sheet to stack onto. With no slot of its own, an icon
-        // in state must leave the paper byte-for-byte alone: no stray row outside the frame.
-        app.preferred_kind = None;
-        assert!(Theme::Fine.icon_slot().is_none(), "Fine draws a frame, not a pictogram slot");
-        app.set_theme(Theme::Fine);
-        let framed = app.compose().expect("a Fine ticket");
-        app.set_icon("star-fill");
-        assert_eq!(app.compose().unwrap(), framed, "a framed ticket has no stray pictogram below its frame");
-        app.set_icon("");
     }
 
     #[test]

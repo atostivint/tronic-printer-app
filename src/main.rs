@@ -244,14 +244,16 @@ fn scene_text(s: &mut App) {
     s.text = rune::TextEdit::new("Hello from Windows!\nGroceries:\n- bread\n- coffee\n- more coffee");
 }
 
-/// A pictogram on a composed Plain ticket, with the Theme settings card beside it. The right
+/// Two pictograms on a composed Plain ticket, with the Theme settings card beside it. The right
 /// panel is always built in Text mode and starts open on Theme, so the pictogram chips — with the
 /// chosen one lit coral — are already on screen; the left drawer only folds the gallery rail.
 fn scene_icon(s: &mut App) {
     scene_online(s);
     s.set_theme(render::Theme::Plain);
     s.text = rune::TextEdit::new("Bonjour, la maison.");
-    s.set_icon("heart-fill");
+    s.add_icon("heart-fill");
+    s.add_icon("star-fill");
+    s.move_icon(1, 200, 0);
     // `with_icon` adds the pictogram row in `refresh`, which a single headless frame may skip.
     s.refresh();
 }
@@ -270,7 +272,7 @@ fn scene_receipt_icon(s: &mut App) {
     scene_online(s);
     s.text = rune::TextEdit::new("");
     s.set_theme(render::Theme::Receipt);
-    s.set_icon("heart-fill");
+    s.add_icon("heart-fill");
     s.refresh();
 }
 

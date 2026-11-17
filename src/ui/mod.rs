@@ -452,12 +452,12 @@ fn text_settings(s: &App) -> El {
     out
 }
 
-/// The Text-mode pictogram picker, under the strip in the Theme settings card: a "none" chip,
-/// then the chosen pictogram if any, then every other vendored icon in alphabetical order, each a
-/// small paper swatch with its preview fitted in. Promoting the chosen chip keeps its coral border
-/// in the first line however far down the list it sits. The icon's name is the tooltip, not a
-/// visible caption. A press picks it at once — `set_icon` touches the app, so the preview rebuilds
-/// on the next frame.
+/// The Text-mode pictogram picker, under the strip in the Theme settings card: a "none" chip that
+/// removes every pictogram, then every vendored icon in alphabetical order, each a small paper
+/// swatch with its preview fitted in. Promoting the last-picked chip keeps its coral border in the
+/// first line however far down the list it sits. The icon's name is the tooltip, not a visible
+/// caption. A press *adds* that pictogram to the ticket — `add_icon` appends a placement and
+/// touches the app, so the preview rebuilds on the next frame.
 ///
 /// With forty-two icons the chips wrap onto five lines. They live in a viewport fixed at three
 /// lines (80 pt): the overflow scrolls instead of growing the card, so adding an icon no longer
@@ -465,34 +465,36 @@ fn text_settings(s: &App) -> El {
 /// quiet caption and a down chevron under the viewport say that more icons wait below, since the
 /// scroll bar follows the system preference and hides at rest.
 ///
-/// A framed theme with no slot of its own gets one quiet line instead: the only place a free row
-/// could land is blank paper outside the ticket's border, where it reads as a stray sticker.
+/// Under the caption, the pictograms actually on the ticket are listed as compact chips, each with
+/// a cross to remove just that one. The row is one chip tall and clipped, so pinning a dozen icons
+/// never grows the card. Every pocket theme can hold them now (Plain, Fine, Receipt — all of them),
+/// so the picker is shown on every Text-mode ticket.
 fn pictogram_section(s: &App) -> El {
-    if s.theme != Theme::Plain && s.theme.icon_slot().is_none() {
-        return text("This ticket has no place for a pictogram.".to_string()).font(type_::LABEL).color(dim()).wrap();
-    }
     let paper = style::rgb(0xFAF6EC);
     let chosen = s.icon.trim();
     let mut tiles = row().w_full().gap(ICON_CHIP_GAP).flex_wrap();
 
-    // The first chip clears the pictogram. A small close cross stands in for the icon preview.
+    // The first chip removes every pictogram. A small close cross stands in for the icon preview.
     let none_on = chosen.is_empty();
     tiles = tiles.child(
         el()
             .key("icon-none")
             .role("button")
-            .label("No pictogram".to_string())
+            .label("Remove all pictograms".to_string())
             .focusable(true)
             .size(ICON_CHIP, ICON_CHIP)
             .radius(6.0)
             .center()
             .fill(paper)
             .border(if none_on { 2.0 } else { 1.0 }, if none_on { coral() } else { ink().alpha(0.12) })
-            .help("No pictogram")
+            .help("Remove all pictograms")
             // Paper swatch: draw with the paper kit's own ink, which is dark in every palette.
             // `ink()` is white in the default palette and vanished against the cream fill.
             .child(icon(&glyphs::CLOSE, 16.0).color(style::paper_kit().c.text_base))
-            .on_press(|s: &mut App| s.set_icon("")),
+            .on_press(|s: &mut App| {
+                s.placements.clear();
+                s.set_icon("");
+            }),
     );
 
     // The chosen pictogram leads the alphabetical list so its coral border is always on screen.
@@ -517,7 +519,7 @@ fn pictogram_section(s: &App) -> El {
             .fill(paper)
             .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { ink().alpha(0.12) })
             .help(name)
-            .on_press(move |s: &mut App| s.set_icon(name));
+            .on_press(move |s: &mut App| s.add_icon(name));
         if let Some(image) = s.icon_thumbs.get(name) {
             // Fit the preview inside a square inset of the paper swatch. Painting the pixels on
             // the chip itself cropped a wide glyph at the swatch's edge; a centred child keeps the
@@ -551,7 +553,40 @@ fn pictogram_section(s: &App) -> El {
         .h(14.0)
         .child(caption("Scroll for more"))
         .child(icon(&glyphs::CHEVRON_DOWN, 14.0).color(dim()).a11y_hidden());
-    col().w_full().gap(ROW_GAP).child(caption("Pictogram")).child(viewport.scroll_bar(kit())).child(more)
+    let mut out = col().w_full().gap(ROW_GAP).child(caption("Pictogram"));
+    if !s.placements.is_empty() {
+        // The pictograms on the ticket, one compact chip each. Rebuilt every frame, so the index
+        // captured by each cross always matches the placement it removes, even after earlier ones
+        // go. Fixed at one chip tall and clipped, so the card never grows however many are pinned.
+        let mut placed = row().w_full().gap(ICON_CHIP_GAP).flex_wrap().h(ICON_CHIP).clip_rounded(0.0);
+        for (index, p) in s.placements.iter().enumerate() {
+            let mut chip = col()
+                .key(format!("placed-icon-{index}"))
+                .size(34.0, ICON_CHIP)
+                .radius(6.0)
+                .fill(paper)
+                .border(1.0, ink().alpha(0.12))
+                .help(format!("{} ({}, {})", p.name, p.x, p.y));
+            if let Some(image) = s.icon_thumbs.get(p.name.as_str()) {
+                chip = chip.child(el().key("preview").absolute(2.0, 2.0).size(20.0, 20.0).pixels_fit(image.pixels(), SurfaceFit::Fit));
+            }
+            // The cross sits at the chip's right edge. Paper-kit ink is dark, so it reads on the
+            // cream swatch in every palette; its own label names the pictogram it removes.
+            let cross = el()
+                .key(format!("placed-icon-close-{index}"))
+                .role("button")
+                .label(format!("Remove {}", p.name))
+                .focusable(true)
+                .absolute(22.0, 6.0)
+                .size(12.0, 12.0)
+                .center()
+                .on_press(move |s: &mut App| s.remove_icon(index))
+                .child(icon(&glyphs::CLOSE, 11.0).color(style::paper_kit().c.text_base));
+            placed = placed.child(chip.child(cross));
+        }
+        out = out.child(placed);
+    }
+    out.child(viewport.scroll_bar(kit())).child(more)
 }
 
 /// Thumbnails per row in the gallery, and their size in points.
