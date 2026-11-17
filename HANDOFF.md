@@ -6,8 +6,8 @@ Update it when you finish something; keep it short and true.
   objections, and what would change your mind — not just a description of what you did.
 
 ## Repository state
-- Branch `feat/fx-revamp`, HEAD `4327f45`, app copy `v1.2.0 #200`,
-  **440 tests green**.
+- Branch `feat/fx-revamp`, HEAD `3279cc2`, app copy `v1.2.0 #203`,
+  **454 tests green**.
 - Nothing pushed. The QA copy in `run\` is rebuilt by `.\tools\qa.ps1`.
 - Build from PowerShell via `.\tools\build.ps1`, with your own `CARGO_TARGET_DIR`; one build at a time.
 - Workers run on `opencode-go/hy4-flash-free`; the local `bc250` models are off for tonight by the
@@ -100,6 +100,13 @@ Update it when you finish something; keep it short and true.
 - The shelf grew to 42 icons: the 24 originals plus a silly set (faces, cake, cookie, fried egg, controller,
   dice, thumb, piggy bank, rocket, fire, lightning, bug, robot, headphones). `dice-5-fill` was refused at
   81.2 % ink and swapped for the outline `dice-5` at 35.2 %.
+
+### Tests (audit 2026-11-17)
+- UI tests now use Rune's real `Runtime::element_at` headless hit-test (which element a point hits), not just box comparisons.
+- Five interaction tests: a pictogram handle wins the press over a field; all picker chips reachable by scrolling; three picks do not grow the card; a full drag at fit 0.87 moves only the placement and opens no write box; the chip highlight follows removals.
+- The connected-lamp colour is a tested helper; the field-size assertion derives from the rule at two heights instead of one hardcoded value.
+- Guard: `theme_fields()` sends no `_icon.*` key for Receipt/Coupon/Fridge — the renderer's `Theme::icon_slot`/`Ctx::icon_slot`/`Page::icon` mechanism is kept but no longer fed by the app.
+- Self-critique: the hit test proves *a* handle wins over a field, not a specific handle (two placements in the test scene share the default coordinates); a pure state-sequence test does not prove Rune's actual pointer delivery.
 
 ## What is left
 - Saving a preset from the current settings is decided but not built.
