@@ -2389,9 +2389,12 @@ mod tests {
         h
     }
 
+    // Migrated from a real run of `print_golden_table` after the evening audit: 44 of the 62 themes
+    // still match, and the 18 deliberate drawing changes (the receipt and the seventeen `label-*`
+    // designs) are the rows re-hashed here.
     const GOLDEN: &[(&str, u64)] = &[
         ("plain", 7517272482642942307u64),
-        ("receipt", 11996897687330679589u64),
+        ("receipt", 12781114727591156889u64),
         ("diner", 7229787904434078120u64),
         ("pharmacy", 1859456513634358908u64),
         ("coupon", 10592464224174802764u64),
@@ -2436,23 +2439,23 @@ mod tests {
         ("review", 1664398858816121111u64),
         ("butthurt", 1585592716799628910u64),
         ("cerfa", 10621866582067200033u64),
-        ("label-address", 15324087031523241669u64),
-        ("label-gift", 417685122303151965u64),
-        ("label-shelf", 12379217341183771306u64),
-        ("label-name", 3120246189528194990u64),
-        ("label-parcel", 17471586947290520962u64),
-        ("label-freezer", 1092845247399999409u64),
-        ("label-plant", 13654905363417721893u64),
-        ("label-stamp", 3223122705143575457u64),
-        ("label-ticket", 4330081028155127456u64),
-        ("label-jar", 11359520607761431698u64),
-        ("label-danger", 9097119919540181257u64),
-        ("label-price", 1642691996894933005u64),
-        ("label-exlibris", 738804920757526031u64),
-        ("label-financial", 11840933870945712687u64),
-        ("label-soy", 16730276346156443383u64),
-        ("label-salt", 2996540773897478847u64),
-        ("label-frozen", 10926913569229663151u64),
+        ("label-address", 14267140033838202798u64),
+        ("label-gift", 114996467635973824u64),
+        ("label-shelf", 18196585618646993564u64),
+        ("label-name", 7170926042796259842u64),
+        ("label-parcel", 13981209402428352217u64),
+        ("label-freezer", 9053456055172857648u64),
+        ("label-plant", 12184316627015892762u64),
+        ("label-stamp", 9119141639174713665u64),
+        ("label-ticket", 12718068461851598345u64),
+        ("label-jar", 11092449149927075454u64),
+        ("label-danger", 12596793545876325740u64),
+        ("label-price", 13650173613393053464u64),
+        ("label-exlibris", 9418461530393672492u64),
+        ("label-financial", 1107198946875246356u64),
+        ("label-soy", 4497476119868663496u64),
+        ("label-salt", 2689675480606090562u64),
+        ("label-frozen", 15392227118407255511u64),
     ];
 
     #[test]
