@@ -59,7 +59,7 @@ pub const FROZEN: &str = include_str!("../../assets/labels/frozen.svg");
 /// A shop receipt for the pocket roll, see [`render_svg`].
 pub const RECEIPT: &str = include_str!("../../assets/tickets/receipt.svg");
 
-/// The twenty-four vendored Bootstrap Icons, embedded at compile time: the app ships as one exe and
+/// The vendored Bootstrap Icons, embedded at compile time: the app ships as one exe and
 /// `assets/` is not guaranteed to sit beside it. `(name, source)` pairs, one per `.svg` in
 /// `assets/icons/`, sorted by name.
 pub const ICONS: &[(&str, &str)] = &[
@@ -67,19 +67,37 @@ pub const ICONS: &[(&str, &str)] = &[
     ("arrow-right-circle", include_str!("../../assets/icons/arrow-right-circle.svg")),
     ("balloon-fill", include_str!("../../assets/icons/balloon-fill.svg")),
     ("book-half", include_str!("../../assets/icons/book-half.svg")),
+    ("bug-fill", include_str!("../../assets/icons/bug-fill.svg")),
+    ("cake2", include_str!("../../assets/icons/cake2.svg")),
     ("camera-fill", include_str!("../../assets/icons/camera-fill.svg")),
     ("check-circle", include_str!("../../assets/icons/check-circle.svg")),
     ("clock", include_str!("../../assets/icons/clock.svg")),
+    ("controller", include_str!("../../assets/icons/controller.svg")),
+    ("cookie", include_str!("../../assets/icons/cookie.svg")),
     ("cup-hot-fill", include_str!("../../assets/icons/cup-hot-fill.svg")),
+    ("cup-straw", include_str!("../../assets/icons/cup-straw.svg")),
+    ("dice-5", include_str!("../../assets/icons/dice-5.svg")),
+    ("egg-fried", include_str!("../../assets/icons/egg-fried.svg")),
+    ("emoji-dizzy", include_str!("../../assets/icons/emoji-dizzy.svg")),
+    ("emoji-heart-eyes", include_str!("../../assets/icons/emoji-heart-eyes.svg")),
+    ("emoji-laughing", include_str!("../../assets/icons/emoji-laughing.svg")),
     ("emoji-smile", include_str!("../../assets/icons/emoji-smile.svg")),
+    ("emoji-sunglasses", include_str!("../../assets/icons/emoji-sunglasses.svg")),
     ("envelope-fill", include_str!("../../assets/icons/envelope-fill.svg")),
     ("exclamation-triangle-fill", include_str!("../../assets/icons/exclamation-triangle-fill.svg")),
+    ("fire", include_str!("../../assets/icons/fire.svg")),
     ("flower1", include_str!("../../assets/icons/flower1.svg")),
     ("gift-fill", include_str!("../../assets/icons/gift-fill.svg")),
+    ("hand-thumbs-up-fill", include_str!("../../assets/icons/hand-thumbs-up-fill.svg")),
+    ("headphones", include_str!("../../assets/icons/headphones.svg")),
     ("heart-fill", include_str!("../../assets/icons/heart-fill.svg")),
     ("house-fill", include_str!("../../assets/icons/house-fill.svg")),
+    ("lightning-charge-fill", include_str!("../../assets/icons/lightning-charge-fill.svg")),
     ("moon-fill", include_str!("../../assets/icons/moon-fill.svg")),
     ("music-note-beamed", include_str!("../../assets/icons/music-note-beamed.svg")),
+    ("piggy-bank-fill", include_str!("../../assets/icons/piggy-bank-fill.svg")),
+    ("robot", include_str!("../../assets/icons/robot.svg")),
+    ("rocket-takeoff-fill", include_str!("../../assets/icons/rocket-takeoff-fill.svg")),
     ("scissors", include_str!("../../assets/icons/scissors.svg")),
     ("snow", include_str!("../../assets/icons/snow.svg")),
     ("star-fill", include_str!("../../assets/icons/star-fill.svg")),
@@ -605,9 +623,9 @@ mod tests {
         }
     }
 
-    /// `THEME_SHEETS=dir cargo test icon_sheets -- --ignored` draws the twenty-four vendored
-    /// Bootstrap Icons at the three sizes a ticket might print one (32, 48 and 64 dots), three
-    /// columns to a row, and fails when a shape is too hollow or too solid to read at 1 bit.
+    /// `THEME_SHEETS=dir cargo test icon_sheets -- --ignored` draws the vendored Bootstrap Icons
+    /// at the three sizes a ticket might print one (32, 48 and 64 dots), three columns to a row,
+    /// and fails when a shape is too hollow or too solid to read at 1 bit.
     #[test]
     #[ignore]
     fn icon_sheets() {
@@ -628,7 +646,7 @@ mod tests {
             })
             .collect();
         icons.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(icons.len(), 24, "the sheet is for the twenty-four vendored icons");
+        assert_eq!(icons.len(), ICONS.len(), "the sheet is for the vendored icons");
 
         let sizes = [32u32, 48u32, 64u32];
         let (cell, gap, margin) = (64u32, 12u32, 16u32);

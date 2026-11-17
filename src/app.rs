@@ -3330,7 +3330,7 @@ mod tests {
         let mut app = App { images: Some(ImageCache::new(waker)), ..App::default() };
         assert!(app.icon_thumbs.is_empty());
         app.make_icon_thumbs();
-        assert_eq!(app.icon_thumbs.len(), 24, "one picture per vendored icon");
+        assert_eq!(app.icon_thumbs.len(), render::svg::ICONS.len(), "one picture per vendored icon");
         for &(name, _) in render::svg::ICONS {
             assert!(app.icon_thumbs.contains_key(name), "{name} has a picture");
         }
