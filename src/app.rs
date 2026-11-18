@@ -14,7 +14,7 @@ use crate::gallery::{self, Gallery};
 use crate::ipc::IpcMsg;
 use crate::jobs::{clamp_copies, MAX_CM};
 use crate::protocol::{self, Bitmap, Density};
-use crate::render::{self, CodeOpts, FontChoice, PictureOpts, Source, TextOpts, Theme};
+use crate::render::{self, Align, CodeOpts, FontChoice, PictureOpts, Source, TextOpts, Theme};
 use crate::settings;
 use crate::term::{self, Term};
 use crate::update::Update;
@@ -306,6 +306,10 @@ pub struct App {
     pub theme_checked: Option<Instant>,
     /// Ids of the starred themes, kept between runs.
     pub fav_themes: Vec<String>,
+    /// Named tickets, loaded at startup and written back whenever one is saved or removed.
+    pub presets: Vec<settings::TicketPreset>,
+    /// Test seam: write presets here instead of the config folder. `None` in the running app.
+    pub preset_file: Option<PathBuf>,
     pub source: Option<Source>,
     /// The scaled picture for (picture id, rotation, flip, crop), kept between slider moves.
     pub prepared: Option<(u64, u8, bool, Option<render::Crop>, render::Prepared)>,
@@ -416,6 +420,8 @@ impl Default for App {
             theme_sig: 0,
             theme_checked: None,
             fav_themes: Vec::new(),
+            presets: settings::load_presets(),
+            preset_file: None,
             source: None,
             prepared: None,
             label_prepared: None,
@@ -477,6 +483,45 @@ const FRAME_DRAG: Duration = Duration::from_millis(8);
 /// The gap for everything else that moves: 60 frames a second. The ghost's bob is 4 points over
 /// three seconds, so at 30 its own steps still read as jumps; at 60 it reads as floating.
 const FRAME_MOVE: Duration = Duration::from_millis(16);
+
+// ---- named ticket presets: the saved labels back to the types the renderer uses ---------------
+
+fn preset_font(label: &str) -> FontChoice {
+    match label {
+        "Bold" => FontChoice::Bold,
+        "Mono" => FontChoice::Mono,
+        "Serif" => FontChoice::Serif,
+        "Script" => FontChoice::Script,
+        "Old English" => FontChoice::OldEnglish,
+        "Stencil" => FontChoice::Stencil,
+        "Impact" => FontChoice::Impact,
+        "Playbill" => FontChoice::Playbill,
+        "Typewriter" => FontChoice::Typewriter,
+        "Chancery" => FontChoice::Chancery,
+        "Papyrus" => FontChoice::Papyrus,
+        "OCR" => FontChoice::Ocr,
+        "Marker" => FontChoice::Marker,
+        "Symbols" => FontChoice::Symbols,
+        _ => FontChoice::Sans,
+    }
+}
+
+fn preset_align(label: &str) -> Align {
+    match label {
+        "Center" => Align::Center,
+        "Right" => Align::Right,
+        _ => Align::Left,
+    }
+}
+
+fn preset_mode(label: &str) -> Mode {
+    match label {
+        "Image" => Mode::Image,
+        "Codes" => Mode::Codes,
+        "Terminal" => Mode::Terminal,
+        _ => Mode::Text,
+    }
+}
 
 impl App {
     /// Ask for the preview to be rebuilt before the next frame.
@@ -756,6 +801,155 @@ impl App {
         self.theme_edits.clear();
         self.theme_bodies.remove(self.theme.id());
         self.text = TextEdit::new(self.theme.sample());
+        self.touch();
+    }
+
+    // ---- named ticket presets ----------------------------------------------------------------
+    //
+    // Different from `render::presets`: those are static sets of filler words a theme draws for
+    // fields the user left empty, picked from the ticket's seed. These are whole tickets the user
+    // named, kept on disk and put back exactly as they were.
+
+    fn persist_presets(&self) {
+        match &self.preset_file {
+            Some(path) => settings::save_presets_to(path, &self.presets),
+            None => settings::save_presets(&self.presets),
+        }
+    }
+
+    fn preset_error(&mut self, message: impl Into<String>) {
+        self.error = Some(message.into());
+        self.touch();
+    }
+
+    fn preset_index(&self, name: &str) -> Option<usize> {
+        self.presets.iter().position(|p| p.name == name)
+    }
+
+    /// The named tickets, in the order they were saved (oldest first).
+    pub fn presets(&self) -> &[settings::TicketPreset] {
+        &self.presets
+    }
+
+    /// Save the current ticket under `name`: theme, body, form values, text settings, print
+    /// settings and pictogram placements. An existing name is replaced; at the cap the oldest
+    /// preset goes. A bad name is reported in `error` and changes nothing.
+    pub fn save_preset(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.preset_error("Give the preset a name first.");
+            return;
+        }
+        if name.chars().count() > 48 || name.chars().any(char::is_control) {
+            self.preset_error("That preset name is too long or has a control character.");
+            return;
+        }
+        self.error = None;
+        let preset = settings::TicketPreset {
+            name: name.to_string(),
+            theme: self.theme.id().to_string(),
+            body: self.text.display().0.to_string(),
+            fields: self
+                .theme_edits
+                .iter()
+                .filter(|(_, edit)| !edit.display().0.is_empty())
+                .map(|(key, edit)| ((*key).to_string(), edit.display().0.to_string()))
+                .collect(),
+            px: self.text_opts.px.to_bits(),
+            line_gap: self.text_opts.line_gap.to_bits(),
+            margin_y: self.text_opts.margin_y.to_bits(),
+            margin_x: self.text_opts.margin_x.to_bits(),
+            font: self.text_opts.font.label().to_string(),
+            align: match self.text_opts.align {
+                Align::Left => "Left",
+                Align::Center => "Center",
+                Align::Right => "Right",
+            }
+            .to_string(),
+            invert: self.text_opts.invert,
+            break_anywhere: self.text_opts.break_anywhere,
+            density: self.density,
+            copies: self.copies,
+            space_after: self.space_after,
+            mode: self.mode.label().to_string(),
+            placements: self
+                .placements
+                .iter()
+                .map(|p| settings::PresetIcon { name: p.name.clone(), x: p.x, y: p.y })
+                .collect(),
+            form_shuffle: self.form_shuffle,
+            closing_line: self.closing_line,
+        };
+        match self.preset_index(name) {
+            Some(i) => self.presets[i] = preset,
+            None if self.presets.len() >= settings::MAX_PRESETS => {
+                self.presets.remove(0);
+                self.presets.push(preset);
+            }
+            None => self.presets.push(preset),
+        }
+        self.persist_presets();
+        self.touch();
+    }
+
+    /// Put a saved ticket back and rebuild the composed bitmap. Unknown names are reported in
+    /// `error` and leave the current ticket alone. Field keys are matched against the theme being
+    /// restored, so a value saved for one theme can never land in another one's box.
+    pub fn apply_preset(&mut self, name: &str) {
+        let Some(i) = self.preset_index(name) else {
+            self.preset_error(format!("No preset called “{name}”."));
+            return;
+        };
+        let preset = self.presets[i].clone();
+        let theme = Theme::from_id(&preset.theme).unwrap_or(Theme::Plain);
+        let fields: Vec<(&'static str, TextEdit)> = preset
+            .fields
+            .iter()
+            .filter_map(|(key, value)| theme.fields().iter().find(|f| f.key == key).map(|f| (f.key, TextEdit::new(value))))
+            .collect();
+        self.error = None;
+        self.theme = theme;
+        self.text = TextEdit::new(&preset.body);
+        self.theme_bodies.insert(self.theme.id(), preset.body.clone());
+        self.theme_edits = fields.into_iter().collect();
+        self.text_opts.px = f32::from_bits(preset.px);
+        self.text_opts.line_gap = f32::from_bits(preset.line_gap);
+        self.text_opts.margin_y = f32::from_bits(preset.margin_y);
+        self.text_opts.margin_x = f32::from_bits(preset.margin_x);
+        self.text_opts.font = preset_font(&preset.font);
+        self.text_opts.align = preset_align(&preset.align);
+        self.text_opts.invert = preset.invert;
+        self.text_opts.break_anywhere = preset.break_anywhere;
+        self.density = preset.density;
+        self.copies = preset.copies;
+        self.space_after = preset.space_after.min(render::MAX_SPACE_MM);
+        self.mode = preset_mode(&preset.mode);
+        self.placements = preset
+            .placements
+            .iter()
+            .map(|icon| IconPlacement { name: icon.name.clone(), x: icon.x, y: icon.y })
+            .collect();
+        self.icon = self.placements.last().map(|p| p.name.clone()).unwrap_or_default();
+        self.form_shuffle = preset.form_shuffle;
+        self.closing_line = preset.closing_line;
+        // A ticket put back from a name is a fresh ticket: no box left open over its ink.
+        self.editing = None;
+        self.edit_room = None;
+        self.icon_drag = None;
+        self.refresh();
+        self.touch();
+    }
+
+    /// Forget one named ticket. Other presets keep their names and their order. An unknown name
+    /// is reported in `error` and changes nothing.
+    pub fn delete_preset(&mut self, name: &str) {
+        let Some(i) = self.preset_index(name) else {
+            self.preset_error(format!("No preset called “{name}”."));
+            return;
+        };
+        self.presets.remove(i);
+        self.error = None;
+        self.persist_presets();
         self.touch();
     }
 
@@ -2164,6 +2358,151 @@ fn reveal(text: &str, elapsed: f64) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static PRESET_TEST_FILE: AtomicUsize = AtomicUsize::new(0);
+
+    /// A preset file of our own, so a test never writes into the user's config folder.
+    fn preset_app() -> (App, PathBuf) {
+        let n = PRESET_TEST_FILE.fetch_add(1, Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!("tronic-preset-app-test-{}-{}.txt", std::process::id(), n));
+        let mut app = App { preset_file: Some(file.clone()), ..App::default() };
+        app.presets.clear();
+        (app, file)
+    }
+
+    #[test]
+    fn a_saved_plain_ticket_is_reproduced_byte_for_byte_after_everything_changes() {
+        let (mut app, file) = preset_app();
+        app.text = TextEdit::new("deux lignes\nle héros");
+        app.text_opts.px = 24.0;
+        app.text_opts.font = FontChoice::Mono;
+        app.text_opts.align = Align::Center;
+        app.text_opts.invert = true;
+        app.density = 2;
+        app.copies = 3;
+        app.space_after = 7;
+        app.add_icon("star-fill");
+        app.refresh();
+        let before = app.composed.clone().expect("a Plain ticket");
+        app.save_preset("jour");
+        assert!(app.error.is_none());
+        assert_eq!(app.presets().len(), 1);
+        assert_eq!(app.presets()[0].name, "jour");
+
+        app.text = TextEdit::new("autre chose");
+        app.text_opts.px = 32.0;
+        app.text_opts.font = FontChoice::Sans;
+        app.text_opts.align = Align::Left;
+        app.text_opts.invert = false;
+        app.density = 0;
+        app.copies = 1;
+        app.space_after = 0;
+        app.placements.clear();
+        app.mode = Mode::Codes;
+        app.refresh();
+        assert_ne!(app.composed.clone().ok(), Some(before.clone()), "the state really moved on");
+
+        app.apply_preset("jour");
+        assert!(app.error.is_none());
+        assert_eq!(app.composed.clone().expect("the preset ticket"), before, "the composed bitmap is identical");
+        assert_eq!((app.density, app.copies, app.space_after), (2, 3, 7));
+        assert_eq!((app.theme, app.mode), (Theme::Plain, Mode::Text));
+        assert_eq!(app.placements.len(), 1);
+        assert_eq!(app.placements[0].name, "star-fill");
+        assert_eq!(app.text_opts.px, 24.0);
+        assert_eq!(app.text_opts.font, FontChoice::Mono);
+        assert_eq!(app.text_opts.align, Align::Center);
+        assert!(app.text_opts.invert);
+
+        // The saved name is on disk, so a new run can find it again.
+        let reloaded = App { preset_file: Some(file.clone()), presets: settings::load_presets_from(&file), ..App::default() };
+        assert_eq!(reloaded.presets().len(), 1, "the preset survives a restart");
+        assert_eq!(reloaded.presets()[0].name, "jour");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_saved_themed_ticket_with_a_placement_is_reproduced_byte_for_byte() {
+        let (mut app, file) = preset_app();
+        app.set_theme(Theme::Receipt);
+        *app.edit_for("store") = TextEdit::new("LE SHOP DES RÊVES");
+        *app.edit_for("address") = TextEdit::new("12, rue du Café");
+        app.add_icon("heart-fill");
+        app.move_icon(0, 140, 90);
+        app.refresh();
+        let before = app.composed.clone().expect("a Receipt ticket with an icon");
+        app.save_preset("recu");
+
+        app.set_theme(Theme::Diner);
+        app.placements.clear();
+        app.refresh();
+        assert_ne!(app.composed.clone().ok(), Some(before.clone()), "a different theme draws a different ticket");
+
+        app.apply_preset("recu");
+        assert_eq!(app.composed.clone().expect("the preset ticket"), before, "theme, fields and icon all came back");
+        assert_eq!(app.theme, Theme::Receipt);
+        assert_eq!(app.theme_edits.get("store").unwrap().display().0, "LE SHOP DES RÊVES");
+        assert_eq!(app.theme_edits.get("address").unwrap().display().0, "12, rue du Café");
+        assert_eq!(app.placements.len(), 1);
+        assert_eq!((app.placements[0].name.as_str(), app.placements[0].x, app.placements[0].y), ("heart-fill", 164, 114));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn two_presets_keep_their_own_theme_and_body() {
+        let (mut app, file) = preset_app();
+        app.text = TextEdit::new("premier ticket");
+        app.save_preset("un");
+        app.set_theme(Theme::Receipt);
+        *app.edit_for("store") = TextEdit::new("MAGASIN");
+        app.save_preset("deux");
+        assert_eq!(app.presets().len(), 2);
+
+        app.apply_preset("un");
+        assert_eq!((app.theme, app.text.display().0), (Theme::Plain, "premier ticket".to_string()));
+        app.apply_preset("deux");
+        assert_eq!(app.theme, Theme::Receipt);
+        assert_eq!(app.text.display().0, Theme::Receipt.sample());
+        assert_eq!(app.theme_edits.get("store").unwrap().display().0, "MAGASIN");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn deleting_a_preset_removes_only_that_name() {
+        let (mut app, file) = preset_app();
+        app.save_preset("un");
+        app.save_preset("deux");
+        app.delete_preset("un");
+        assert!(app.error.is_none());
+        assert_eq!(app.presets().len(), 1);
+        assert_eq!(app.presets()[0].name, "deux");
+        let on_disk = settings::load_presets_from(&file);
+        assert_eq!(on_disk.len(), 1, "the deletion was written out");
+        assert_eq!(on_disk[0].name, "deux");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn bad_preset_names_are_reported_and_never_panic() {
+        let (mut app, file) = preset_app();
+        app.save_preset("   ");
+        assert!(app.error.is_some(), "an empty name is refused");
+        assert!(app.presets().is_empty());
+        app.save_preset("a name with a\nnewline");
+        assert!(app.error.is_some());
+        assert!(app.presets().is_empty());
+        app.save_preset("un");
+        app.error = None;
+        app.apply_preset("missing");
+        assert!(app.error.is_some(), "an unknown name is refused");
+        assert_eq!(app.presets().len(), 1, "and nothing was removed");
+        app.error = None;
+        app.delete_preset("missing");
+        assert!(app.error.is_some());
+        assert_eq!(app.presets().len(), 1);
+        let _ = std::fs::remove_file(&file);
+    }
 
     #[test]
     fn an_empty_text_cannot_be_printed_even_when_connected() {

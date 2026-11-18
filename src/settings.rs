@@ -176,6 +176,271 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
     save(&s);
 }
 
+// ---- named ticket presets --------------------------------------------------------------------
+//
+// Kept in their own `presets.txt` next to `settings.txt`, because a preset is a block of many
+// values (a body can be several lines) while settings are flat `key=value` lines. Like this whole
+// file, the types below are plain data only: `settings.rs` is also compiled into `tronic-mcp`,
+// which has no renderer and no `app::IconPlacement`. `app.rs` converts to and from its own types.
+
+/// How many named tickets are kept. The oldest goes when a new name arrives at the cap.
+pub const MAX_PRESETS: usize = 16;
+
+/// One pictogram pinned to a saved ticket, in paper dots from the ticket's top-left.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresetIcon {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Everything that makes a ticket, stored under a name so it can be put back later. Floats are
+/// saved as their bit patterns: that round-trips exactly and keeps this type `Eq` for the tests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketPreset {
+    pub name: String,
+    /// `Theme::id()`, resolved back with `Theme::from_id`.
+    pub theme: String,
+    /// The text written on the body of the ticket.
+    pub body: String,
+    /// Non-empty values written in the theme's fields, by field key.
+    pub fields: Vec<(String, String)>,
+    /// `TextOpts::px`, `line_gap`, `margin_y` and `margin_x`, as `f32::to_bits()`.
+    pub px: u32,
+    pub line_gap: u32,
+    pub margin_y: u32,
+    pub margin_x: u32,
+    /// `FontChoice::label()` and the `Align` variant's name.
+    pub font: String,
+    pub align: String,
+    pub invert: bool,
+    pub break_anywhere: bool,
+    pub density: usize,
+    pub copies: usize,
+    pub space_after: u8,
+    /// `Mode::label()`.
+    pub mode: String,
+    pub placements: Vec<PresetIcon>,
+    /// Shuffle presses and the closing line of a silly form (both change the drawn ticket).
+    pub form_shuffle: u64,
+    pub closing_line: bool,
+}
+
+impl TicketPreset {
+    /// What a half-written block starts from, so a garbled line leaves a usable preset.
+    fn blank(name: String) -> Self {
+        TicketPreset {
+            name,
+            theme: "plain".into(),
+            body: String::new(),
+            fields: Vec::new(),
+            px: 32.0_f32.to_bits(),
+            line_gap: 0.0_f32.to_bits(),
+            margin_y: 8.0_f32.to_bits(),
+            margin_x: 8.0_f32.to_bits(),
+            font: "Sans".into(),
+            align: "Left".into(),
+            invert: false,
+            break_anywhere: false,
+            density: 1,
+            copies: 1,
+            space_after: 0,
+            mode: "Text".into(),
+            placements: Vec::new(),
+            form_shuffle: 0,
+            closing_line: true,
+        }
+    }
+}
+
+pub fn presets_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("presets.txt"))
+}
+
+/// A value on one line: a body may hold newlines, and backslash starts the escape. The decoder
+/// below is the exact inverse, so any text (including `=` and `,`) survives a save and a load.
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            // A stray backslash at the end (or before an unknown letter) is just a backslash.
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Read the flat `preset=…` / `…` / `end` blocks. Unknown lines and values that do not parse are
+/// ignored, like a garbled line in `settings.txt`: a bad file never brings the app down.
+pub fn parse_presets(text: &str) -> Vec<TicketPreset> {
+    let mut out = Vec::new();
+    let mut current: Option<TicketPreset> = None;
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line == "end" {
+            if let Some(p) = current.take() {
+                out.push(p);
+            }
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("preset=") {
+            // An unterminated block still keeps what it had.
+            if let Some(p) = current.take() {
+                out.push(p);
+            }
+            current = Some(TicketPreset::blank(unescape(v)));
+            continue;
+        }
+        let Some(p) = current.as_mut() else { continue };
+        if let Some(v) = line.strip_prefix("theme=") {
+            p.theme = unescape(v);
+        } else if let Some(v) = line.strip_prefix("body=") {
+            p.body = unescape(v);
+        } else if let Some(v) = line.strip_prefix("field=") {
+            if let Some((key, value)) = v.split_once('=') {
+                let key = unescape(key);
+                if !key.is_empty() {
+                    p.fields.push((key, unescape(value)));
+                }
+            }
+        } else if let Some(v) = line.strip_prefix("font=") {
+            p.font = unescape(v);
+        } else if let Some(v) = line.strip_prefix("align=") {
+            p.align = unescape(v);
+        } else if let Some(v) = line.strip_prefix("px=") {
+            if let Ok(n) = v.parse() {
+                p.px = n;
+            }
+        } else if let Some(v) = line.strip_prefix("line_gap=") {
+            if let Ok(n) = v.parse() {
+                p.line_gap = n;
+            }
+        } else if let Some(v) = line.strip_prefix("margin_y=") {
+            if let Ok(n) = v.parse() {
+                p.margin_y = n;
+            }
+        } else if let Some(v) = line.strip_prefix("margin_x=") {
+            if let Ok(n) = v.parse() {
+                p.margin_x = n;
+            }
+        } else if let Some(v) = line.strip_prefix("invert=") {
+            p.invert = v == "on";
+        } else if let Some(v) = line.strip_prefix("break=") {
+            p.break_anywhere = v == "on";
+        } else if let Some(v) = line.strip_prefix("density=") {
+            if let Ok(n) = v.parse() {
+                p.density = n;
+            }
+        } else if let Some(v) = line.strip_prefix("copies=") {
+            if let Ok(n) = v.parse() {
+                p.copies = n;
+            }
+        } else if let Some(v) = line.strip_prefix("space_after=") {
+            if let Ok(n) = v.parse::<u8>() {
+                p.space_after = n.min(MAX_SPACE_MM);
+            }
+        } else if let Some(v) = line.strip_prefix("mode=") {
+            p.mode = unescape(v);
+        } else if let Some(v) = line.strip_prefix("icon=") {
+            // Split from the right so a name may itself contain a comma.
+            let mut parts = v.rsplitn(3, ',');
+            if let (Some(y), Some(x), Some(name)) = (parts.next(), parts.next(), parts.next()) {
+                if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+                    p.placements.push(PresetIcon { name: unescape(name), x, y });
+                }
+            }
+        } else if let Some(v) = line.strip_prefix("shuffle=") {
+            if let Ok(n) = v.parse() {
+                p.form_shuffle = n;
+            }
+        } else if let Some(v) = line.strip_prefix("closing=") {
+            p.closing_line = v != "off";
+        }
+    }
+    if let Some(p) = current {
+        out.push(p);
+    }
+    out.truncate(MAX_PRESETS);
+    out
+}
+
+pub fn render_presets(presets: &[TicketPreset]) -> String {
+    let mut out = String::new();
+    for p in presets.iter().take(MAX_PRESETS) {
+        out.push_str(&format!("preset={}\n", escape(&p.name)));
+        out.push_str(&format!("theme={}\n", escape(&p.theme)));
+        out.push_str(&format!("body={}\n", escape(&p.body)));
+        for (key, value) in &p.fields {
+            out.push_str(&format!("field={}={}\n", escape(key), escape(value)));
+        }
+        out.push_str(&format!("font={}\n", escape(&p.font)));
+        out.push_str(&format!("align={}\n", escape(&p.align)));
+        out.push_str(&format!("px={}\n", p.px));
+        out.push_str(&format!("line_gap={}\n", p.line_gap));
+        out.push_str(&format!("margin_y={}\n", p.margin_y));
+        out.push_str(&format!("margin_x={}\n", p.margin_x));
+        out.push_str(&format!("invert={}\n", if p.invert { "on" } else { "off" }));
+        out.push_str(&format!("break={}\n", if p.break_anywhere { "on" } else { "off" }));
+        out.push_str(&format!("density={}\n", p.density));
+        out.push_str(&format!("copies={}\n", p.copies));
+        out.push_str(&format!("space_after={}\n", p.space_after.min(MAX_SPACE_MM)));
+        out.push_str(&format!("mode={}\n", escape(&p.mode)));
+        for icon in &p.placements {
+            out.push_str(&format!("icon={},{},{}\n", escape(&icon.name), icon.x, icon.y));
+        }
+        out.push_str(&format!("shuffle={}\n", p.form_shuffle));
+        out.push_str(&format!("closing={}\n", if p.closing_line { "on" } else { "off" }));
+        out.push_str("end\n");
+    }
+    out
+}
+
+pub fn load_presets_from(path: &Path) -> Vec<TicketPreset> {
+    std::fs::read_to_string(path).map(|t| parse_presets(&t)).unwrap_or_default()
+}
+
+pub fn save_presets_to(path: &Path, presets: &[TicketPreset]) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, render_presets(presets));
+}
+
+pub fn load_presets() -> Vec<TicketPreset> {
+    presets_path().map(|p| load_presets_from(&p)).unwrap_or_default()
+}
+
+pub fn save_presets(presets: &[TicketPreset]) {
+    if let Some(p) = presets_path() {
+        save_presets_to(&p, presets);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +526,73 @@ mod tests {
         let p = path().expect("a config folder");
         assert!(p.ends_with("settings.txt"));
         assert!(p.parent().unwrap().ends_with(if cfg!(windows) || cfg!(target_os = "macos") { "TronicPrinter" } else { "tronic-printer" }));
+    }
+
+    fn sample_preset(name: &str) -> TicketPreset {
+        TicketPreset {
+            name: name.into(),
+            theme: "receipt".into(),
+            body: "deux\nlignes = avec un = et une \\ virgule, tout ça".into(),
+            fields: vec![("store".into(), "LE SHOP = 24h".into()), ("address".into(), "rue\ndes Rêves".into())],
+            px: 27.5_f32.to_bits(),
+            line_gap: 1.25_f32.to_bits(),
+            margin_y: 8.0_f32.to_bits(),
+            margin_x: 8.0_f32.to_bits(),
+            font: "Old English".into(),
+            align: "Center".into(),
+            invert: true,
+            break_anywhere: true,
+            density: 2,
+            copies: 3,
+            space_after: MAX_SPACE_MM,
+            mode: "Text".into(),
+            placements: vec![PresetIcon { name: "star-fill".into(), x: 24, y: 24 }, PresetIcon { name: "a,b".into(), x: -3, y: 500 }],
+            form_shuffle: 42,
+            closing_line: false,
+        }
+    }
+
+    #[test]
+    fn a_preset_round_trips_with_newlines_and_every_field() {
+        let p = sample_preset("mon ticket");
+        let text = render_presets(&[p.clone()]);
+        assert!(text.starts_with("preset=mon ticket\n"));
+        assert!(text.ends_with("end\n"));
+        assert_eq!(parse_presets(&text), [p], "everything comes back, byte for byte");
+    }
+
+    #[test]
+    fn two_presets_do_not_mix_and_the_file_is_capped() {
+        let a = sample_preset("premier");
+        let b = TicketPreset { name: "deuxième".into(), theme: "diner".into(), ..sample_preset("ignored") };
+        let all: Vec<TicketPreset> = (0..20).map(|i| TicketPreset { name: format!("p{i}"), ..sample_preset("ignored") }).collect();
+        let parsed = parse_presets(&render_presets(&all));
+        assert_eq!(parsed.len(), MAX_PRESETS, "no more than the cap is read back");
+        assert_eq!(&parsed[0].name, "p0");
+        assert_eq!(&parsed[15].name, "p15");
+        assert_eq!(parse_presets(&render_presets(&[a, b])).into_iter().map(|p| p.name).collect::<Vec<_>>(), ["premier", "deuxième"]);
+    }
+
+    #[test]
+    fn garbled_preset_lines_do_not_panic_or_keep_a_half_block() {
+        let text = "preset=cassé\ntheme=\npx=not a number\nspace_after=99\nicon=nope\nfield=no-equals\n\n nonsense\nend\nstray\n";
+        let parsed = parse_presets(text);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "cassé");
+        assert_eq!(parsed[0].px, 32.0_f32.to_bits(), "a bad number leaves the default");
+        assert_eq!(parsed[0].space_after, MAX_SPACE_MM, "out of range is clamped");
+        assert!(parsed[0].placements.is_empty());
+        assert!(parsed[0].fields.is_empty());
+        assert!(parse_presets("").is_empty());
+    }
+
+    #[test]
+    fn saving_presets_creates_the_folder_and_loading_reads_them_back() {
+        let dir = std::env::temp_dir().join(format!("tronic-presets-settings-test-{}", std::process::id()));
+        let file = dir.join("nested").join("presets.txt");
+        save_presets_to(&file, &[sample_preset("ici"), sample_preset("là")]);
+        assert_eq!(load_presets_from(&file).into_iter().map(|p| p.name).collect::<Vec<_>>(), ["ici", "là"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(load_presets_from(&file).is_empty(), "a missing file is just no presets");
     }
 }
