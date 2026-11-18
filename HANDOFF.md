@@ -6,8 +6,8 @@ Update it when you finish something; keep it short and true.
   objections, and what would change your mind — not just a description of what you did.
 
 ## Repository state
-- Branch `feat/fx-revamp`, HEAD `3279cc2`, app copy `v1.2.0 #203`,
-  **454 tests green**.
+- Branch `feat/fx-revamp`, HEAD `abecfa4`, app copy `v1.2.0 #205`,
+  **463 tests green**.
 - Nothing pushed. The QA copy in `run\` is rebuilt by `.\tools\qa.ps1`.
 - Build from PowerShell via `.\tools\build.ps1`, with your own `CARGO_TARGET_DIR`; one build at a time.
 - Workers run on `opencode-go/hy4-flash-free`; the local `bc250` models are off for tonight by the
@@ -107,6 +107,9 @@ Update it when you finish something; keep it short and true.
 - The connected-lamp colour is a tested helper; the field-size assertion derives from the rule at two heights instead of one hardcoded value.
 - Guard: `theme_fields()` sends no `_icon.*` key for Receipt/Coupon/Fridge — the renderer's `Theme::icon_slot`/`Ctx::icon_slot`/`Page::icon` mechanism is kept but no longer fed by the app.
 - Self-critique: the hit test proves *a* handle wins over a field, not a specific handle (two placements in the test scene share the default coordinates); a pure state-sequence test does not prove Rune's actual pointer delivery.
+- Functional tests now drive Rune's real `pointer_down` / `pointer_up` / `pointer_move` with hit-testing: clicking a pictogram chip adds a placement, dragging a handle moves the icon, "none" clears them, and clicking a field outline opens its write box (themed receipt, drawer shut).
+- Ticket-customization tests assert on the **composed bitmap** that `print` sends: font/size/align/invert shift it in the expected direction, four themes draw distinct tickets and switching back is byte-identical, Reset restores the sample, and +3 mm of `space_after` adds exactly 24 blank rows.
+- Honest limits: no real screen or GPU (headless hit-testing only, no pixels), no physical print — pictograms and the composed bitmap are checked as data, not on paper.
 
 ## What is left
 - Saving a preset from the current settings is decided but not built.
