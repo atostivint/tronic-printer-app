@@ -589,6 +589,81 @@ fn pictogram_section(s: &App) -> El {
     out.child(viewport.scroll_bar(kit())).child(more)
 }
 
+/// The named tickets in the right column: type a name, press Save, then press a chip to put that
+/// ticket back or its little cross to forget it. The row is one chip tall and clipped, like the
+/// pictograms pinned to the ticket above it, so saving a dozen names never grows the card. Bad or
+/// empty names set `App::error`, which the window already shows in its error banner.
+fn preset_section(s: &App) -> El {
+    const CHIP_H: f32 = 24.0;
+    const CHIP_GAP: f32 = 4.0;
+    const CROSS: f32 = 14.0;
+
+    let name = row()
+        .w_full()
+        .gap(ROW_GAP)
+        .center_y()
+        .child(
+            TextInput::new(&s.preset_name)
+                .placeholder("Preset name")
+                .width(None)
+                .on_key(print_key)
+                .on_edit(|s: &mut App| &mut s.preset_name)
+                .build(kit())
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(Button::new("Save").on_press(|s: &mut App| {
+            // Read the box at press time: the closure cannot hold a borrow of `s` across `save_preset`.
+            let name = s.preset_name.display().0.trim().to_string();
+            s.save_preset(&name);
+        }).build(kit()));
+
+    let out = col().w_full().gap(ROW_GAP).child(caption("Presets")).child(name);
+    if s.presets().is_empty() {
+        return out.child(text("Save a ticket to pin it here.".to_string()).font(type_::LABEL).color(dim()).wrap());
+    }
+    let mut chips = row().key("preset-chips").w_full().gap(CHIP_GAP).flex_wrap().h(CHIP_H).clip_rounded(0.0);
+    for preset in s.presets() {
+        let pname = preset.name.clone();
+        let apply_name = pname.clone();
+        let del_name = pname.clone();
+        // The name and the cross are siblings, not nested press targets: a press on the cross must
+        // delete, never also apply the ticket the chip names.
+        chips = chips.child(
+            row()
+                .h(CHIP_H)
+                .gap(4.0)
+                .center_y()
+                .px(6.0)
+                .radius(6.0)
+                .fill(panel())
+                .border(1.0, Color::WHITE.alpha(0.08))
+                .child(
+                    el()
+                        .key(format!("preset-{pname}"))
+                        .role("button")
+                        .label(pname.clone())
+                        .focusable(true)
+                        .on_press(move |s: &mut App| s.apply_preset(&apply_name))
+                        .child(text(pname.clone()).font(type_::LABEL).color(ink()).max_w(140.0).truncate()),
+                )
+                .child(
+                    el()
+                        .key(format!("preset-del-{del_name}"))
+                        .role("button")
+                        .label(format!("Remove preset {del_name}"))
+                        .focusable(true)
+                        .size(CROSS, CROSS)
+                        .center()
+                        .radius(CROSS / 2.0)
+                        .on_press(move |s: &mut App| s.delete_preset(&del_name))
+                        .child(icon(&glyphs::CLOSE, 11.0).color(dim())),
+                ),
+        );
+    }
+    out.child(chips)
+}
+
 /// Thumbnails per row in the gallery, and their size in points.
 const THUMB: f32 = 80.0;
 
@@ -955,7 +1030,7 @@ fn settings_strip(s: &App) -> El {
     match s.mode {
         // The strip stays exactly where it was; the pictogram chips sit under it in the same card.
         // The other tabs keep the card they have today.
-        Mode::Text => col().w_full().gap(ROW_GAP).child(text_settings(s)).child(pictogram_section(s)),
+        Mode::Text => col().w_full().gap(ROW_GAP).child(text_settings(s)).child(pictogram_section(s)).child(preset_section(s)),
         Mode::Image => image_settings(s),
         Mode::Codes => code_settings(s),
         Mode::Terminal => terminal_settings(s),
@@ -3677,5 +3752,80 @@ mod tests {
         let field = outline.strip_prefix("outline-").expect("an outline key has the prefix");
         click_at(&mut rt, at);
         assert_eq!(rt.state.editing, Some(field), "the field whose outline was pressed is being written");
+    }
+
+    // ---- TP-158b: the Preset section of the right column -------------------------
+    //
+    // Presets are real saved state, so these tests give the app its own preset file instead of
+    // writing into the user's config folder. Everything else is the same headless pointer input
+    // the pictogram tests use: the press is driven through Rune, and the App is asserted after.
+
+    static PRESET_UI_FILE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn preset_scene(setup: fn(&mut App)) -> (rune::Runtime<App>, std::path::PathBuf) {
+        let n = PRESET_UI_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!("tronic-preset-ui-test-{}-{}.txt", std::process::id(), n));
+        let mut app = App { preset_file: Some(file.clone()), ..App::default() };
+        app.presets.clear();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        app.images = Some(rune::ImageCache::new(waker));
+        setup(&mut app);
+        app.refresh();
+        let mut rt = rune::Runtime::new(app, view, (1140.0, 940.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        (rt, file)
+    }
+
+    fn two_saved_presets(s: &mut App) {
+        s.drawer_open = false;
+        s.text = rune::TextEdit::new("premier ticket");
+        s.save_preset("recu");
+        s.set_theme(render::Theme::Receipt);
+        *s.edit_for("store") = rune::TextEdit::new("MAGASIN");
+        s.save_preset("magasin");
+        // Leave the ticket on something else, so a chip applying a preset is visible in state.
+        s.set_theme(render::Theme::Diner);
+        s.text = rune::TextEdit::new("autre chose");
+    }
+
+    #[test]
+    fn clicking_a_preset_chip_puts_its_theme_and_body_back() {
+        let (mut rt, file) = preset_scene(two_saved_presets);
+        assert_eq!(rt.state.presets().len(), 2);
+        assert_eq!(rt.state.theme, render::Theme::Diner, "the scene starts on another theme");
+        let at = center_of(&rt, "preset-recu");
+        assert!(rt.contains("preset-recu", at.0, at.1), "the chip's centre is not inside its box");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.theme, render::Theme::Plain, "the chip put its theme back");
+        assert_eq!(rt.state.text.display().0, "premier ticket", "and the body saved with it");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn clicking_a_preset_cross_removes_only_that_name() {
+        let (mut rt, file) = preset_scene(two_saved_presets);
+        let at = center_of(&rt, "preset-del-magasin");
+        assert!(rt.contains("preset-del-magasin", at.0, at.1), "the cross's centre is not inside its box");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.presets().len(), 1, "one name was removed");
+        assert_eq!(rt.state.presets()[0].name, "recu", "the other name is untouched");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn the_preset_chip_row_stays_one_line_tall() {
+        let (rt, file) = preset_scene(two_saved_presets);
+        let chips = rect_of(&rt, "preset-chips");
+        assert!((chips[3] - 24.0).abs() <= 0.5, "the chip row is {} pt tall, expected 24", chips[3]);
+        for key in ["preset-recu", "preset-magasin"] {
+            let chip = rect_of(&rt, key);
+            assert_finite(key, chip);
+            assert!(chip[1] >= chips[1] - 1.0 && chip[1] + chip[3] <= chips[1] + chips[3] + 1.0,
+                "{key} {:?} leaves the one-line row {:?}", chip, chips);
+        }
+        let _ = std::fs::remove_file(&file);
     }
 }

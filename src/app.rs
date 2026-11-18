@@ -308,6 +308,8 @@ pub struct App {
     pub fav_themes: Vec<String>,
     /// Named tickets, loaded at startup and written back whenever one is saved or removed.
     pub presets: Vec<settings::TicketPreset>,
+    /// The name typed in the Presets box of the right column, passed to `save_preset` on Save.
+    pub preset_name: TextEdit,
     /// Test seam: write presets here instead of the config folder. `None` in the running app.
     pub preset_file: Option<PathBuf>,
     pub source: Option<Source>,
@@ -421,6 +423,7 @@ impl Default for App {
             theme_checked: None,
             fav_themes: Vec::new(),
             presets: settings::load_presets(),
+            preset_name: TextEdit::new(""),
             preset_file: None,
             source: None,
             prepared: None,
