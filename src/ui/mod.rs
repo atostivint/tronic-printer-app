@@ -100,10 +100,14 @@ fn field(title: &str, body: El) -> El {
     col().gap(8.0).child(caption(title)).child(body)
 }
 
+/// Padding inside a `card`. The right column leaves 288 pt after its own padding, so a card has
+/// 264 pt of inner width — the room the strip controls, including the Ink row, must fit in.
+const CARD_PAD: f32 = 12.0;
+
 /// A real card: padding, rounded corners, the panel fill and a faint border. The same card the
 /// gallery's tiles wear, so the right drawer reads as a stack of cards.
 fn card(body: El) -> El {
-    col().w_full().padding(12.0).radius(14.0).fill(panel()).border(1.0, Color::WHITE.alpha(0.06)).child(body)
+    col().w_full().padding(CARD_PAD).radius(14.0).fill(panel()).border(1.0, Color::WHITE.alpha(0.06)).child(body)
 }
 
 /// One setting on one line: its name at the left, its control at the right. The label takes the
@@ -180,6 +184,55 @@ fn strip_item(title: &str, control: El, stacked: bool) -> El {
 /// A switch and its name on one line of the strip, without the row growing to the stage's width.
 fn strip_switch(title: &str, checked: bool, toggle: fn(&mut App)) -> El {
     strip_item(title, Switch::new(checked).label(title).hide_label().on_toggle(toggle).build(kit()), false)
+}
+
+/// The Ink control: one caption and two paper swatches, cream with dark ink and dark with cream
+/// ink, the chosen polarity outlined in the palette accent. Shared by Text and Image so both tabs
+/// pick their polarity the same way. `setter` receives `true` for white on black. The box keeps
+/// its size across the selection: only the outline and label colours change, never the type or
+/// the border width, so toggling it cannot grow the settings card. The swatches show the polarity,
+/// so the visible names can be short; the full phrase lives in the tooltip and accessible label.
+fn ink_control(s: &App, inverted: bool, setter: fn(&mut App, bool)) -> El {
+    // The two samples are fixed paper colours, the same in every palette; `s` keeps the call sites
+    // uniform with the other strip builders.
+    let _ = s;
+    let paper = style::rgb(0xFAF6EC);
+    let letter = style::rgb(0x1B1620);
+    let mut choices = row().gap(6.0).center_y();
+    for (key, short, full, bg, fg, white_on_black) in [
+        ("ink-black-on-white", "Black ink", "Black on white", paper, letter, false),
+        ("ink-white-on-black", "White ink", "White on black", letter, paper, true),
+    ] {
+        let on = inverted == white_on_black;
+        choices = choices.child(
+            row()
+                .key(key)
+                .role("button")
+                .label(full.to_string())
+                .focusable(true)
+                .gap(6.0)
+                .center_y()
+                .px(8.0)
+                .py(4.0)
+                .radius(10.0)
+                .border(2.0, if on { coral() } else { Color::WHITE.alpha(0.08) })
+                .help(full)
+                .on_press(move |s: &mut App| setter(s, white_on_black))
+                .child(
+                    el()
+                        .key(format!("{key}-swatch"))
+                        .size(16.0, 16.0)
+                        .radius(4.0)
+                        .center()
+                        .fill(bg)
+                        // The glyph owns the ink colour; the swatch wrapper owns only the paper.
+                        // Keying it lets the UI test read each sample's ink through `ElementInfo::text_color`.
+                        .child(text("A".to_string()).key(format!("{key}-glyph")).font(rune::TextStyle::new(11.0, 700.0)).color(fg)),
+                )
+                .child(text(short.to_string()).key(format!("{key}-label")).font(type_::LABEL).color(if on { ink() } else { dim() })),
+        );
+    }
+    row().gap(STRIP_GAP).center_y().child(caption("Ink")).child(choices)
 }
 
 /// Size of a theme's picture in the gallery, in points.
@@ -439,8 +492,8 @@ fn text_settings(s: &App) -> El {
                 }),
                 true,
             ))
-            .child(strip_switch("White on black", o.invert, |s: &mut App| {
-                s.text_opts.invert = !s.text_opts.invert;
+            .child(ink_control(s, o.invert, |s: &mut App, white_on_black| {
+                s.text_opts.invert = white_on_black;
                 s.touch();
             }));
     } else {
@@ -879,6 +932,10 @@ fn image_settings(s: &App) -> El {
         .child(slider_inline("contrast", "Contrast", o.contrast, |s, v| {
             s.pic_opts.contrast = v;
             s.touch();
+        }))
+        .child(ink_control(s, o.invert, |s: &mut App, white_on_black| {
+            s.pic_opts.invert = white_on_black;
+            s.touch();
         }));
     // Everything else goes behind a single "More" fold row.
     let mut fold_body = col().w_full().gap(ROW_GAP);
@@ -920,11 +977,7 @@ fn image_settings(s: &App) -> El {
         .child(Button::new("Reset").variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
             s.pic_opts = Default::default();
             s.touch();
-        }).build(kit()))
-        .child(strip_switch("Invert", o.invert, |s: &mut App| {
-            s.pic_opts.invert = !s.pic_opts.invert;
-            s.touch();
-        })),
+        }).build(kit())),
     );
     if !on_label {
         fold_body = fold_body.child(strip_switch("Label 30×14", crop_on, |s: &mut App| {
@@ -2791,7 +2844,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .pin(None, None, Some(18.0), Some(10.0))
             .help(version::long()),
     );
-    rune_kit::root(body, Vec::<El>::new())
+    // Ctrl+V of an image: the root hears every clipboard form when no text field has focus, so a
+    // picture becomes the source and switches to Image. Plain text still goes to the focused field
+    // first — this handler only looks at the image form and never touches the text. It has to sit
+    // on the element `root` returns: `rune_kit::root` wraps `body` in a `kit-root`, and Rune only
+    // asks the app root for a paste handler.
+    rune_kit::root(body, Vec::<El>::new()).on_paste_content(|s: &mut App, content: &rune::ClipboardContent, _tx: &mut rune::Tx| {
+        if let Some(image) = content.image() {
+            s.paste_picture(image.png());
+        }
+    })
 }
 
 #[cfg(test)]
@@ -3876,5 +3938,124 @@ mod tests {
                 "{key} {:?} leaves the one-line row {:?}", chip, chips);
         }
         let _ = std::fs::remove_file(&file);
+    }
+
+    // ---- TP-161: Ctrl+V of an image, and the one Ink control both tabs share ------
+    #[test]
+    fn pasting_a_picture_from_the_clipboard_switches_to_image_mode() {
+        // The root's on_paste_content hears the image form and paste_picture makes it the source.
+        let mut rt = picked_scene(|s: &mut App| {
+            s.drawer_open = false;
+        });
+        assert!(rt.state.source.is_none(), "the scene starts with no picture");
+        assert_eq!(rt.state.mode, Mode::Text, "the scene starts on Text");
+        let img = image::RgbaImage::from_pixel(3, 2, image::Rgba([210, 40, 55, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode a small PNG");
+        let clip = rune::ClipboardImage::from_png(png).expect("a valid PNG header");
+        rt.paste_content(rune::ClipboardContent::new("").with_image(clip));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.source.is_some(), "the pasted picture became the source");
+        assert_eq!(rt.state.mode, Mode::Image, "pasting a picture opens the Image tab");
+    }
+
+    #[test]
+    fn clicking_ink_white_on_black_inverts_the_text_ticket() {
+        fn scene(s: &mut App) {
+            s.drawer_open = false;
+            s.mode = Mode::Text;
+            s.set_theme(render::Theme::Plain);
+            s.text = rune::TextEdit::new("Hello");
+            s.refresh();
+        }
+        let mut rt = picked_scene(scene);
+        rt.state.refresh();
+        let normal = rt.state.composed.clone().expect("a composed text ticket");
+        let ink_before: u32 = normal.data.iter().map(|b| b.count_ones()).sum();
+        assert!(!rt.state.text_opts.invert, "the scene starts black on white");
+        let at = center_of(&rt, "ink-white-on-black");
+        assert!(rt.contains("ink-white-on-black", at.0, at.1), "the option's centre is pickable");
+        click_at(&mut rt, at);
+        assert!(rt.state.text_opts.invert, "the chip set invert on the Text tab");
+        rt.state.refresh();
+        let inverted = rt.state.composed.clone().expect("a composed text ticket");
+        let ink_after: u32 = inverted.data.iter().map(|b| b.count_ones()).sum();
+        assert!(ink_after > ink_before, "white on black covers more of the paper: {ink_before} -> {ink_after}");
+    }
+
+    #[test]
+    fn clicking_ink_white_on_black_inverts_the_image() {
+        let mut rt = picked_scene(|s: &mut App| {
+            s.drawer_open = false;
+            s.mode = Mode::Image;
+            s.image_more_open = false;
+        });
+        assert!(!rt.state.pic_opts.invert, "the scene starts black on white");
+        let at = center_of(&rt, "ink-white-on-black");
+        assert!(rt.contains("ink-white-on-black", at.0, at.1), "the option's centre is pickable");
+        click_at(&mut rt, at);
+        assert!(rt.state.pic_opts.invert, "the chip set invert on the Image tab");
+    }
+
+    #[test]
+    fn both_ink_options_are_visible_outside_more_with_opposite_swatches() {
+        let mut rt = picked_scene(|s: &mut App| {
+            s.drawer_open = false;
+            s.mode = Mode::Image;
+            s.image_more_open = false;
+        });
+        // Both choices sit on the top strip, with More shut.
+        let a = rect_of(&rt, "ink-black-on-white");
+        let b = rect_of(&rt, "ink-white-on-black");
+        assert_finite("ink-black-on-white", a);
+        assert_finite("ink-white-on-black", b);
+        assert!(a[2] > 0.0 && a[3] > 0.0 && b[2] > 0.0 && b[3] > 0.0, "both options are drawn");
+        let els = rt.elements();
+        // A card holds 264 pt inside: the column's 320 minus its 2×16 padding minus the card's
+        // 2×12. A chip whose label runs past that edge is clipped — the defect this guards against.
+        let panel = rect_of(&rt, "right-panels");
+        let inner_l = panel[0] + PAD + CARD_PAD;
+        let inner_r = panel[0] + panel[2] - PAD - CARD_PAD;
+        for (key, full) in [("ink-black-on-white", "Black on white"), ("ink-white-on-black", "White on black")] {
+            // The full phrase survives as the accessible name and tooltip; only the visible name is short.
+            let chip = els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key} chip"));
+            assert_eq!(chip.label.as_deref(), Some(full), "{key} lost its full accessible name");
+            let label = rect_of(&rt, &format!("{key}-label"));
+            assert!(label[0] >= inner_l - 0.5 && label[0] + label[2] <= inner_r + 0.5,
+                "{key} label [{:.1}..{:.1}] falls outside the card [{inner_l:.1}..{inner_r:.1}]", label[0], label[0] + label[2]);
+        }
+        let swatch = |key: &str| {
+            els.iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no {key} swatch"))
+                .clone()
+        };
+        let light = swatch("ink-black-on-white-swatch");
+        let dark = swatch("ink-white-on-black-swatch");
+        assert_ne!(light.fill, dark.fill, "the two swatches use opposite paper");
+        // The ink sits on the "A" child, not on the swatch wrapper: `ElementInfo::text_color` is
+        // read from a node's own text, and the wrapper only holds the paper fill. Both glyphs are
+        // keyed in `ink_control` so the two inks can be compared here.
+        let glyph = |key: &str| {
+            els.iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no {key} glyph"))
+                .text_color
+                .unwrap_or_else(|| panic!("{key} glyph has no ink colour"))
+        };
+        let light_ink = glyph("ink-black-on-white-glyph");
+        let dark_ink = glyph("ink-white-on-black-glyph");
+        assert_ne!(light_ink, dark_ink, "the two swatches use opposite ink");
+        let brightness = |c: Color| c.r + c.g + c.b;
+        assert!(brightness(light_ink) < brightness(dark_ink), "black on white uses dark ink, white on black uses cream ink");
+        // The old switch is gone even when More is opened, and Ink stays on the strip.
+        rt.state.image_more_open = true;
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        let opened = rt.elements();
+        assert!(!opened.iter().any(|e| e.label.as_deref() == Some("Invert")), "Invert is still inside More");
+        assert!(opened.iter().any(|e| e.key.as_deref() == Some("ink-white-on-black")), "Ink left the strip when More opened");
     }
 }
