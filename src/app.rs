@@ -34,6 +34,9 @@ pub struct ThumbDrag {
 
 /// The preview image can't be taller than this many dots (Rune's limit is 8192 pixels).
 const MAX_PREVIEW_ROWS: usize = 8000;
+/// A clipboard picture is untrusted: a tiny PNG can decode into a giant image. Shrink anything past
+/// this side before keeping it — the paper is 384 dots wide, so this is already a generous cap.
+const MAX_PASTE_DIM: u32 = 8192;
 
 /// Size of a pictogram, in dots (40 dots is about 5 mm on the 203 dpi head).
 const ICON_DOTS: u32 = 40;
@@ -608,7 +611,9 @@ impl App {
                     if self.on_a_label_printer() {
                         Ok(render::label_picture(src, self.pic_opts))
                     } else {
-                        Ok(render::picture(src, self.pic_opts))
+                        // A pocket picture is a ticket too: the same free pictogram placements
+                        // belong on it (the label head has no room for them).
+                        Ok(self.with_icon(render::picture(src, self.pic_opts)))
                     }
                 }
                 None => Ok(self.blank_sheet()),
@@ -632,12 +637,13 @@ impl App {
         }
     }
 
-    /// OR every pinned pictogram onto a pocket ticket where the user put it. A placement may cover
-    /// printed ink — that is the point of a free placement — so no row is added and the ticket
-    /// keeps its height. A box that would fall off a short ticket is clamped onto it, never
+    /// OR every pinned pictogram onto a pocket ticket or picture where the user put it. A placement
+    /// may cover printed ink — that is the point of a free placement — so no row is added and the
+    /// ticket keeps its height. A box that would fall off a short ticket is clamped onto it, never
     /// silently dropped: a one-line Plain body is shorter than `ICON_DEFAULT_Y + ICON_DOTS`.
+    /// Labels, Codes, Terminal and the empty tabs' blank sheets take no pictogram.
     fn with_icon(&self, ticket: Bitmap) -> Bitmap {
-        if self.mode != Mode::Text || self.on_a_label_printer() || self.shows_blank_sheet() {
+        if !matches!(self.mode, Mode::Text | Mode::Image) || self.on_a_label_printer() || self.shows_blank_sheet() {
             return ticket;
         }
         // No paper to draw onto. Otherwise a placement is clamped in, not skipped.
@@ -996,7 +1002,9 @@ impl App {
             self.prepared = Some((id, rotate, flip, crop, render::prepare_with(src, rotate, flip, crop)));
         }
         let Some((_, _, _, _, prepared)) = &self.prepared else { return Err("Choose a picture.".into()) };
-        Ok(render::tone(prepared, self.pic_opts))
+        // `refresh` reads this bitmap (and so does `print`) while `compose` builds its own from
+        // `render::picture`: both must carry the pictograms or the preview and the paper disagree.
+        Ok(self.with_icon(render::tone(prepared, self.pic_opts)))
     }
 
     /// Rebuild the composed bitmap and its preview picture.
@@ -1640,6 +1648,35 @@ impl App {
             }
             Err(e) => self.error = Some(e),
         }
+        self.touch();
+    }
+
+    /// Show a picture copied to the clipboard, ready to print like one picked from the gallery.
+    /// The bytes are untrusted: a bad image only reports an error and leaves the old picture alone,
+    /// and an oversized decode is shrunk before it becomes a `Source`.
+    pub fn paste_picture(&mut self, png: &[u8]) {
+        let decoded = match image::load_from_memory(png) {
+            Ok(image) => image,
+            Err(e) => {
+                self.error = Some(format!("That is not a picture I can print: {e}"));
+                self.touch();
+                return;
+            }
+        };
+        let (w, h) = (decoded.width(), decoded.height());
+        if w == 0 || h == 0 {
+            self.error = Some("That picture is empty.".into());
+            self.touch();
+            return;
+        }
+        let picture = if w > MAX_PASTE_DIM || h > MAX_PASTE_DIM {
+            decoded.thumbnail(MAX_PASTE_DIM, MAX_PASTE_DIM)
+        } else {
+            decoded
+        };
+        self.source = Some(render::Source::from_image("Clipboard", picture));
+        self.mode = Mode::Image;
+        self.error = None;
         self.touch();
     }
 
@@ -4297,6 +4334,13 @@ and another one"));
         image::RgbaImage::from_pixel(24, 16, image::Rgba([20, 20, 20, 255])).save(path).unwrap();
     }
 
+    /// PNG bytes in memory, the shape a clipboard paste hands us.
+    fn png_bytes(image: &image::DynamicImage) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
     fn gallery_app(tag: &str, auto: bool, online: bool) -> (App, tokio::sync::mpsc::UnboundedReceiver<Cmd>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("tronic-app-gallery-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4424,6 +4468,64 @@ and another one"));
         app.pic_opts.rotate = 1;
         app.refresh();
         assert_ne!(app.prepared.as_ref().map(|(_, _, _, _, p)| p.identity()), first, "a rotation needs a new one");
+    }
+
+    #[test]
+    fn pasting_a_png_shows_it_on_the_image_tab_and_draws_a_picture() {
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([30, 60, 90, 255])));
+        let png = png_bytes(&img);
+        let mut app = App::default();
+        app.paste_picture(&png);
+        let source = app.source.as_ref().expect("the pasted picture is kept");
+        assert_eq!(source.name, "Clipboard");
+        assert_eq!(app.mode, Mode::Image);
+        assert_eq!(app.error, None);
+        let bitmap = app.compose().expect("a picture draws");
+        assert_eq!(bitmap.width, protocol::WIDTH_DOTS);
+        assert!(bitmap.height > 0);
+    }
+
+    #[test]
+    fn a_bad_paste_reports_an_error_and_keeps_the_old_picture() {
+        let old = render::Source::from_image("old", image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([255, 255, 255, 255]))));
+        let id = old.id;
+        let mut app = App { source: Some(old), ..App::default() };
+        app.paste_picture(b"not a png at all");
+        assert!(app.error.is_some(), "the failure is shown");
+        assert_eq!(app.source.as_ref().map(|s| s.id), Some(id), "the earlier picture is untouched");
+        assert_eq!(app.mode, Mode::Text, "and we stay on the same tab");
+    }
+
+    /// A white sheet dithers to no ink, so any ink in the bitmap comes from the pictogram.
+    fn blank_picture() -> render::Source {
+        render::Source::from_image("t", image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([255, 255, 255, 255]))))
+    }
+
+    #[test]
+    fn a_pictogram_lands_on_a_pocket_picture_in_both_compose_and_refresh() {
+        let mut plain = App { mode: Mode::Image, source: Some(blank_picture()), ..App::default() };
+        let composed_plain = plain.compose().expect("a picture draws");
+        plain.refresh();
+        let refreshed_plain = plain.composed.clone().expect("a picture draws");
+        let mut marked = App { mode: Mode::Image, source: Some(blank_picture()), ..App::default() };
+        marked.add_icon("star-fill");
+        assert_ne!(marked.compose().expect("a picture draws"), composed_plain, "compose carries the pictogram");
+        marked.refresh();
+        assert_ne!(marked.composed.expect("a picture draws"), refreshed_plain, "refresh and print carry it too");
+    }
+
+    #[test]
+    fn a_label_picture_still_takes_no_pictogram() {
+        let label = || App { mode: Mode::Image, preferred_kind: Some(protocol::Kind::Label), source: Some(blank_picture()), ..App::default() };
+        let mut plain = label();
+        let composed_plain = plain.compose().expect("a label draws");
+        plain.refresh();
+        let refreshed_plain = plain.composed.clone().expect("a label draws");
+        let mut marked = label();
+        marked.add_icon("star-fill");
+        assert_eq!(marked.compose().expect("a label draws"), composed_plain, "compose ignores the pictogram");
+        marked.refresh();
+        assert_eq!(marked.composed.expect("a label draws"), refreshed_plain, "and so does refresh");
     }
 
     #[test]
