@@ -2030,7 +2030,9 @@ fn printer_body(s: &App, armed: bool) -> El {
     let online = matches!(s.link, Link::Online(_));
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
     let label = s.on_a_label_printer();
-    let mut m = col().w(MACHINE_W).h(MACHINE_H);
+    // Keyed so headless tests can tell whether the case is drawn at all: it is hidden while no
+    // printer is connected, but its look is untouched when it is shown.
+    let mut m = col().key("printer-case").w(MACHINE_W).h(MACHINE_H);
     let art = if label { &s.printer_art_label } else { &s.printer_art };
     if let Some(art) = art {
         m = m.child(el().absolute(0.0, 0.0).size(MACHINE_W, MACHINE_H).pixels_fit(art.pixels(), SurfaceFit::Fit));
@@ -2151,8 +2153,10 @@ fn at_machine(inner: El, k: f32) -> El {
 /// and the machine's controls upright under the pair. A turn only draws turned, so the case keeps
 /// its 600 x 290 layout box: the pair sets up the `LABEL_CASE_W` x `LABEL_CASE_H` the case looks
 /// like and pushes the box out into it (`label_case_origin`).
-fn label_stage(s: &App, armed: bool, sheet: El, k: f32) -> El {
+fn label_stage(s: &App, armed: bool, sheet: El, k: f32, case_visible: bool) -> El {
     let (case_x, case_y) = label_case_origin();
+    // No printer connected means no case on the stage either: keep the tag (and the ghost) as the
+    // thing to look at while Offline or Connecting, exactly as the pocket layout does.
     let case = printer_body(s, armed).absolute(case_x, case_y).rotate(label_printer_turn());
     // The tag's left edge on the slot's lip and its middle at the middle of the slot's length:
     // the label case's slot takes one label and is centred on the picture, so the tag is centred
@@ -2160,7 +2164,11 @@ fn label_stage(s: &App, armed: bool, sheet: El, k: f32) -> El {
     let tag_h = s.ticket_height();
     let tag = sheet.absolute(label_tag_left(), (LABEL_CASE_H - tag_h) / 2.0);
     let (pair_w, pair_h) = (label_pair_w(preview_w(s)), LABEL_CASE_H);
-    let pair = col().size(pair_w, pair_h).child(case).child(tag);
+    let mut pair = col().size(pair_w, pair_h);
+    if case_visible {
+        pair = pair.child(case);
+    }
+    let pair = pair.child(tag);
     // A short stage shrinks the pair whole, its box with it so the controls follow; the controls
     // themselves never shrink or turn, they stay legible under the case.
     let pair = if k < 0.999 {
@@ -2370,6 +2378,10 @@ fn title_card(s: &App, fit: f32) -> El {
 /// place): the scene is one element, his layer another, so `view` can pin him over everything.
 fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), tk_room: Option<WindowRoom>) -> (El, Option<El>) {
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
+    // There is no point drawing a printer when none is connected. The case (and its slit effects)
+    // only appears from Online onward; while Offline or Connecting the stage keeps the ticket and
+    // the ghost, so there is still something to read and write on.
+    let case_visible = matches!(s.link, Link::Online(_));
     let turned = has_paper && s.preview_turned();
     // A long ticket is scaled down to fit whole on the stage, never below half size; while a part
     // is being typed on it goes back to full size, and the sheet's window keeps the size it had
@@ -2464,25 +2476,29 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     };
     let ticket_floor = if has_paper { (MACHINE_H - SLIT_FRONT) * k } else { MACHINE_H - 14.0 };
     let group = if side_by_side {
-        label_stage(s, armed, sheet, label_scene_k(drop_h, stage_w, label_pair_w(w_px)))
+        label_stage(s, armed, sheet, label_scene_k(drop_h, stage_w, label_pair_w(w_px)), case_visible)
     } else {
         // The group's own frame, not the stage's full width: `drop_zone`'s `items_center` then gives
         // it a left pad equal to its right one for a plain ticket, a long one and a turned label.
         let group_w = stage_group_w(MACHINE_W * k, w_px * fit);
-        let pocket = col()
-            .key("stage-group")
-            .w(group_w)
-            .child(at_machine(printer_body(s, armed), k))
-            .child(
-                col()
-                    .items_center()
-                    .justify_end()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(ticket_floor))
-                    // While a part is written on, the sheet must not stick to the bottom of its window:
-                    // a line that grows would push the box up from under the caret. It scrolls instead.
-                    .child(col().items_center().child(sheet).scroll(ScrollSpec { stick_bottom: s.editing.is_none() }).shrink().min_h(0.0)),
-            )
-            .child(at_machine(if k < 0.999 { col() } else { printer_fx(s, armed) }, k));
+        let mut pocket = col().key("stage-group").w(group_w);
+        // Only a connected printer has a body and slit effects. The sheet is pinned to the group's
+        // foot independently of those layers, so leaving them out moves nothing the user writes on.
+        if case_visible {
+            pocket = pocket.child(at_machine(printer_body(s, armed), k));
+        }
+        pocket = pocket.child(
+            col()
+                .items_center()
+                .justify_end()
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(ticket_floor))
+                // While a part is written on, the sheet must not stick to the bottom of its window:
+                // a line that grows would push the box up from under the caret. It scrolls instead.
+                .child(col().items_center().child(sheet).scroll(ScrollSpec { stick_bottom: s.editing.is_none() }).shrink().min_h(0.0)),
+        );
+        if case_visible {
+            pocket = pocket.child(at_machine(if k < 0.999 { col() } else { printer_fx(s, armed) }, k));
+        }
         if turned {
             pocket.w(MACHINE_W).h(frame_h).scale(group_k).rotate(-std::f32::consts::FRAC_PI_2)
         } else {
@@ -3462,6 +3478,39 @@ mod tests {
                     "@{width}: the footer {:?} sits on the printer {:?}", footer, group);
             }
         }
+    }
+
+    // ---- TP-159: no printer case until one is connected ------------------------
+    //
+    // The printer is hidden while nothing is connected; the stage must still hold the ghost (the
+    // empty state) or the ticket people are writing on. The case is keyed by `printer_body` so the
+    // headless tree can say whether it was drawn at all.
+    #[test]
+    fn the_printer_case_only_shows_once_a_printer_is_connected() {
+        // Offline is the default link: the empty scene keeps the ghost but draws no case.
+        let (offline, _) = scene_at(1140.0, scene_text);
+        assert!(!offline.contains_key("printer-case"), "the offline stage still draws a printer case");
+        assert!(offline.contains_key("ghost-face"), "the offline stage lost its ghost");
+
+        // A written ticket keeps its paper while offline, with the case still gone.
+        let (offline_paper, _) = scene_at(1140.0, |s: &mut App| {
+            s.text = rune::TextEdit::new("Hello from Windows!");
+            s.refresh();
+        });
+        assert!(offline_paper.contains_key("paper"), "the offline stage lost its paper");
+        assert!(!offline_paper.contains_key("printer-case"), "an offline ticket still draws a printer case");
+
+        // Connecting hides it too.
+        let (connecting, _) = scene_at(1140.0, |s: &mut App| {
+            s.link = Link::Connecting;
+        });
+        assert!(!connecting.contains_key("printer-case"), "the connecting stage draws a printer case");
+
+        // From Online onward the case is back.
+        let (online, _) = scene_at(1140.0, |s: &mut App| {
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+        });
+        assert!(online.contains_key("printer-case"), "the online stage lost its printer case");
     }
 
     // ---- TP-150: UI interaction tests over the real headless tree -------------
