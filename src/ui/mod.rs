@@ -167,7 +167,11 @@ fn choice_fit(labels: &[&str], selected: Option<usize>, pick: fn(&mut App, usize
 /// name leaves wraps under the name rather than running off the column's right edge.
 fn strip_item(title: &str, control: El, stacked: bool) -> El {
     if stacked {
+        // Fill the card's inner width: without this the column is content-sized and a control
+        // as wide as the Font chips (274 pt) pushes its label 10 pt past the 264 pt card edge.
+        // With a fixed width the chips and captions wrap inside the card instead.
         col()
+            .w_full()
             .gap(4.0)
             .child(text(title.to_string()).font(type_::LABEL).color(dim()))
             .child(control.w_full())
@@ -1960,7 +1964,7 @@ fn right_panels(s: &App) -> El {
         .padding(PAD)
         .gap(SECTION_GAP)
         .justify_start()
-        .child(section(s, "Theme settings", RightSection::Theme, settings_strip(s)))
+        .child(section(s, "Theme settings", RightSection::Theme, settings_strip(s)).key("settings-card"))
         .child(section(s, "Print settings", RightSection::Print, print_options(s)))
         .child(section(s, "App settings", RightSection::App, col().w_full().gap(ROW_GAP)
             .child(field("Colour", palette_chips(s)))
@@ -4057,5 +4061,93 @@ mod tests {
         let opened = rt.elements();
         assert!(!opened.iter().any(|e| e.label.as_deref() == Some("Invert")), "Invert is still inside More");
         assert!(opened.iter().any(|e| e.key.as_deref() == Some("ink-white-on-black")), "Ink left the strip when More opened");
+    }
+
+    /// TP-163: every visible row of the Theme settings card must stay inside the card's inner
+    /// width, not just Ink. The card is keyed in `right_panels`; its own measured rect gives the
+    /// right edge (the 12 pt card padding is the only thing between content and the edge). A
+    /// clipped label is still in the tree with a rect that runs past that edge, so measuring the
+    /// headless tree catches it without a screenshot.
+    #[test]
+    fn no_settings_row_is_clipped_at_any_width() {
+        fn settings_scene(width: f32, setup: fn(&mut App)) -> rune::Runtime<App> {
+            let mut app = App::default();
+            let waker: rune::Waker = std::sync::Arc::new(|| {});
+            app.images = Some(rune::ImageCache::new(waker));
+            setup(&mut app);
+            let mut rt = rune::Runtime::new(app, view, (width, 940.0), rune::Env::new(false, 1.0));
+            for _ in 0..3 {
+                rt.invalidate();
+                rt.frame(1.0 / 60.0);
+            }
+            rt
+        }
+
+        fn text(s: &mut App) {
+            s.drawer_open = false;
+            s.mode = Mode::Text;
+            s.set_theme(render::Theme::Plain);
+            s.right_open = Some(RightSection::Theme);
+            s.refresh();
+        }
+        fn image(s: &mut App) {
+            s.drawer_open = false;
+            s.mode = Mode::Image;
+            s.image_more_open = true;
+            s.right_open = Some(RightSection::Theme);
+            s.refresh();
+        }
+        fn codes(s: &mut App) {
+            s.drawer_open = false;
+            s.mode = Mode::Codes;
+            s.right_open = Some(RightSection::Theme);
+            s.refresh();
+        }
+        fn terminal(s: &mut App) {
+            s.drawer_open = false;
+            s.mode = Mode::Terminal;
+            s.right_open = Some(RightSection::Theme);
+            s.refresh();
+        }
+
+        for width in SCENE_WIDTHS {
+            for (mode, setup) in [
+                ("text", text as fn(&mut App)),
+                ("image", image as fn(&mut App)),
+                ("codes", codes as fn(&mut App)),
+                ("terminal", terminal as fn(&mut App)),
+            ] {
+                let rt = settings_scene(width, setup);
+                let els = rt.elements();
+                let card = els
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some("settings-card"))
+                    .unwrap_or_else(|| panic!("{mode} @{width}: no settings-card in the tree"));
+                let prefix = format!("{}/", card.path);
+                let inner_r = card.rect[0] + card.rect[2] - CARD_PAD;
+                let mut clipped = Vec::new();
+                for e in &els {
+                    if e.exiting || e.opacity <= 0.0 || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 {
+                        continue;
+                    }
+                    if !e.path.starts_with(&prefix) || (e.key.is_none() && e.text.is_none() && e.label.is_none()) {
+                        continue;
+                    }
+                    let right = e.rect[0] + e.rect[2];
+                    if right > inner_r + 1.0 {
+                        clipped.push(format!(
+                            "{} key={:?} label={:?} text={:?} rect={:?} path={}",
+                            e.role,
+                            e.key.as_deref(),
+                            e.label.as_deref(),
+                            e.text.as_deref(),
+                            e.rect,
+                            e.path
+                        ));
+                    }
+                }
+                assert!(clipped.is_empty(), "{mode} @{width}: {} row(s) past the card edge ({inner_r:.1}):\n{}", clipped.len(), clipped.join("\n"));
+            }
+        }
     }
 }
