@@ -84,6 +84,7 @@ pub const THEMES: &[(&str, &str, &str)] = &[
     ("label-soy", "name,date", "A soy sauce bottle tag with a printed corner ornament"),
     ("label-salt", "name,date", "A salt label in a dashed frame, the date in a band"),
     ("label-frozen", "name,date", "An oval frozen-food tag: the name big, the date under it"),
+    ("label-opened", "name,date,icon", "What you opened and when, with a pictogram, for the fridge"),
 ];
 
 /// What a job asks for: print one kind of thing, or ask about the printer.

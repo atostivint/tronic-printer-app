@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use resvg::{tiny_skia, usvg};
 
+use super::draw;
 use super::label;
 use crate::protocol::Bitmap;
 
@@ -56,6 +57,9 @@ pub const SOY: &str = include_str!("../../assets/labels/soy.svg");
 pub const SALT: &str = include_str!("../../assets/labels/salt.svg");
 /// A cut-out plaque for the freezer: an oval, the contents, then the date. See [`label_svg`].
 pub const FROZEN: &str = include_str!("../../assets/labels/frozen.svg");
+/// An opened-on tag: the day enormous on the left, the contents and month small above and below,
+/// and a clear 48-dot square on the right for the renderer's pictogram. See [`label_svg_with_icon`].
+pub const OPENED: &str = include_str!("../../assets/labels/opened.svg");
 /// A shop receipt for the pocket roll, see [`render_svg`].
 pub const RECEIPT: &str = include_str!("../../assets/tickets/receipt.svg");
 
@@ -291,7 +295,27 @@ fn line_fits(element: &str, box_: &[f32; 4], width: u32, height: u32) -> bool {
 /// the 112 × 240 print bitmap: opaque pixels become black dots, then the rounded corners of the
 /// paper are masked off and the page is turned clockwise, the way the head lays a tag down.
 pub fn label_svg(source: &str) -> Result<Bitmap, String> {
+    label_svg_with_icon(source, None, (0, 0, 0))
+}
+
+/// The SVG design page of a label, with a named pictogram OR'd into `box_` = (x, y, dots) before
+/// the die-cut is masked. An empty or unknown name leaves the page exactly as the SVG engine drew
+/// it: a theme whose pictogram is missing still prints a whole label, just without the picture.
+pub fn label_page_with_icon(source: &str, icon: Option<&str>, box_: (u32, u32, u32)) -> Result<Bitmap, String> {
     let mut page = render_svg(source, label::LABEL_PAGE_W as u32, label::LABEL_PAGE_H as u32)?;
+    if let Some(name) = icon.map(str::trim).filter(|n| !n.is_empty()) {
+        if let Ok(bmp) = icon_bitmap(name, box_.2) {
+            draw::or_at(&mut page, &bmp, box_.0 as i32, box_.1 as i32);
+        }
+    }
+    Ok(page)
+}
+
+/// [`label_svg`], with a pictogram drawn into the square the design reserved. Drawing it before
+/// the quarter turn keeps the picture in that square; masking after it cuts any stray dot that
+/// landed in a rounded corner. See [`label_page_with_icon`].
+pub fn label_svg_with_icon(source: &str, icon: Option<&str>, box_: (u32, u32, u32)) -> Result<Bitmap, String> {
+    let mut page = label_page_with_icon(source, icon, box_)?;
     label::mask_corners(&mut page);
     Ok(label::rotate_cw(&page))
 }
@@ -405,9 +429,10 @@ mod tests {
             (SOY, "SOY SAUCE", "29/05/2026", ""),
             (SALT, "SALT", "29/05/2026", ""),
             (FROZEN, "Frozen peas", "2026-11", ""),
+            (OPENED, "YAOURT", "NOV 2026", ""),
         ];
         for (source, name, note, extra) in templates {
-            let tag = label_svg(&source.replace("{{name}}", name).replace("{{note}}", note).replace("{{extra}}", extra)).expect("the template draws");
+            let tag = label_svg(&source.replace("{{name}}", name).replace("{{note}}", note).replace("{{extra}}", extra).replace("{{day}}", "20")).expect("the template draws");
             assert_eq!((tag.width, tag.height), (LABEL_WIDTH, LABEL_HEIGHT), "{source} is not a 112 × 240 tag");
             assert!(inked(&tag) > 400, "{source} has no ink: {}", inked(&tag));
         }
@@ -422,6 +447,17 @@ mod tests {
     fn label_page(theme: Theme) -> Bitmap {
         let fields = Fields::new();
         let ctx = Ctx::new("", &fields).with_theme(theme);
+        if theme == Theme::LabelOpened {
+            // The opened-on tag reserves a square for a pictogram. Draw the default cup here, the
+            // way the printer does when the field is filled, or the sheet would show an empty box.
+            let (day, when) = theme::opened_date_parts(&theme::date_of(&ctx, theme));
+            let filled = OPENED
+                .replace("{{name}}", &escape(&ctx.field(theme, "name")))
+                .replace("{{note}}", &escape(&when))
+                .replace("{{day}}", &escape(&day));
+            return label_page_with_icon(&filled, Some("cup-hot-fill"), theme::OPENED_ICON)
+                .unwrap_or_else(|e| panic!("{}: {e}", theme.id()));
+        }
         let (source, name, note, extra): (&str, String, String, String) = match theme {
             Theme::LabelAddress => (ADDRESS, ctx.field(theme, "to"), ctx.field(theme, "line1"), ctx.field(theme, "line2")),
             Theme::LabelGift => (GIFT, ctx.field(theme, "to"), format!("from {}", ctx.field(theme, "from")), String::new()),
@@ -529,7 +565,7 @@ mod tests {
     }
 
     /// `THEME_SHEETS=dir cargo test label_sheets -- --ignored` writes one contact sheet of all
-    /// seventeen label designs, each drawn at twice its dot size so small type can be judged.
+    /// eighteen label designs, each drawn at twice its dot size so small type can be judged.
     /// Each page is masked the way the head cuts it, so the sheet shows the real rounded sticker
     /// rather than a square page whose bitten corners are hidden.
     #[test]
@@ -540,7 +576,7 @@ mod tests {
 
         // The label themes in the built-in order: the order the gallery shows them in.
         let labels: Vec<Theme> = Theme::BUILTIN.into_iter().filter(|t| t.target() == Target::Label).collect();
-        assert_eq!(labels.len(), 17, "the sheet is for the seventeen label designs");
+        assert_eq!(labels.len(), 18, "the sheet is for the eighteen label designs");
 
         // The same margins and gaps at both scales; only the cell size changes. The pages above
         // are drawn once and reused, so the two sheets differ only in how many screen pixels one

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="112" viewBox="0 0 240 112">
+  <!-- Opened-on tag: the day is read from across the fridge, the pictogram says what it was.
+       The right-hand 48 × 48 square is left blank for the renderer to draw the pictogram in. -->
+  <rect width="240" height="112" fill="#ffffff"/>
+  <!-- The title shares this page's top strip with the contents; it runs above the reserved
+       pictogram square (y 32..80), so the words box reaches past x=176 to keep its last letter. -->
+  <defs><clipPath id="words"><rect x="8" y="8" width="192" height="96"/></clipPath></defs>
+  <g clip-path="url(#words)">
+    <text x="12" y="22" font-family="Arial" font-size="20" font-weight="bold" fill="#000000">OPENED  {{name}}</text>
+    <text data-fit="8,24,176,88" x="12" y="84" font-family="Arial" font-size="78" font-weight="bold" fill="#000000">{{day}}</text>
+    <text x="12" y="104" font-family="Arial" font-size="20" fill="#000000">{{note}}</text>
+  </g>
+</svg>
