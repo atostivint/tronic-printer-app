@@ -2805,6 +2805,32 @@ mod tests {
         assert!(z - a > 300, "wide: {}", z - a);
         assert!(z - a < WIDTH_DOTS - 12);
     }
+
+    #[test]
+    fn the_opened_label_has_no_write_box_over_its_pictogram() {
+        let mut fields = Fields::new();
+        fields.insert("name".into(), "YAOURT".into());
+        fields.insert("date".into(), "20/11/2026".into());
+        fields.insert("icon".into(), "cup-hot-fill".into());
+        let (mapped, regions) = render_mapped(Theme::LabelOpened, Theme::LabelOpened.sample(), &fields, TextOpts::default()).unwrap();
+        // The pictogram is picked from the drawer, not typed on the paper: it must not own a
+        // writable box. Do not assert regions.is_empty() — a later theme may add a real one.
+        assert!(!regions.iter().any(|r| r.key == "icon"), "the pictogram must not have a write box");
+        // Nor may any box cover the square the pictogram is drawn in. OPENED_ICON is in design
+        // page dots; regions sit on the turned paper, so map the square the same quarter turn.
+        let (ix, iy, n) = OPENED_ICON;
+        let x0 = mapped.width - 1 - (iy as usize + n as usize - 1);
+        let x1 = mapped.width - 1 - iy as usize;
+        let y0 = ix as usize;
+        let y1 = ix as usize + n as usize - 1;
+        for r in &regions {
+            let overlaps = r.x0 <= x1 && x0 <= r.x1 && r.y0 <= y1 && y0 <= r.y1;
+            assert!(!overlaps, "the box {:?} covers the pictogram square", r.key);
+        }
+        // Looking for regions must not change the ink that reaches the printer.
+        let plain = render(Theme::LabelOpened, Theme::LabelOpened.sample(), &fields, TextOpts::default()).unwrap();
+        assert_eq!(mapped, plain, "mapping changed the printed dots");
+    }
 }
 
 /// The most fields any theme asks for (the app keeps this many text boxes).
