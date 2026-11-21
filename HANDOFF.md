@@ -1,132 +1,116 @@
-# Handoff (snapshot of 2026-11-17, after the sticker fit pass)
+# Handoff (état au 2026-11-21, après la revue live et le polish `f945d19`)
 
-Read `AGENTS.md` first (rules, build, code map). This file is the state of the work and the backlog.
-Update it when you finish something; keep it short and true.
-- Working rule (every agent): on any UI/design decision, critique your own decision — two or three concrete
-  objections, and what would change your mind — not just a description of what you did.
+Lis `AGENTS.md` d'abord (règles, build, carte du code). Ce fichier est l'état des travaux et le backlog.
+Mets-le à jour quand tu finis quelque chose ; reste court et vrai.
+- Règle pour tous (agent) : sur toute décision UI/design, critique ta propre décision — deux ou trois
+  objections concrètes, et ce qui te ferait changer d'avis — pas seulement une description.
 
-## Repository state
-- Branch `feat/fx-revamp`, HEAD `abecfa4`, app copy `v1.2.0 #205`,
-  **463 tests green**.
-- Nothing pushed. The QA copy in `run\` is rebuilt by `.\tools\qa.ps1`.
-- Build from PowerShell via `.\tools\build.ps1`, with your own `CARGO_TARGET_DIR`; one build at a time.
-- Workers run on `opencode-go/hy4-flash-free`; the local `bc250` models are off for tonight by the
-  user's request.
+## État du dépôt
+- Branche `feat/fx-revamp`, HEAD `f945d19` (« Polish live-review findings across UI, voice and review mode »).
+- Build QA `v1.2.0 #220` (issu de `9afc601*`) : la copie dans `run\` contient le mode `--review`, les cibles
+  tactiles et les retouches de la revue live. **Rien de tout cela n'a été vu à l'écran par l'utilisateur.**
+- Tests : **521 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`), deux suites complètes vertes.
+- Rien n'est poussé. Build depuis PowerShell via `.\tools\build.ps1`, ton propre `CARGO_TARGET_DIR`, un seul à la fois.
+- Workers sur `opencode-go/hy4-flash-free` ; modèles locaux `bc250` éteints à la demande de l'utilisateur.
 
-### Today's commits (2026-11-17, newest first)
-- `34d9ed3` — danger sticker keeps one warning symbol.
-- `b237fc8` — stickers: one big word at 40+, one readable caption, a long word shrinks instead of being cut.
-- `f1f0194` — design doc: what a 14 mm sticker owes the reader.
-- `3eb3621` — the footer gap comes from its helper.
-- `b1d1e6b` — handoff pinned on 171.
-- Previous day (2026-11-16): stage group centred, secondary ink colour, themed body box clipping,
-  fresh-install connect, write-box type size and blue connected reads (`c15e73e`, `6a309e7`, `b75a3e9`,
-  `9793f17`, `21bb5d4`).
+### Commits récents (plus récent d'abord)
+- `f945d19` — polish de la revue live : FX unique, cellule « 96 » accentuée, bandeau REVIEW lisible, bulle TK
+  honnête, pill non bloqué, encre de survol corrigée, verrou partagé sur `settings.txt`.
+- `9afc601` — cibles tactiles agrandies sans changer le look (TP-173b).
+- `5d43bd8` — mode `--review` qui ne peut ni imprimer ni écrire les réglages (TP-172).
+- `da8141d` — correctifs UI rapides issus des revues indépendantes (TP-171).
+- Avant : `89def99` (scène snapshot App settings), `02f38a7` (galerie groupée + réglages), `79b62ca`,
+  `e6fcd25` (invalidation au déplacement de fenêtre), `9d2fefa`.
 
-## What works (verified by snapshots and tests through 2026-11-17)
-- Top bar keeps only the brand and the device picker (Device: …); the four modes, the size readout, Options and FX have
-  left it. The gallery folds on the left (64 pt rail of four mode tiles + caret when shut, 340 pt panel when open).
-- No translucent card frames. Theme name, coral star, `cm · fit NN%` and the printer's name sit above the scene; under it
-  a full-width footer holds the connection pill (caret opens the printer panel) and the Print key. The right column is
-  three foldable panels: Theme settings, Print settings, App settings (shut by default). TK can be dragged under the top
-  bar except over Print. The group is centred: the case sits close to the pill/Print and gives way to the stage.
-- The write box matches the paper: `s.text_opts.px` for a Plain body, 22 pt for a themed body (clipped to its frame),
-  `(h * 0.62).clamp(15, 26)` for fields. The drawing lives in `src/ui/write.rs` (`box_text_size`, `write_box`) —
-  there is no `body.rs`.
-- Connected reads `style::linked()` (`0x3a8bff`), not green. The disabled Print key and the version stamp use
-  `style::dim_soft()` (opaque fade at the 4.5:1 contrast floor); dark controls get `control_border()` (white-16 % ring).
-- The ticket is the form: theme fields live in `App::theme_edits`, keyed by field id and typed on the paper
-  (`App::edit_for`); the duplicated sidebar inputs are gone. A slim bar under the ticket remains for parts with no region.
-- Printing is one explicit `Printing` state with one guard; the job type is `JobKind`; `MAX_CM`/`MAX_COPIES` live in
-  `jobs.rs` (the window stops at 5 copies). The title bar follows the palette.
-- 43 built-in themes, including `greentext` and `banner`. Train tickets expose `operator`, `train`, `price`, `class`
-  (`MAX_FIELDS = 8`), each with a writable region and a generated fallback; same text gives the same ticket (`Ctx::seed`).
-- Fine ticket: the angled UNPAID stamp is gone (it muddied "42.00 EUR"); its caption clears the digits by 8 dots,
-  the double frame and height stay, and the joke lives on in "PAY WITHIN 30 DAYS" / "Appeals: shout into a pillow."
-- Long tickets are scaled to fit the stage whole ("fit NN%" turns coral); the ghost stands beside the printer on a wide
-  stage; clicking a part to write on brings the ticket back to 100%.
-- Unchanged and still true: printing on real hardware (text, pictures with 4 dithers, QR/barcodes, terminal one-shot and
-  live tail, themes), auto-connect on a fresh install (`Cmd::Connect(None)`; `ble::pick_target` falls back to the
-  strongest device when the scan holds no Pocket), battery/model/firmware (paper status is raw hex), CLI `tronic-print`,
-  MCP (stdio + HTTP), 7 palettes, Ctrl+P, drag and drop, silly forms blank to write on, `tools/qa.ps1` and the French
-  checklist in `run\QA.md`.
+## Ce qui marche (vérifié par snapshots et tests)
+- Barre haute : marque + sélecteur d'appareil. Galerie repliable à gauche (rail 64 pt de quatre tuiles + caret,
+  panneau 340 pt ouvert). Colonne droite : trois cartes repliables Theme / Print / App settings (fermées par défaut).
+  Pas de cadres translucides.
+- Aperçu = papier : la boîte de saisie montre la même coupe que le ticket ; `s.text_opts.px` pour un corps Plain,
+  22 pt pour un corps thématé (coupé à son cadre), `(h * 0.62).clamp(15, 26)` pour les champs. Dessin dans
+  `src/ui/write.rs` (`box_text_size`, `write_box`) — il n'y a pas de `body.rs`.
+- Connexion : lampe bleue `style::linked()` ; Print grisé et version en `dim_soft()` (plancher 4,5:1) ;
+  contrôles sombres avec `control_border()`. Auto-connexion au plus fort signal (`Cmd::Connect(None)`),
+  Disconnect l'arrête jusqu'à Connect.
+- Le ticket est le formulaire : champs de thème dans `App::theme_edits`, tapés sur le papier (`App::edit_for`) ;
+  pas de champs latéraux dupliqués. Une impression = un état `Printing` avec garde-fou ; `JobKind`,
+  `MAX_CM` / `MAX_COPIES` dans `jobs.rs` (5 copies max).
+- 43 thèmes intégrés dont `greentext` et `banner`. Billets de train : `operator`, `train`, `price`, `class`
+  (`MAX_FIELDS = 8`), chacun avec une région writable et un fallback généré ; même texte = même ticket (`Ctx::seed`).
+- Billets longs mis à l'échelle pour tenir entiers ; le fantôme se tient à côté de l'imprimante ; cliquer une partie
+  pour écrire ramène le ticket à 100 %.
+- Étiquettes : 30 × 14 mm sur une page 240 × 112 points lue couchée (1 point = 0,125 mm), 17 modèles dans
+  `assets/labels/`, grande ligne 40–52, légende 20, traits 3 points, marges 8. `render_svg` (`src/render/svg.rs`)
+  lit `data-fit` et descend la police (1.0 → 0.72, plancher 22) jusqu'à ce que l'encre quitte la boîte.
+  Planches : `THEME_SHEETS=dir` + `cargo test label_sheets -- --ignored` (args en tableau sous PowerShell).
+- Pictogrammes : 42 icônes monochrome de Bootstrap Icons (MIT) dans `assets/icons/`. Placements = liste
+  `{name, x, y}` en points papier (`App.placements`), ajoutés par pastilles, déplaçables (poignée 40 × 40),
+  retirables par croix ; tout ticket pocket Texte les accepte, pas les étiquettes / Codes / Image / feuille blanche.
+- Inchangé et toujours vrai : impression sur matériel réel (texte, images avec 4 dithers, QR/code-barres, terminal
+  one-shot et live tail, thèmes), battery/model/firmware (papier en hex brut), CLI `tronic-print`, MCP (stdio + HTTP),
+  7 palettes, Ctrl+P, drag and drop, formulaires idiots laissés vides à remplir, `tools/qa.ps1` et la checklist
+  française `run\QA.md`.
 
-### Stickers
-- A sticker is a 30 × 14 mm tag on a 240 × 112 dot page read lying down (1 dot = 0.125 mm). The seventeen
-  templates in `assets/labels/` set the big line at 40–52 and every caption at 20 or none, keep 8 dots of
-  margin and no stroke under 3 dots. Each big `<text>` carries `data-fit="x0,y0,x1,y1"`; `render_svg`
-  (`src/render/svg.rs`) reads that box, draws the line alone on blank paper and steps the font size down
-  (1.0, 0.92, 0.85, 0.78, 0.72; floor 22) until no ink touches the box edge. Measured: SOURDOUGH 34,
-  Alex Dupont 28.8, SOY SAUCE 31.2, GREEN PEAS 28.8, MILK keeps 46.
-- `THEME_SHEETS=dir` + `cargo test label_sheets -- --ignored` writes `labels-sheet.png`: all seventeen at
-  2×, reading orientation. In PowerShell pass the args as an array or `--` gets eaten.
-- The same tool writes `labels-sheet-1x.png` at real size (one dot = one pixel, die-cut masked). Judging at
-  1:1 caught two defects the 2× sheet hid: SOURDOUGH nearly touched the jar's edges (safe box tightened,
-  now 31.2 dots) and GREEN PEAS touched the oval (one more shrink step, `FIT_SCALES` ends at 0.65, now 26 dots).
-- The Receipt SVG got back the address, the date row, CASH/CHANGE, the PAID stamp and the torn edge; its
-  small captions went from 10–12 to 14–16 dots (seen on `run\e-theme.png` at `#176`).
+### Galerie et réglages App (`02f38a7`)
+- 96 vignettes par défaut (plafond 240), groupées Favoris → jour (7 jours) → mois.
+- Deux réglages persistants dans App settings : « Gallery pictures » (nombre) et « Group by date ».
 
-### Pictograms
-- 24 monochrome pictograms from Bootstrap Icons (MIT), vendored in `assets/icons/` with their `LICENSE`.
-  `svg::ICONS` embeds them; `svg::icon_bitmap(name, dots)` renders one at 8–128 dots and `Page::icon` centres
-  it in a page's margins. Six keep the plain name instead of `-fill`: a solid version blew past the ink gate
-  (`arrow-right` alone hit 7.8 % and vanished, five `-fill` came in at 71–75 % and read as blobs).
-- Pictograms are placements, not one fixed icon: `App.placements` is a list of `{name, x, y}` in paper dots.
-  Clicking a picker chip adds one at (24, 24); there is no cap. A row of placed chips, each with a cross,
-  removes one; the "none" chip removes all. An unknown name leaves the ticket bit-identical.
-- Every pocket Text ticket can hold placements, themed ones included — the old "no place for a pictogram"
-  restriction is gone. Labels, Codes, Image and the blank sheet never do. The `_icon` / `_icon.receipt` /
-  `_icon.coupon` / `_icon.fridge` slots and the Plain-only free row are gone with it.
-- Each placement has a draggable 40 × 40 faint-coral handle on the paper. The drag delta is divided by the
-  stage's `fit` so the icon follows the pointer when the ticket is shown at 87–93 %. Coordinates are clamped
-  to the paper; on a short ticket the icon is clamped back onto the sheet instead of being silently skipped.
-- A placement may cover printed ink — the user's explicit choice after being warned, so an icon dropped on the
-  Fine ticket's total covers it. Self-critique: an icon over the amount makes the fine unreadable (I would gate
-  drops on writable regions if asked); free placement can crowd a short ticket (clamping saves it, a nudge-back
-  would be friendlier); no cap can turn a ticket into a wall of icons (a visible count or undo would change my
-  mind about leaving it uncapped).
-- Picker in Theme settings (Text mode): a "Pictogram" caption, a "none" cross chip, then the icons as
-  24 pt paper swatches holding a 20 pt preview, each with its name as a tooltip. The viewport is fixed at three
-  lines (80 pt) and scrolls through all chips, with a `SCROLL FOR MORE ⌄` caption in the palette's secondary ink.
-- Thumbnails use `render::icon_rgba`: one dot to one pixel, no quarter turn. The shared `thumb_rgba` turns
-  anything that is not 384 dots wide (label thumbnails must lie down) — that made the arrow point up and the
-  music note read as a "C".
-- Snapshots: `--scene icon` shows two pictograms on a one-line Plain ticket; `--scene receipt-icon` shows one
-  on a receipt. Still open: a physical print of a ticket with pictograms, and the user's inspiration screenshots
-  (to be re-sent).
-- Golden-table audit: 18 hashes deliberately moved (the receipt and the seventeen `label-*` designs), the
-  other 44 themes unchanged and still matching — the coupon and the fridge among the unchanged; the comment
-  says the table was audited, not pasted.
-- The shelf grew to 42 icons: the 24 originals plus a silly set (faces, cake, cookie, fried egg, controller,
-  dice, thumb, piggy bank, rocket, fire, lightning, bug, robot, headphones). `dice-5-fill` was refused at
-  81.2 % ink and swapped for the outline `dice-5` at 35.2 %.
+### Mode `--review` (`5d43bd8`, durci par `f945d19`)
+- Lancer `run\tp-stable.exe --review` : aucun worker BLE / IPC / MCP / update, chaque `Cmd` refusé, aucune écriture
+  de réglages ou de preset, bandeau « REVIEW MODE - printing disabled » visible. Bandeau et bulle en encre claire
+  (une vraie erreur reste rouge) ; un clic refusé dit « Review mode keeps my paws off Bluetooth. », et ni
+  « Scanning… » ni « Connecting… » ne restent bloqués.
+- Vérifié par snapshots (`run\review-mode.png`, `run\tp181-*.png`) lus par l'orchestrateur — pas par l'utilisateur.
+  C'est la porte de sûreté pour un agent-cliqueur cua-driver.
 
-### Tests (audit 2026-11-17)
-- UI tests now use Rune's real `Runtime::element_at` headless hit-test (which element a point hits), not just box comparisons.
-- Five interaction tests: a pictogram handle wins the press over a field; all picker chips reachable by scrolling; three picks do not grow the card; a full drag at fit 0.87 moves only the placement and opens no write box; the chip highlight follows removals.
-- The connected-lamp colour is a tested helper; the field-size assertion derives from the rule at two heights instead of one hardcoded value.
-- Guard: `theme_fields()` sends no `_icon.*` key for Receipt/Coupon/Fridge — the renderer's `Theme::icon_slot`/`Ctx::icon_slot`/`Page::icon` mechanism is kept but no longer fed by the app.
-- Self-critique: the hit test proves *a* handle wins over a field, not a specific handle (two placements in the test scene share the default coordinates); a pure state-sequence test does not prove Rune's actual pointer delivery.
-- Functional tests now drive Rune's real `pointer_down` / `pointer_up` / `pointer_move` with hit-testing: clicking a pictogram chip adds a placement, dragging a handle moves the icon, "none" clears them, and clicking a field outline opens its write box (themed receipt, drawer shut).
-- Ticket-customization tests assert on the **composed bitmap** that `print` sends: font/size/align/invert shift it in the expected direction, four themes draw distinct tickets and switching back is byte-identical, Reset restores the sample, and +3 mm of `space_after` adds exactly 24 blank rows.
-- Honest limits: no real screen or GPU (headless hit-testing only, no pixels), no physical print — pictograms and the composed bitmap are checked as data, not on paper.
+### Cibles tactiles (`9afc601`)
+- Overlays de 36 pt sur les contrôles isolés ; exceptions à 28 pt de pas dans les grilles picker/palette et les
+  bandes d'une ligne ; `stage-fav` laissé à 28 pt car Reset partage sa ligne.
+- Captures lues : `run\tp173-text.png`, `run\tp173-app-settings.png`, `run\tp173-icon.png` — aucun décalage visuel.
 
-## What is left
-- Saving a preset from the current settings is decided but not built.
-- `startup_chooser()` still opens the drawer on first launch, which auto-connect has made mostly redundant.
-- Remaining dead-code warnings: `contrast`, `invert`, `NAME`, `sort_printers`.
+## Revue UI : trois avis + clic réel cua-driver (21 nov.)
+- **Trois revues indépendantes** : Mistral Large 4 a **vu** les dix captures `run\crit-*.png` (points forts : saisie
+  sur le ticket, galerie groupée, étiquette frigo ; points notables : « Gallery pictures » en dim, double « FX »,
+  tagline du reçu coupée, pastilles Font 4+1, barre « Write on » trop claire). DeepSeek Pro et GLM 5.3 **n'ont pas
+  d'entrée image** ici : grilles d'audit ; DeepSeek a fait une revue statique du code (rayon carte 14 au lieu de 12,
+  cibles 12–20 pt, gaps 10, hex en dur, ~19 boutons sans hover/pressed).
+- **Clic-through live sur la vraie fenêtre `--review`** : Nemotron VL (`nemotron-3.5-super-vl-free`) avec **pixels**
+  (5 captures `run\live-1..5.png`, 8 clics en background) ; GLM 5.3 (`glm-5.3`) via l'arbre **UIA textuel** (pas
+  d'image, 5 snapshots, 4 clics). **Mistral indisponible** : `opencode/mistral-large-4` = solde insuffisant (payant),
+  `mistral/mistral-large-4` = erreur de prefix — pas insisté sans accord de recharge.
+- **Vrais défauts gardés et corrigés** (`f945d19`) : FX écrit une seule fois ; cellule « 96 » accentuée sans
+  empoisonner l'encre de survol des autres cellules (texte quasi noir sur fond sombre dans 5 palettes sur 7) ;
+  bandeau REVIEW en encre claire, vraie erreur rouge ; bulle TK honnête au lieu de « Something broke. It wasn't me. » ;
+  `scanning` et `connect()` ne restent plus bloqués sur un `send()` refusé ; verrou `SETTINGS_TEST_LOCK` sur les tests
+  qui touchent `settings.txt`.
+- **Faux positifs rejetés après vérification** : « clic pill sans effet » (les PNG `live-4`→`live-5` montrent le
+  toggle PRINTERS) ; « SCROLL FOR MORE » (choix délibéré du 17/11) ; « panneau PRINTERS ouvert au lancement » (état
+  laissé par l'agent précédent) ; « touche Print absente de l'UIA » (`elements_complete` non vérifié, truncation possible).
+- **Aucun correctif de scène lancé** : taille de l'imprimante et aurora FX demandent l'accord de l'utilisateur.
 
-## Before starting any item
-1. `git worktree list` and `git branch -a`: the work may already exist on a branch or in a worktree.
-2. Read the domain note in `.opencode/domains/`.
-3. Write the brief with GOAL / SCOPE / ACCEPTANCE / PROOF / STOP.
-4. One item per domain at a time.
+### Tests
+- `.\tools\build.ps1 test` : **521 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`). Deux suites complètes
+  avant le dernier correctif, puis une après. Tests UI avec le vrai hit-test `Runtime::element_at` de Rune et les
+  `pointer_*` réels.
+- Limites honnêtes : pas d'écran ni de GPU réel dans les tests (hit-test headless, pas de pixels), pas d'impression
+  physique — pictogrammes et bitmap composé vérifiés comme données, pas sur papier.
 
-## Working with OpenCode and free models
-- OpenCode reads `AGENTS.md` automatically; `CLAUDE.md` just imports it. `opencode.json` (untracked, local to this machine)
-  sets the default model and is git-ignored.
-- Give each agent: its own worktree, its own `CARGO_TARGET_DIR`, a short brief with the exact files, tests to run, and the
-  hard rules. Good tasks for cheaper models: theme drawing (`render/theme/*.rs`, tests, sheets), docs, small bugs. Keep UI
-  layout work (`ui.rs`) with one agent at a time and review its snapshots.
-- Hard rules for every agent: no printing on the real printer without asking, no commit/push without asking, no secrets in
-  files.
+## Ce qui reste
+- **Rien n'a été vu à l'écran par l'utilisateur** : tout ce qui précède vient de snapshots et de clics d'agents.
+- Impression physique — **non faite** (aucune impression lancée depuis ces changements).
+- Glisser réel de la fenêtre après le correctif d'invalidation (`e6fcd25`) — **non fait**.
+- Clic de l'utilisateur lui-même — **non fait** (les clics live ont été pilotés par des agents).
+- Lot hover / pressed sur ~19 boutons custom.
+- Corrections de scène en attente d'accord : taille de l'imprimante, aurora FX.
+- `DESIGN.md` dit LABEL 11 pt alors que le Rune épinglé fait 12 pt — doc à corriger.
+- Le test `no_hex_literals_are_left_in_the_views` ne couvre pas `src/ui/ghost.rs` — son nom promet trop.
+- Enregistrer un preset depuis les réglages courants : décidé, pas construit.
+- `startup_chooser()` ouvre encore le tiroir au premier lancement (presque redondant avec l'auto-connexion).
+- Avertissements dead-code restants : `contrast`, `invert`, `NAME`, `sort_printers`.
+
+## Règles de travail
+- Avant un point : `git worktree list` / `git branch -a`, lire `.opencode/domains/`, écrire un brief
+  GOAL / SCOPE / ACCEPTANCE / PROOF / STOP, un point par domaine à la fois.
+- Chaque agent : son worktree, son `CARGO_TARGET_DIR`, des fichiers exacts, un seul build à la fois.
+  `opencode.json` (local, git-ignoré) règle le modèle par défaut ; `CLAUDE.md` importe `AGENTS.md`.
+- Interdit : impression sur le vrai printer sans demande, commit/push sans demande, secrets dans les fichiers.
