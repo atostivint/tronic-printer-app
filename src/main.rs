@@ -31,7 +31,7 @@ use std::time::Instant;
 
 use rune::{AppSpec, ImageCache, KeyEvent, Tx, Waker};
 
-use crate::app::App;
+use crate::app::{App, RightSection};
 
 const TITLE: &str = "Tronic Printer";
 
@@ -242,6 +242,13 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
 fn scene_text(s: &mut App) {
     s.drawer_open = false;
     s.text = rune::TextEdit::new("Hello from Windows!\nGroceries:\n- bread\n- coffee\n- more coffee");
+}
+
+/// Same Text state, but the right column is open on App settings so the gallery controls can be
+/// checked in a snapshot. `scene_text` already folds the left drawer.
+fn scene_app_settings(s: &mut App) {
+    scene_text(s);
+    s.right_open = Some(RightSection::App);
 }
 
 /// Two pictograms on a composed Plain ticket, with the Theme settings card beside it. The right
@@ -549,7 +556,7 @@ fn main() {
         chrome::dress_when_ready(TITLE);
     }
     let spec = AppSpec::<App> {
-        scenes: &[("text", scene_text), ("icon", scene_icon), ("online", scene_online), ("label-online", scene_label_online), ("label-opened", scene_label_opened), ("label-image", scene_label_image), ("printers", scene_printers), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("connecting", scene_connecting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
+        scenes: &[("text", scene_text), ("app-settings", scene_app_settings), ("icon", scene_icon), ("online", scene_online), ("label-online", scene_label_online), ("label-opened", scene_label_opened), ("label-image", scene_label_image), ("printers", scene_printers), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("connecting", scene_connecting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
         min_size: Some((1140.0, 640.0)),
         setup: Some(setup),
         poll: Some(poll),
