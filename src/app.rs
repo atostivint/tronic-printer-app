@@ -38,6 +38,9 @@ const MAX_PREVIEW_ROWS: usize = 8000;
 /// this side before keeping it — the paper is 384 dots wide, so this is already a generous cap.
 const MAX_PASTE_DIM: u32 = 8192;
 
+/// Footer line in `--review` mode. The window is safe to click, but nothing can reach a printer.
+pub const REVIEW_STATUS: &str = "REVIEW MODE — printing disabled";
+
 /// Size of a pictogram, in dots (40 dots is about 5 mm on the 203 dpi head).
 const ICON_DOTS: u32 = 40;
 /// Where a newly picked pictogram lands: just inside the paper's top-left corner, in dots.
@@ -148,6 +151,8 @@ impl Printing {
 
 pub struct App {
     // Infrastructure.
+    /// `--review`: the UI runs with no Bluetooth, IPC or update worker, and every `Cmd` is refused.
+    pub review_mode: bool,
     pub cmd: Option<UnboundedSender<Cmd>>,
     pub events: Option<Receiver<Event>>,
     pub images: Option<ImageCache>,
@@ -354,6 +359,7 @@ impl Default for App {
         let gallery_limit = saved.gallery_limit;
         let group_by_date = saved.group_by_date;
         App {
+            review_mode: false,
             cmd: None,
             events: None,
             images: None,
@@ -831,6 +837,9 @@ impl App {
     // named, kept on disk and put back exactly as they were.
 
     fn persist_presets(&self) {
+        if self.review_mode {
+            return;
+        }
         match &self.preset_file {
             Some(path) => settings::save_presets_to(path, &self.presets),
             None => settings::save_presets(&self.presets),
@@ -1255,6 +1264,13 @@ impl App {
     }
 
     pub fn send(&mut self, cmd: Cmd) -> bool {
+        if self.review_mode {
+            // No worker exists in `--review`, but refuse even a hand-built Cmd here: every path
+            // to the radio (jobs, scans, connects, queries) goes through this one gate.
+            self.error = Some("Review mode: printing and Bluetooth are disabled.".into());
+            self.status = REVIEW_STATUS.into();
+            return false;
+        }
         match &self.cmd {
             Some(tx) if tx.send(cmd).is_ok() => true,
             _ => {
@@ -1349,10 +1365,34 @@ impl App {
         self.scan_printers();
     }
 
+    /// The only path from an App setter to `settings.txt`. In review mode the click still changes
+    /// the in-memory state the setters set just before calling here — palette, effects, switches —
+    /// so the window repaints, but nothing is written to disk. `settings.rs` repeats the guard for
+    /// callers outside `App`; this one keeps the whole review flow testable without a window.
+    fn persist(&self, f: impl FnOnce(&mut settings::Settings)) {
+        if self.review_mode {
+            return;
+        }
+        settings::update(f);
+    }
+
+    /// `error` drives both the footer line and the ghost's error banner. A bubble press clears it
+    /// (see `ui::ghost`); in review mode that must not hide the "REVIEW" banner. A genuine error
+    /// written after startup is left alone.
+    pub fn reaffirm_review_banner(&mut self) {
+        if !self.review_mode {
+            return;
+        }
+        self.status = REVIEW_STATUS.into();
+        if self.error.is_none() {
+            self.error = Some(REVIEW_STATUS.into());
+        }
+    }
+
     /// Blank paper below the ticket, in millimetres: kept between runs, like the palette.
     pub fn set_space_after(&mut self, mm: u8) {
         self.space_after = mm.min(render::MAX_SPACE_MM);
-        settings::update(|s| s.space_after = self.space_after);
+        self.persist(|s| s.space_after = self.space_after);
         self.touch();
     }
 
@@ -1436,6 +1476,13 @@ impl App {
     }
 
     pub fn print(&mut self) {
+        if self.review_mode {
+            // Before `press_at` and before the bitmap is composed: a review click must leave no
+            // trace of a job, not even the button's shockwave.
+            self.error = Some("Review mode: printing is disabled.".into());
+            self.status = REVIEW_STATUS.into();
+            return;
+        }
         self.error = None;
         if self.on_a_label_printer() && self.mode != Mode::Image && !(self.mode == Mode::Text && self.theme.target() == render::Target::Label) {
             self.error = Some(voice::label_pictures_only().into());
@@ -1782,13 +1829,13 @@ impl App {
         // or it would keep the ones it got at startup until the next run.
         #[cfg(windows)]
         crate::chrome::repaint();
-        settings::update(|s| s.palette = id.id().to_string());
+        self.persist(|s| s.palette = id.id().to_string());
         self.touch();
     }
 
     pub fn set_effects(&mut self, on: bool) {
         self.set_effects_quiet(on);
-        settings::update(|s| s.effects = Some(on));
+        self.persist(|s| s.effects = Some(on));
     }
 
     /// The part of `set_effects` that does not touch the settings file, so the redraw contract can
@@ -1805,7 +1852,7 @@ impl App {
         match typed.parse::<u16>() {
             Ok(port) if port >= 1024 => {
                 crate::mcp_setup::set_http_port(port);
-                settings::update(|s| s.port = Some(port));
+                self.persist(|s| s.port = Some(port));
                 crate::mcp_http::rebind();
                 self.status = format!("MCP endpoint moved to port {port}");
             }
@@ -1829,7 +1876,7 @@ impl App {
             None => self.fav_themes.push(id.to_string()),
         }
         let favs = self.fav_themes.clone();
-        settings::update(|s| s.fav_themes = favs);
+        self.persist(|s| s.fav_themes = favs);
         self.touch();
     }
 
@@ -1843,7 +1890,7 @@ impl App {
     pub fn toggle_fav_picture(&mut self, path: PathBuf) {
         self.gallery.toggle_favorite(path);
         let favs = self.gallery.favorites.clone();
-        settings::update(|s| s.fav_pictures = favs);
+        self.persist(|s| s.fav_pictures = favs);
         self.make_thumbs();
         self.touch();
     }
@@ -1851,19 +1898,22 @@ impl App {
     // ---- the picture gallery
 
     pub fn set_gallery_dir(&mut self, dir: PathBuf) {
-        settings::update(|s| s.gallery = Some(dir.clone()));
+        self.persist(|s| s.gallery = Some(dir.clone()));
         self.gallery.set_dir(dir);
         self.error = None;
         self.touch();
     }
 
     pub fn set_auto_print(&mut self, on: bool) {
+        // The watched folder is the one path that prints without a Print press. In review mode it
+        // stays off however many times the switch is clicked.
+        let on = on && !self.review_mode;
         self.gallery.auto = on;
         self.gallery.auto_printed = 0;
         if !on {
             self.gallery.queue.clear();
         }
-        settings::update(|s| s.auto_print = on);
+        self.persist(|s| s.auto_print = on);
         // The switch and its "Watching" line live in the drawer, which only redraws when dirty.
         self.touch();
     }
@@ -1874,7 +1924,7 @@ impl App {
         let n = n.min(settings::MAX_GALLERY_LIMIT);
         self.gallery_limit = n;
         self.gallery.limit = n;
-        settings::update(|s| s.gallery_limit = n);
+        self.persist(|s| s.gallery_limit = n);
         // A bigger limit means more pictures need a thumbnail; a smaller one drops the rest on
         // the next rescan.
         self.make_thumbs();
@@ -1885,7 +1935,7 @@ impl App {
     pub fn set_group_by_date(&mut self, on: bool) {
         self.group_by_date = on;
         self.gallery.group_by_date = on;
-        settings::update(|s| s.group_by_date = on);
+        self.persist(|s| s.group_by_date = on);
         self.touch();
     }
 
@@ -2997,6 +3047,114 @@ mod tests {
     fn online_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<Cmd>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         (App { cmd: Some(tx), link: Link::Online("p".into()), ..App::default() }, rx)
+    }
+
+    #[test]
+    fn review_mode_refuses_every_command_at_the_send_gate() {
+        let (mut app, mut rx) = online_app();
+        app.review_mode = true;
+        for cmd in [Cmd::Connect(None), Cmd::Disconnect, Cmd::Refresh, Cmd::Scan, Cmd::Print(vec![])] {
+            assert!(!app.send(cmd), "the review gate refuses every command");
+        }
+        assert!(rx.try_recv().is_err(), "not one command reached the worker");
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("Review mode")), "{:?}", app.error);
+        assert_eq!(app.status, REVIEW_STATUS);
+    }
+
+    #[test]
+    fn review_mode_silences_every_printing_entry_point() {
+        let (mut app, mut rx, dir) = gallery_app("review", true, true);
+        app.review_mode = true;
+        app.preferred = Some("p".into());
+        app.text = TextEdit::new("hello");
+        app.refresh();
+        let bitmap = app.composed.clone().expect("a real ticket: without the gate this would print");
+        app.term.push("a line to print", Instant::now());
+        write_png(&dir.join("new.png"));
+        app.gallery.queue.push_back(dir.join("new.png"));
+
+        app.print();
+        assert!(app.press_at.is_none(), "even the button's press is not recorded");
+        app.send_bitmap(&bitmap, 1, protocol::TEAR_OFF_DOTS, 0);
+        app.flush_terminal(protocol::TEAR_OFF_DOTS);
+        app.drain_gallery_queue();
+        app.connect();
+        app.scan_printers();
+        app.refresh_info();
+        app.disconnect();
+
+        assert!(rx.try_recv().is_err(), "no Connect, Disconnect, Refresh, Scan or Print reached the worker");
+        assert_eq!(app.printing, Printing::Idle, "no job was ever handed over");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normal_mode_still_sends_a_print_job() {
+        let (mut app, mut rx) = online_app();
+        assert!(!app.review_mode, "the gate is off in a normal run");
+        app.text = TextEdit::new("hello");
+        app.refresh();
+        app.print();
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))), "a normal click still prints");
+        assert_eq!(app.printing, Printing::Sending);
+    }
+
+    #[test]
+    fn review_mode_skips_the_persistence_closure() {
+        let (mut app, _rx) = online_app();
+        app.review_mode = true;
+        let mut persisted = false;
+        app.persist(|_| persisted = true);
+        assert!(!persisted, "review mode never runs the write closure");
+
+        app.review_mode = false;
+        app.persist(|_| persisted = true);
+        assert!(persisted, "a normal run still persists");
+    }
+
+    #[test]
+    fn review_mode_changes_settings_in_memory_without_arming_the_watcher() {
+        let (mut app, _rx) = online_app();
+        app.review_mode = true;
+        let palette = app.palette;
+        let fx = app.fx_on;
+        let next = *crate::style::PaletteId::ALL.iter().find(|p| **p != palette).unwrap();
+        app.set_palette(next);
+        app.set_effects(!fx);
+        app.set_auto_print(true);
+
+        assert_ne!(app.palette, palette, "the palette still changes on screen");
+        assert_ne!(app.fx_on, fx, "effects still change on screen");
+        assert!(app.dirty, "the window is still repainted");
+        assert!(!app.gallery.auto, "clicking auto-print never arms the watched folder in review mode");
+    }
+
+    #[test]
+    fn review_banner_is_reaffirmed_but_keeps_a_later_real_error() {
+        let (mut app, _rx) = online_app();
+        app.review_mode = true;
+        app.error = None;
+        reaffirm_and_check(&mut app, Some(REVIEW_STATUS), "the banner is named at startup");
+
+        // A bubble press clears `error` and can scramble `status`; poll reaffirms both.
+        app.error = None;
+        app.status = "something else".into();
+        reaffirm_and_check(&mut app, Some(REVIEW_STATUS), "a cleared banner comes back");
+
+        // A genuine error written afterwards must not be replaced by the mode line.
+        app.error = Some("a real problem".into());
+        reaffirm_and_check(&mut app, Some("a real problem"), "a later genuine error survives");
+
+        app.review_mode = false;
+        app.error = None;
+        app.reaffirm_review_banner();
+        assert!(app.error.is_none(), "a normal run leaves errors alone");
+    }
+
+    fn reaffirm_and_check(app: &mut App, expected: Option<&str>, why: &str) {
+        app.reaffirm_review_banner();
+        assert_eq!(app.error.as_deref(), expected, "{why}");
+        assert_eq!(app.status, REVIEW_STATUS, "the footer still names the mode");
     }
 
     #[test]

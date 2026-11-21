@@ -59,28 +59,62 @@ fn setup(s: &mut App, waker: Waker) {
     if rune::is_headless() {
         s.make_theme_thumbs(true);
     }
-    s.ipc = Some(ipc::spawn(waker.clone()));
-    let (tx, rx) = ble::spawn(waker.clone());
-    s.cmd = Some(tx);
-    s.events = Some(rx);
-    let print_label_once = std::env::args().any(|a| a == "--print-label");
-    // Snapshots render one frame and must not go scanning for Bluetooth.
-    if std::env::args().any(|a| a.starts_with("--snap") || a.starts_with("--tree")) {
+    let review = std::env::args().any(|a| a == "--review");
+    let headless = std::env::args().any(|a| a.starts_with("--snap") || a.starts_with("--tree"));
+    // `--print-label` is a QA flag that arms a real print: it has no meaning in review mode.
+    let print_label_once = std::env::args().any(|a| a == "--print-label") && !review;
+    if review {
+        // Safety gate for an automated agent clicking the real window: no Bluetooth worker, no
+        // IPC/MCP server and no update check are started at all, so no thread exists that could
+        // reach a printer. The saved look is still loaded so the window is the familiar one.
+        s.review_mode = true;
+        // Guard persistence here as well: view code can call `settings::save` directly (the
+        // "restore defaults" buttons), and none of those writes may survive the session.
+        settings::set_review_mode(true);
+        s.cmd = None;
+        s.events = None;
+        s.ipc = None;
+        s.update_rx = None;
         s.auto_connect = false;
-    } else {
-        // Effects follow the last choice, or Windows' "Show animations" when there is none yet.
+        // The watched folder would only queue pictures nothing may print.
+        s.gallery.auto = false;
+        // `error` is what makes the footer line and the banner name the mode: without it the
+        // footer falls back to the rotating tagline (see `brand` and `error_banner` in the view).
+        s.status = app::REVIEW_STATUS.into();
+        s.error = Some(app::REVIEW_STATUS.into());
         let saved = settings::load();
         s.fx_on = saved.effects.unwrap_or_else(chrome::animations_enabled);
         if let Some(dir) = saved.gallery {
             s.gallery.set_dir(dir);
         }
-        s.gallery.auto = saved.auto_print;
         s.fav_themes = saved.fav_themes;
         s.space_after = saved.space_after;
         s.gallery.favorites = saved.fav_pictures;
         s.palette = style::PaletteId::from_id(&saved.palette).unwrap_or_default();
         style::set_palette(s.palette);
-        s.update_rx = Some(update::spawn(waker));
+    } else {
+        s.ipc = Some(ipc::spawn(waker.clone()));
+        let (tx, rx) = ble::spawn(waker.clone());
+        s.cmd = Some(tx);
+        s.events = Some(rx);
+        // Snapshots render one frame and must not go scanning for Bluetooth.
+        if headless {
+            s.auto_connect = false;
+        } else {
+            // Effects follow the last choice, or Windows' "Show animations" when there is none yet.
+            let saved = settings::load();
+            s.fx_on = saved.effects.unwrap_or_else(chrome::animations_enabled);
+            if let Some(dir) = saved.gallery {
+                s.gallery.set_dir(dir);
+            }
+            s.gallery.auto = saved.auto_print;
+            s.fav_themes = saved.fav_themes;
+            s.space_after = saved.space_after;
+            s.gallery.favorites = saved.fav_pictures;
+            s.palette = style::PaletteId::from_id(&saved.palette).unwrap_or_default();
+            style::set_palette(s.palette);
+            s.update_rx = Some(update::spawn(waker));
+        }
     }
     // For snapshots (and tries): `TRONIC_PALETTE=matrix` wears that palette whatever was saved.
     if let Some(id) = std::env::var("TRONIC_PALETTE").ok().and_then(|v| style::PaletteId::from_id(&v)) {
@@ -106,7 +140,15 @@ fn setup(s: &mut App, waker: Waker) {
     // No printer is remembered between runs: with nothing chosen, the window opens on the printer
     // list and scans, and nothing connects until the user picks a device. Snapshots do neither.
     if !rune::is_headless() && s.preferred.is_none() {
-        s.startup_chooser();
+        if review {
+            // Open the same printer space as a normal run, but do not start a scan: there is no
+            // worker to answer it and no radio to scan with.
+            s.drawer_open = true;
+            s.drawer_space = app::DrawerSpace::Printer;
+            s.touch();
+        } else {
+            s.startup_chooser();
+        }
     }
     // The frame thread paints the palette it finds when the window appears; this covers a frame
     // that already existed while the saved palette, `TRONIC_PALETTE` or `--palette` overrode it.
@@ -223,6 +265,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         s.touch();
         changed = true;
     }
+    // A click may have cleared `error` (the ghost bubble) or overwritten `status` on the way
+    // through a refused Connect/Print. Keep naming the mode, but leave genuine later errors alone.
+    s.reaffirm_review_banner();
     let title = s.window_title();
     if title != s.title_shown {
         tx.set_title(title.clone());

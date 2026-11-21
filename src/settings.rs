@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The cap on [`Settings::space_after`], in millimetres: the same number as `render::MAX_SPACE_MM`.
 /// This file is also compiled into `tronic-mcp` (`#[path]`), where there is no renderer to ask, so
@@ -101,6 +102,22 @@ pub fn config_dir() -> Option<PathBuf> {
 
 pub fn path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("settings.txt"))
+}
+
+/// `--review` lets an automated agent click every settings switch, but none of those choices may
+/// outlive the session. `setup()` arms this once; every on-disk write below checks it. Keeping the
+/// flag here (rather than in ten App setters) also covers callers outside `App`, e.g. the view's
+/// "restore defaults" buttons that call `settings::save` directly.
+static REVIEW_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Arm or disarm the suppression. Production calls this once from `setup()`; a normal run never
+/// calls it, so persistence stays on.
+pub fn set_review_mode(on: bool) {
+    REVIEW_MODE.store(on, Ordering::Relaxed);
+}
+
+pub fn review_mode() -> bool {
+    REVIEW_MODE.load(Ordering::Relaxed)
 }
 
 pub fn parse(text: &str) -> Settings {
@@ -205,10 +222,21 @@ pub fn load() -> Settings {
     path().map(|p| load_from(&p)).unwrap_or_default()
 }
 
-pub fn save(s: &Settings) {
-    if let Some(p) = path() {
-        save_to(&p, s);
+/// The single gate every settings write passes through. `review` is passed in explicitly so a
+/// test can prove the gate with an isolated path — the real user's `settings.txt` is never written
+/// by a test. Production passes [`review_mode()`].
+fn persist_to(path: Option<&Path>, s: &Settings, review: bool) {
+    if review {
+        return;
     }
+    if let Some(p) = path {
+        save_to(p, s);
+    }
+}
+
+pub fn save(s: &Settings) {
+    let path = path();
+    persist_to(path.as_deref(), s, review_mode());
 }
 
 /// Change one setting and keep the others.
@@ -477,10 +505,19 @@ pub fn load_presets() -> Vec<TicketPreset> {
     presets_path().map(|p| load_presets_from(&p)).unwrap_or_default()
 }
 
-pub fn save_presets(presets: &[TicketPreset]) {
-    if let Some(p) = presets_path() {
-        save_presets_to(&p, presets);
+/// Same gate as [`persist_to`], for the named-ticket file.
+fn persist_presets_to(path: Option<&Path>, presets: &[TicketPreset], review: bool) {
+    if review {
+        return;
     }
+    if let Some(p) = path {
+        save_presets_to(p, presets);
+    }
+}
+
+pub fn save_presets(presets: &[TicketPreset]) {
+    let path = presets_path();
+    persist_presets_to(path.as_deref(), presets, review_mode());
 }
 
 #[cfg(test)]
@@ -524,6 +561,47 @@ mod tests {
         assert_eq!(load_from(&file), s);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(load_from(&file), Settings::default(), "a missing file is just defaults");
+    }
+
+    #[test]
+    fn the_review_gate_can_be_armed_and_read_back() {
+        // `setup()` arms this once for the whole run; a normal run never touches it. No other
+        // test reads the global flag, so toggling it here cannot race another test's writes.
+        assert!(!review_mode(), "a normal run starts with persistence on");
+        set_review_mode(true);
+        assert!(review_mode(), "review mode arms the suppression");
+        set_review_mode(false);
+        assert!(!review_mode(), "and disarms it again");
+    }
+
+    #[test]
+    fn review_gate_drops_settings_and_preset_writes_to_an_isolated_file() {
+        // The exact gates `save()` and `save_presets()` use, with the flag passed explicitly so
+        // no other test's persistence is suppressed and the real settings.txt is never touched.
+        let dir = std::env::temp_dir().join(format!("tronic-review-settings-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.txt");
+        let saved = Settings { effects: Some(false), palette: "night".into(), auto_print: false, space_after: 12, ..Settings::default() };
+        let changed = Settings { effects: Some(true), palette: "matrix".into(), auto_print: true, ..Settings::default() };
+        save_to(&file, &saved);
+        assert_eq!(load_from(&file), saved, "the isolated baseline was written");
+
+        persist_to(Some(&file), &changed, true);
+        assert_eq!(load_from(&file), saved, "a review-mode settings write is dropped");
+        persist_to(Some(&file), &changed, false);
+        assert_eq!(load_from(&file), changed, "a normal settings write still lands");
+
+        let preset_file = dir.join("presets.txt");
+        let presets = vec![sample_preset("un")];
+        let other = vec![sample_preset("deux")];
+        save_presets_to(&preset_file, &presets);
+        persist_presets_to(Some(&preset_file), &other, true);
+        assert_eq!(load_presets_from(&preset_file).into_iter().map(|p| p.name).collect::<Vec<_>>(), ["un"], "preset writes are dropped too");
+        persist_presets_to(Some(&preset_file), &other, false);
+        assert_eq!(load_presets_from(&preset_file).into_iter().map(|p| p.name).collect::<Vec<_>>(), ["deux"], "and still saved normally");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
