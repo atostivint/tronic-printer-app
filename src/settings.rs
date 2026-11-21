@@ -15,6 +15,13 @@ pub const DEFAULT_GALLERY_LIMIT: usize = 96;
 /// though the gallery keeps up to 500 names on disk.
 pub const MAX_GALLERY_LIMIT: usize = 240;
 
+/// Tests in `ui` and `app` save a copy of the real `settings.txt`, change it, read it back and put
+/// it back. Without a shared lock two of those pairs can overlap and one test reads the other's
+/// value. Test-only: production persistence never takes this lock. A poisoned guard is still
+/// taken so one failing assertion cannot jam the rest of the suite.
+#[cfg(test)]
+pub static SETTINGS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// `None`: never chosen, so follow the system's animation setting (Windows) or default to on.

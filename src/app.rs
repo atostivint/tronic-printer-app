@@ -1292,9 +1292,14 @@ impl App {
         self.error = None;
         self.user_disconnected = false;
         self.last_attempt = Some(Instant::now());
-        self.link = Link::Connecting;
         self.status = voice::connecting(self.next_seed()).into();
-        self.send(Cmd::Connect(Some(preferred)));
+        // Only show "Connecting…" when the command actually reached a worker. A refused send
+        // (notably in `--review`, where there is no worker) would otherwise leave the pill stuck.
+        if self.send(Cmd::Connect(Some(preferred))) {
+            self.link = Link::Connecting;
+        } else {
+            self.link = Link::Offline;
+        }
     }
 
     pub fn disconnect(&mut self) {
@@ -1309,9 +1314,10 @@ impl App {
 
     /// Scan for printers without touching the current link.
     pub fn scan_printers(&mut self) {
-        self.scanning = true;
         self.status = "Looking for printers…".into();
-        self.send(Cmd::Scan);
+        // The scan flag is ours, but only a worker can clear it (on Discovered/Error). If the send
+        // is refused there is no worker to do that, so don't leave "Scanning…" up forever.
+        self.scanning = self.send(Cmd::Scan);
         self.touch();
     }
 
@@ -3062,6 +3068,23 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_scan_or_connect_does_not_leave_a_stuck_pill_in_review_mode() {
+        let (mut app, mut rx) = online_app();
+        app.review_mode = true;
+        app.preferred = Some("p".into());
+
+        app.scan_printers();
+        assert!(!app.scanning, "no worker will clear the flag, so never raise it");
+        assert!(rx.try_recv().is_err(), "the scan never reached a worker");
+
+        app.connect();
+        assert_ne!(app.link, Link::Connecting, "a refused Connect must not read Connecting…");
+        assert_eq!(app.link, Link::Offline);
+        assert!(rx.try_recv().is_err(), "the connect never reached a worker");
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("Review mode")));
+    }
+
+    #[test]
     fn review_mode_silences_every_printing_entry_point() {
         let (mut app, mut rx, dir) = gallery_app("review", true, true);
         app.review_mode = true;
@@ -3114,6 +3137,7 @@ mod tests {
 
     #[test]
     fn review_mode_changes_settings_in_memory_without_arming_the_watcher() {
+        let _settings_guard = settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (mut app, _rx) = online_app();
         app.review_mode = true;
         let palette = app.palette;
@@ -4533,6 +4557,7 @@ and another one"));
 
     #[test]
     fn gallery_settings_are_saved_and_reach_the_gallery() {
+        let _settings_guard = settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(gallery::DEFAULT_LIMIT, settings::DEFAULT_GALLERY_LIMIT, "the two defaults agree");
         assert_eq!(gallery::MAX_LIMIT, settings::MAX_GALLERY_LIMIT, "the two ceilings agree");
 
@@ -4622,6 +4647,7 @@ and another one"));
 
     #[test]
     fn switching_the_watcher_off_forgets_what_was_waiting() {
+        let _settings_guard = settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (mut app, _rx, dir) = gallery_app("off", true, false);
         app.gallery.queue.push_back(dir.join("x.png"));
         app.gallery.auto_printed = 3;

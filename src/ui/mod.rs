@@ -16,7 +16,7 @@ use crate::fx;
 use crate::jobs::clamp_copies;
 use crate::protocol;
 use crate::render::{self, Align, CodeKind, Dither, EcLevel, Family, FontChoice, Theme};
-use crate::style::{self, amber, coral, dim, ink, mint, panel, pink, red};
+use crate::style::{self, amber, coral, dim, ink, mint, on_accent, panel, pink, red};
 use crate::update::{self, Update};
 use crate::version;
 use crate::voice;
@@ -160,11 +160,90 @@ fn switch_row(title: &str, checked: bool, toggle: fn(&mut App)) -> El {
     row_label(title, ink(), Switch::new(checked).label(title).hide_label().on_toggle(toggle).build(kit()), false)
 }
 
+/// The press overlay the copied segmented control uses. Rune keeps `press_over` crate-private;
+/// this is the same maths (`rune-kit/src/segmented.rs`), so pressing still lands on `pressed`.
+fn segmented_press_over(hover: Color, pressed: Color) -> Color {
+    if hover.a >= 0.999 {
+        return pressed;
+    }
+    let a = ((pressed.a - hover.a) / (1.0 - hover.a)).clamp(0.0, 1.0);
+    pressed.alpha(a)
+}
+
 /// A segmented choice that takes only the room its labels need, so several of them fit on one
 /// line of the settings strip. It may have nothing picked (the value lies between its choices).
 fn choice_fit(labels: &[&str], selected: Option<usize>, pick: fn(&mut App, usize)) -> El {
     if labels.len() <= 4 {
-        return SegmentedControl::new(labels, selected).fit().on_pick(move |s: &mut App, i, _| pick(s, i)).build(kit());
+        // Rune's SegmentedControl reads `text_base` for the picked label AND for a hovered
+        // unpicked one (`segmented.rs`: `on || st == Hover`, then the label's `group_color`).
+        // Recolouring the whole kit would paint a hovered unpicked label in on-accent ink —
+        // near-black on a dark cell in five palettes. Build the same Fit geometry here so only
+        // the picked label takes that ink: unpicked cells keep `text_muted` at rest and the
+        // kit's normal `text_base` on hover. Longer label lists still use the kit's own control.
+        let k = kit();
+        let c = &k.c;
+        let n = labels.len().max(1);
+        let font = rune::TextStyle { line_height: 13.0, ..k.ty.ui };
+        let mut root = row()
+            .role("radiogroup")
+            .focus_group()
+            .h(28.0)
+            .center_y()
+            .radius(6.0)
+            .fill(c.layer_01)
+            .box_shadow(rune::Shadow { spread: 0.5, color: c.border_base, ..Default::default() })
+            .equal_columns(n);
+        if let Some(sel) = selected {
+            root = root.child(
+                el().key("indicator")
+                    .h(28.0)
+                    .radius(6.0)
+                    .fill(coral())
+                    .box_shadow(rune::Shadow { spread: 0.5, color: c.border_strong, ..Default::default() })
+                    .token_motion(k.motion.control)
+                    .a11y_hidden()
+                    .grid_cell(sel),
+            );
+        }
+        for (i, l) in labels.iter().enumerate() {
+            let on = selected == Some(i);
+            let mut label = text((*l).to_string())
+                .key("label")
+                .font(font)
+                .color(if on { on_accent() } else { c.text_muted })
+                .truncate()
+                .a11y_hidden();
+            if !on {
+                // The kit's own hover ink: never the accent we gave the picked label.
+                label = label.group_color(c.text_base);
+            }
+            let mut segment = row()
+                .key(format!("segment{i}"))
+                .role("radio")
+                .focusable(true)
+                .focus_selected(on)
+                .focus_ring(2.0, 1.0, c.border_focus)
+                .label(l.to_string())
+                .position_in_set(i + 1, n)
+                .grow(1.0)
+                .shrink()
+                .h(28.0)
+                .px(12.0)
+                .center()
+                .radius(6.0)
+                .grid_cell(i)
+                .child(label);
+            // Rune's kit only sets hover/press when `st == Rest && !on`. Keep the same: the
+            // hover/press fill on the picked cell would paint over the coral indicator, since
+            // segments draw after it in the same grid_cell. The handler stays on every cell.
+            if !on {
+                segment = segment
+                    .hover(c.hover)
+                    .press(segmented_press_over(c.hover, c.pressed));
+            }
+            root = root.child(segment.on_press_tx(move |s: &mut App, _: &mut Tx| pick(s, i)));
+        }
+        return root;
     }
     let mut r = row().w_full().flex_wrap().gap(6.0);
     for (i, l) in labels.iter().enumerate() {
@@ -1412,11 +1491,19 @@ fn space_after_control(s: &App) -> El {
 /// throws a red zap.
 fn error_banner(s: &App, reason: String) -> El {
     let fresh = s.fx_on && s.error_at.is_some_and(|t| s.clock - t < 0.9);
+    // REVIEW MODE is a notice, not a fault: the faded red line sank into the dark footer. Keep
+    // the red panel, but let the words use the bright text token. A real error keeps its red.
+    // The startup banner uses REVIEW_STATUS; a click in --review instead writes the `send()`
+    // refusal ("Review mode: printing and Bluetooth are disabled."). Both are the same notice,
+    // so match the shared phrase rather than the exact string — but keep genuine faults red.
+    let review = reason.to_lowercase().contains("review mode");
+    let headline_ink = if review { ink() } else { red() };
+    let reason_ink = if review { ink() } else { red().alpha(0.85) };
     let mut body = col().gap(2.0);
     if let Some(headline) = voice::error_headline(&reason) {
-        body = body.child(text(headline.to_string()).font(type_::BODY).color(red()));
+        body = body.child(text(headline.to_string()).font(type_::BODY).color(headline_ink));
     }
-    body = body.child(text(reason).font(type_::LABEL).color(red().alpha(0.85)).wrap());
+    body = body.child(text(reason).font(type_::LABEL).color(reason_ink).wrap());
     let mut banner = col().w_full().padding(10.0).radius(12.0).fill(red().alpha(0.14)).border(1.0, red().alpha(0.35)).child(body);
     if fresh {
         let since = (s.clock - s.error_at.unwrap_or(0.0)) as f32;
@@ -2008,7 +2095,9 @@ fn right_panels(s: &App) -> El {
         .child(
             section(s, "App settings", RightSection::App, col().w_full().gap(ROW_GAP)
                 .child(field("Colour", palette_chips(s)))
-                .child(row_label("FX", ink(), Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit()), false))
+                // The row's left label names the section; the switch keeps "FX" only as its
+                // accessible name (hide_label leaves that in place) so it is not written twice.
+                .child(row_label("FX", ink(), Switch::new(s.fx_on).label("FX").hide_label().on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit()), false))
                 .child(strip_item(
                     "Gallery pictures",
                     choice_fit(&["48", "96", "240"], [48usize, 96, 240].iter().position(|&n| n == s.gallery.limit), |s, i| {
@@ -4318,6 +4407,7 @@ mod tests {
         use crate::gallery::Entry;
         use std::time::{Duration, SystemTime};
 
+        let _settings_guard = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let original = crate::settings::load();
         let mut rt = picked_scene(|s: &mut App| {
             let now = SystemTime::now();
@@ -4373,6 +4463,7 @@ mod tests {
     /// setting follow a headless click on 240.
     #[test]
     fn gallery_pictures_control_sets_and_persists_the_limit() {
+        let _settings_guard = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let original = crate::settings::load();
         let mut rt = picked_scene(|s: &mut App| {
             s.drawer_open = false;
@@ -4549,5 +4640,141 @@ mod tests {
         let body = &src[start..start + src[start..].find("\n}").expect("palette_chips() ends")];
         assert!(body.contains(".border(if on { 2.0 }"), "the indicator we kept is the border");
         assert!(!body.contains("gradient"), "no gradient pill competes with it");
+    }
+
+    // ---- TP-176: three App-settings fixes, measured on the real headless tree ----
+
+    /// The FX row names the setting once; the switch keeps "FX" only as its accessible name.
+    #[test]
+    fn app_settings_writes_fx_once_and_keeps_the_switch_named() {
+        let rt = picked_scene(|s: &mut App| {
+            s.drawer_open = false;
+            s.right_open = Some(RightSection::App);
+        });
+        let els = rt.elements();
+        let visible = |e: &rune::ElementInfo| !e.exiting && e.opacity > 0.0 && e.rect[2] > 0.0 && e.rect[3] > 0.0;
+        let fx: Vec<_> = els.iter().filter(|e| visible(e) && e.text.as_deref() == Some("FX")).collect();
+        assert_eq!(fx.len(), 1, "App settings writes FX {} times, expected once", fx.len());
+        assert_eq!(fx[0].role, "text", "the single FX is the row's visible label, not the switch's");
+
+        let switches: Vec<_> = els.iter()
+            .filter(|e| visible(e) && e.role == "switch" && e.label.as_deref() == Some("FX"))
+            .collect();
+        assert_eq!(switches.len(), 1, "the FX switch lost its accessible name");
+        let prefix = format!("{}/", switches[0].path);
+        assert!(!els.iter().any(|e| e.path.starts_with(&prefix) && visible(e) && e.text.as_deref() == Some("FX")),
+            "hide_label still draws a second, visible FX inside the switch");
+    }
+
+    /// The picked gallery cell sits on the accent panel with the accent's own ink; the press still
+    /// reaches the app's setter. All read from real element properties, not the source.
+    #[test]
+    fn gallery_limit_accents_the_picked_cell_and_still_clicks() {
+        fn scene(s: &mut App) {
+            s.drawer_open = false;
+            s.right_open = Some(RightSection::App);
+            s.gallery.limit = 96;
+        }
+        let _settings_guard = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let original = crate::settings::load();
+        crate::style::set_palette(crate::style::PaletteId::Discount);
+        let rt = picked_scene(scene);
+        let els = rt.elements();
+        let accent = coral();
+        let accent_ink = on_accent();
+        let muted = kit().c.text_muted;
+
+        let group = els.iter().find(|e| e.key.as_deref() == Some("gallery-limit"))
+            .unwrap_or_else(|| panic!("no gallery-limit control in the App card"));
+        assert_eq!(group.role, "radiogroup", "the strip still uses the kit's segmented control");
+        let prefix = format!("{}/", group.path);
+        let segment = |i: usize| {
+            let key = format!("segment{i}");
+            els.iter().find(|e| e.path.starts_with(&prefix) && e.key.as_deref() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("no segment{i} under {}", group.path))
+        };
+        let picked = segment(1);
+        assert_eq!(picked.label.as_deref(), Some("96"), "the middle segment is 96");
+        assert!(picked.item_selected, "96 is the picked segment");
+        assert!(!segment(0).item_selected && !segment(2).item_selected, "48 and 240 are not picked");
+
+        // The raised panel behind the picked cell carries the accent; the other two keep the
+        // plain, transparent cell fill. `grid_cell(1)` puts that panel exactly under 96.
+        let indicator = els.iter().find(|e| e.path.starts_with(&prefix) && e.key.as_deref() == Some("indicator"))
+            .unwrap_or_else(|| panic!("no indicator under {}", group.path));
+        assert_eq!(indicator.fill, accent, "the picked cell sits on the accent token");
+        assert_ne!(indicator.fill, picked.fill, "the accent is a panel over the cell, not the cell's own box");
+        assert_eq!(segment(0).fill, segment(2).fill, "the two unpicked cells share a plain fill");
+        assert_ne!(segment(0).fill, accent, "an unpicked cell is not accented");
+        assert!((indicator.rect[0] - picked.rect[0]).abs() <= 1.0
+            && (indicator.rect[2] - picked.rect[2]).abs() <= 1.0, "the accent panel is not under 96");
+
+        // The segment's own text takes the accent's ink; the unpicked labels keep the kit's muted ink.
+        let label_ink = |i: usize| {
+            let p = format!("{}/", segment(i).path);
+            els.iter().find(|e| e.path.starts_with(&p) && e.key.as_deref() == Some("label"))
+                .unwrap_or_else(|| panic!("no label under segment{i}"))
+                .text_color
+                .unwrap_or_else(|| panic!("segment{i} label has no ink"))
+        };
+        assert_eq!(label_ink(1), accent_ink, "the picked label uses the accent's own ink");
+        assert_eq!(label_ink(0), muted, "48 keeps the kit's muted ink");
+        assert_eq!(label_ink(2), muted, "240 keeps the kit's muted ink");
+
+        // Recolouring the kit must not have broken the press handler it was cloned from.
+        let mut rt = rt;
+        let other = segment(2);
+        let at = (other.rect[0] + other.rect[2] * 0.5, other.rect[1] + other.rect[3] * 0.5);
+        click_at(&mut rt, at);
+        let limit = rt.state.gallery.limit;
+        crate::settings::save(&original);
+        assert_eq!(limit, 240, "clicking 240 still calls the gallery setter");
+    }
+
+    /// REVIEW MODE is a notice: its reason uses the bright ink token. A genuine fault keeps red.
+    #[test]
+    fn review_banner_reason_uses_ink_and_a_real_error_stays_red() {
+        // The startup banner (REVIEW_STATUS) and the `send()` refusal written after a click in
+        // --review must both be treated as the notice, not as a fault.
+        const SEND_REFUSAL: &str = "Review mode: printing and Bluetooth are disabled.";
+        fn review(s: &mut App) {
+            s.drawer_open = false;
+            s.error = Some(crate::app::REVIEW_STATUS.into());
+        }
+        fn review_after_click(s: &mut App) {
+            s.drawer_open = false;
+            s.error = Some(SEND_REFUSAL.into());
+        }
+        fn fault(s: &mut App) {
+            s.drawer_open = false;
+            s.error = Some("Printer not found. Switch it on, close the phone app".into());
+        }
+        let ink_of = |rt: &rune::Runtime<App>, text: &str| {
+            rt.elements().into_iter()
+                .find(|e| e.role == "text" && e.text.as_deref() == Some(text) && !e.exiting)
+                .unwrap_or_else(|| panic!("no text element for {text:?} in the banner"))
+                .text_color
+                .unwrap_or_else(|| panic!("{text:?} has no ink colour"))
+        };
+        let bright = ink();
+        let fault_red = red();
+        let review_rt = picked_scene(review);
+        let review_reason = ink_of(&review_rt, crate::app::REVIEW_STATUS);
+        assert_eq!(review_reason, bright, "the REVIEW reason uses the bright ink token");
+        assert_ne!(review_reason, fault_red, "it is not the faded red of a fault");
+
+        // The exact string `send()` writes when a command is refused in --review is the same
+        // notice: it must use the bright ink, not slip back to faded red after a reaffirm.
+        let click_rt = picked_scene(review_after_click);
+        let click_reason = ink_of(&click_rt, SEND_REFUSAL);
+        assert_eq!(click_reason, bright, "the send() review refusal uses the bright ink token");
+        assert_ne!(click_reason, fault_red, "the send() review refusal is not the faded red of a fault");
+
+        let fault_rt = picked_scene(fault);
+        assert_eq!(ink_of(&fault_rt, "The printer ghosted us."), fault_red, "a real error's headline stays red");
+        assert_eq!(ink_of(&fault_rt, "Printer not found. Switch it on, close the phone app"), fault_red.alpha(0.85),
+            "a real error's reason keeps its faded red");
+        let brightness = |c: Color| c.r + c.g + c.b;
+        assert!(brightness(review_reason) > brightness(fault_red.alpha(0.85)), "the review line is the brighter one");
     }
 }
