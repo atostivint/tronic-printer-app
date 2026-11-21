@@ -326,6 +326,10 @@ pub struct App {
     pub code_opts: CodeOpts,
     pub term: Term,
     pub gallery: Gallery,
+    /// How many gallery thumbnails to make, kept between runs (`gallery_limit`).
+    pub gallery_limit: usize,
+    /// Whether the gallery groups by day and month, kept between runs (`group_by_date`).
+    pub group_by_date: bool,
     /// A gallery picture is being dragged; the compositor feeds in where the pointer is.
     pub drag: Option<ThumbDrag>,
     pub pointer: Option<(f32, f32)>,
@@ -344,6 +348,11 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
+        // The gallery's two settings live here as well as in `settings.txt`, so a snapshot (which
+        // skips the normal settings load in `main`) still gets the same starting gallery.
+        let saved = settings::load();
+        let gallery_limit = saved.gallery_limit;
+        let group_by_date = saved.group_by_date;
         App {
             cmd: None,
             events: None,
@@ -435,7 +444,9 @@ impl Default for App {
             code_text: TextEdit::new(""),
             code_opts: CodeOpts::default(),
             term: Term::default(),
-            gallery: Gallery::default(),
+            gallery: Gallery { limit: gallery_limit, group_by_date, ..Gallery::default() },
+            gallery_limit,
+            group_by_date,
             drag: None,
             pointer: None,
             over_stage: false,
@@ -1854,6 +1865,27 @@ impl App {
         }
         settings::update(|s| s.auto_print = on);
         // The switch and its "Watching" line live in the drawer, which only redraws when dirty.
+        self.touch();
+    }
+
+    /// How many pictures get a thumbnail. Decoding hundreds of big JPEGs into GPU textures is
+    /// expensive, so the saved value is capped (the folder itself still keeps 500 names).
+    pub fn set_gallery_limit(&mut self, n: usize) {
+        let n = n.min(settings::MAX_GALLERY_LIMIT);
+        self.gallery_limit = n;
+        self.gallery.limit = n;
+        settings::update(|s| s.gallery_limit = n);
+        // A bigger limit means more pictures need a thumbnail; a smaller one drops the rest on
+        // the next rescan.
+        self.make_thumbs();
+        self.touch();
+    }
+
+    /// Group thumbnails by day and month, or put them all in one "Newest" list.
+    pub fn set_group_by_date(&mut self, on: bool) {
+        self.group_by_date = on;
+        self.gallery.group_by_date = on;
+        settings::update(|s| s.group_by_date = on);
         self.touch();
     }
 
@@ -4339,6 +4371,35 @@ and another one"));
         let mut bytes = std::io::Cursor::new(Vec::new());
         image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         bytes.into_inner()
+    }
+
+    #[test]
+    fn gallery_settings_are_saved_and_reach_the_gallery() {
+        assert_eq!(gallery::DEFAULT_LIMIT, settings::DEFAULT_GALLERY_LIMIT, "the two defaults agree");
+        assert_eq!(gallery::MAX_LIMIT, settings::MAX_GALLERY_LIMIT, "the two ceilings agree");
+
+        let original = settings::load();
+        let mut app = App::default();
+        assert_eq!(app.gallery_limit, original.gallery_limit, "loaded from settings");
+        assert_eq!(app.group_by_date, original.group_by_date);
+        assert_eq!(app.gallery.limit, original.gallery_limit, "and pushed into the gallery");
+        assert_eq!(app.gallery.group_by_date, original.group_by_date);
+
+        app.set_gallery_limit(120);
+        assert_eq!(app.gallery_limit, 120);
+        assert_eq!(app.gallery.limit, 120);
+        assert_eq!(settings::load().gallery_limit, 120, "persisted");
+
+        app.set_gallery_limit(10_000);
+        assert_eq!(app.gallery.limit, settings::MAX_GALLERY_LIMIT, "the ceiling is respected");
+        assert_eq!(settings::load().gallery_limit, settings::MAX_GALLERY_LIMIT);
+
+        app.set_group_by_date(false);
+        assert!(!app.group_by_date);
+        assert!(!app.gallery.group_by_date);
+        assert!(!settings::load().group_by_date, "persisted");
+
+        settings::save(&original);
     }
 
     fn gallery_app(tag: &str, auto: bool, online: bool) -> (App, tokio::sync::mpsc::UnboundedReceiver<Cmd>, PathBuf) {

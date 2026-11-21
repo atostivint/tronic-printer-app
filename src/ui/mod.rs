@@ -784,8 +784,9 @@ fn gallery_section(s: &App) -> El {
     } else if g.entries.is_empty() {
         body = body.child(text("No pictures in this folder yet.".to_string()).font(type_::LABEL).color(dim()));
     } else {
-        // The same tiles as the theme picker: picture, star, name; starred pictures gather in a
-        // Favorites group above the rest.
+        // The same tiles as the theme picker: picture, star, name. The groups come from the
+        // gallery: Favourites first, then the newest days (or one "Newest" list when date
+        // grouping is switched off in App settings).
         let tile = |e: &crate::gallery::Entry, scope: &str| {
             let picked = g.selected.as_ref() == Some(&e.path);
             let path = e.path.clone();
@@ -813,29 +814,28 @@ fn gallery_section(s: &App) -> El {
             let path = e.path.clone();
             pick_tile(PIC_W, PIC_H, &key, &e.name, picked, g.is_favorite(&e.path), picture, move |s: &mut App| s.toggle_fav_picture(path.clone()))
         };
-        let favorites = g.favorite_entries();
-        let recent = g.recent_entries();
+        let groups = g.groups();
         let mut grid = col().w_full().gap(14.0);
-        if !favorites.is_empty() {
-            let mut tiles = row().w_full().flex_wrap().gap(12.0);
-            for e in &favorites {
-                tiles = tiles.child(tile(e, "fav-"));
+        for (i, group) in groups.iter().enumerate() {
+            if i > 0 {
+                grid = grid.child(el().key(format!("gallery-sep-{i}")).w_full().h(1.0).fill(Color::WHITE.alpha(0.08)));
             }
-            grid = grid.child(text("★  Favorites".to_string()).font(type_::LABEL).color(amber())).child(tiles);
-        }
-        if !recent.is_empty() {
+            let favourites = group.label == "Favourites";
+            grid = grid.child(
+                text(group.label.clone())
+                    .key(format!("gallery-group-{i}"))
+                    .font(type_::LABEL)
+                    .color(if favourites { amber() } else { dim() }),
+            );
             let mut tiles = row().w_full().flex_wrap().gap(12.0);
-            for e in &recent {
-                tiles = tiles.child(tile(e, ""));
-            }
-            if !favorites.is_empty() {
-                grid = grid.child(text("Newest".to_string()).font(type_::LABEL).color(dim()));
+            for e in &group.entries {
+                tiles = tiles.child(tile(e, if favourites { "fav-" } else { "" }));
             }
             grid = grid.child(tiles);
         }
         // Plain content, no window of its own: the drawer scrolls the gallery with the settings.
         body = body.child(grid);
-        let more = g.entries.len().saturating_sub(favorites.len() + recent.len());
+        let more = g.entries.len().saturating_sub(g.shown().count());
         if more > 0 {
             body = body.child(text(format!("+ {more} older pictures in the folder, newest shown first")).font(type_::LABEL).color(dim()));
         }
@@ -1966,9 +1966,21 @@ fn right_panels(s: &App) -> El {
         .justify_start()
         .child(section(s, "Theme settings", RightSection::Theme, settings_strip(s)).key("settings-card"))
         .child(section(s, "Print settings", RightSection::Print, print_options(s)))
-        .child(section(s, "App settings", RightSection::App, col().w_full().gap(ROW_GAP)
-            .child(field("Colour", palette_chips(s)))
-            .child(row_label("FX", ink(), Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit()), false))))
+        .child(
+            section(s, "App settings", RightSection::App, col().w_full().gap(ROW_GAP)
+                .child(field("Colour", palette_chips(s)))
+                .child(row_label("FX", ink(), Switch::new(s.fx_on).label("FX").on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit()), false))
+                .child(strip_item(
+                    "Gallery pictures",
+                    choice_fit(&["48", "96", "240"], [48usize, 96, 240].iter().position(|&n| n == s.gallery.limit), |s, i| {
+                        s.set_gallery_limit([48, 96, 240][i]);
+                    })
+                    .key("gallery-limit"),
+                    false,
+                ))
+                .child(strip_switch("Group by date", s.group_by_date, |s: &mut App| s.set_group_by_date(!s.group_by_date))))
+                .key("app-settings-card"),
+        )
 }
 
 /// Size of the printer picture (`assets/printer.svg`) and where its parts sit in it. The live parts
@@ -4148,6 +4160,129 @@ mod tests {
                 }
                 assert!(clipped.is_empty(), "{mode} @{width}: {} row(s) past the card edge ({inner_r:.1}):\n{}", clipped.len(), clipped.join("\n"));
             }
+        }
+    }
+
+    /// TP-169: the gallery draws the groups the model hands it, one caption each, instead of the
+    /// old hard-coded Favourites/Newest pair.
+    #[test]
+    fn the_gallery_draws_one_caption_per_group() {
+        use crate::gallery::Entry;
+        use std::time::{Duration, SystemTime};
+
+        let original = crate::settings::load();
+        let mut rt = picked_scene(|s: &mut App| {
+            let now = SystemTime::now();
+            s.mode = Mode::Image;
+            s.drawer_open = true;
+            // Independent of whatever the last test left in settings.txt.
+            s.group_by_date = true;
+            s.gallery.group_by_date = true;
+            s.gallery.dir = Some(std::path::PathBuf::from("pictures"));
+            s.gallery.entries = (0..3)
+                .map(|i| {
+                    let name = format!("day-{i}.png");
+                    Entry {
+                        path: std::path::PathBuf::from(&name),
+                        name,
+                        size: 1,
+                        modified: now - Duration::from_secs(i as u64 * 86_400),
+                    }
+                })
+                .collect();
+            s.gallery.limit = 48;
+        });
+        let labels: Vec<String> = rt.state.gallery.groups().into_iter().map(|g| g.label).collect();
+        assert_eq!(labels.len(), 3, "three days make three groups: {labels:?}");
+
+        let captions = |rt: &rune::Runtime<App>| -> Vec<String> {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("gallery-group-")))
+                .filter_map(|e| e.text)
+                .collect()
+        };
+        assert_eq!(captions(&rt), labels, "one caption per group, in order");
+        let els = rt.elements();
+        for label in &labels {
+            assert!(els.iter().any(|e| e.text.as_deref() == Some(label.as_str())), "no caption for {label} in the element tree");
+        }
+        assert_eq!(els.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("gallery-sep-"))).count(), 2, "a thin rule between groups");
+        assert!(els.iter().any(|e| e.key.as_deref() == Some("thumb-day-0.png")), "tiles keep their old keys");
+
+        rt.state.set_group_by_date(false);
+        // Put the file back before asserting, so a failed assertion cannot leave it changed.
+        crate::settings::save(&original);
+        for _ in 0..3 {
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(captions(&rt), ["Newest"], "one plain caption with date grouping off");
+    }
+
+    /// TP-169: the Gallery pictures segment drives the app setter, so the gallery and the saved
+    /// setting follow a headless click on 240.
+    #[test]
+    fn gallery_pictures_control_sets_and_persists_the_limit() {
+        let original = crate::settings::load();
+        let mut rt = picked_scene(|s: &mut App| {
+            s.drawer_open = false;
+            s.mode = Mode::Text;
+            s.right_open = Some(RightSection::App);
+        });
+        let els = rt.elements();
+        let control = els.iter().find(|e| e.key.as_deref() == Some("gallery-limit"))
+            .unwrap_or_else(|| panic!("no gallery-limit control in the App card"));
+        let prefix = format!("{}/", control.path);
+        let segment = els.iter()
+            .find(|e| e.path.starts_with(&prefix) && e.key.as_deref() == Some("segment2"))
+            .unwrap_or_else(|| panic!("no 240 segment under {}", control.path));
+        assert_eq!(segment.label.as_deref(), Some("240"), "the last segment is 240");
+        let at = (segment.rect[0] + segment.rect[2] * 0.5, segment.rect[1] + segment.rect[3] * 0.5);
+        click_at(&mut rt, at);
+        let persisted = crate::settings::load().gallery_limit;
+        // Put the file back before asserting, so a failed assertion cannot leave it changed.
+        crate::settings::save(&original);
+        assert_eq!(rt.state.gallery.limit, 240, "the control reached the gallery");
+        assert_eq!(rt.state.gallery_limit, 240, "and the app's saved-value mirror");
+        assert_eq!(persisted, 240, "persisted in settings.txt");
+    }
+
+    /// TP-169: the two new gallery controls wrap inside the App card instead of running past it.
+    #[test]
+    fn app_settings_rows_stay_inside_the_card() {
+        for width in SCENE_WIDTHS {
+            let mut app = App::default();
+            let waker: rune::Waker = std::sync::Arc::new(|| {});
+            app.images = Some(rune::ImageCache::new(waker));
+            app.right_open = Some(RightSection::App);
+            let mut rt = rune::Runtime::new(app, view, (width, 940.0), rune::Env::new(false, 1.0));
+            for _ in 0..3 {
+                rt.invalidate();
+                rt.frame(1.0 / 60.0);
+            }
+            let els = rt.elements();
+            let card = els.iter().find(|e| e.key.as_deref() == Some("app-settings-card"))
+                .unwrap_or_else(|| panic!("no app-settings-card at {width}"));
+            assert!(els.iter().any(|e| e.key.as_deref() == Some("gallery-limit")), "no Gallery pictures control at {width}");
+            assert!(els.iter().any(|e| e.text.as_deref() == Some("Group by date")), "no Group by date row at {width}");
+            let prefix = format!("{}/", card.path);
+            let inner_r = card.rect[0] + card.rect[2] - CARD_PAD;
+            let mut clipped = Vec::new();
+            for e in &els {
+                if e.exiting || e.opacity <= 0.0 || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 {
+                    continue;
+                }
+                if !e.path.starts_with(&prefix) || (e.key.is_none() && e.text.is_none() && e.label.is_none()) {
+                    continue;
+                }
+                let right = e.rect[0] + e.rect[2];
+                if right > inner_r + 1.0 {
+                    clipped.push(format!("{} key={:?} label={:?} text={:?} rect={:?}", e.role, e.key.as_deref(), e.label.as_deref(), e.text.as_deref(), e.rect));
+                }
+            }
+            assert!(clipped.is_empty(), "App settings @{width}: {} element(s) past {inner_r:.1}:\n{}", clipped.len(), clipped.join("\n"));
         }
     }
 }

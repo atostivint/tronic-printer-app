@@ -8,8 +8,13 @@ use std::path::{Path, PathBuf};
 /// This file is also compiled into `tronic-mcp` (`#[path]`), where there is no renderer to ask, so
 /// the number is written here and a test in `app` keeps the two equal.
 pub const MAX_SPACE_MM: u8 = 50;
+/// Default number of gallery thumbnails (a screenful and a bit of scrolling).
+pub const DEFAULT_GALLERY_LIMIT: usize = 96;
+/// The ceiling for `gallery_limit`: decoding more big JPEGs into GPU textures is too costly, even
+/// though the gallery keeps up to 500 names on disk.
+pub const MAX_GALLERY_LIMIT: usize = 240;
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// `None`: never chosen, so follow the system's animation setting (Windows) or default to on.
     pub effects: Option<bool>,
@@ -28,6 +33,27 @@ pub struct Settings {
     pub fav_pictures: Vec<PathBuf>,
     /// The id of the colour palette (see `style::PaletteId`); empty when never chosen.
     pub palette: String,
+    /// How many gallery thumbnails to make, clamped to [`MAX_GALLERY_LIMIT`].
+    pub gallery_limit: usize,
+    /// Group gallery thumbnails by day and month (false: one plain "Newest" list).
+    pub group_by_date: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            effects: None,
+            gallery: None,
+            auto_print: false,
+            space_after: 0,
+            port: None,
+            fav_themes: Vec::new(),
+            fav_pictures: Vec::new(),
+            palette: String::new(),
+            gallery_limit: DEFAULT_GALLERY_LIMIT,
+            group_by_date: true,
+        }
+    }
 }
 
 /// The systems the config folder is laid out for.
@@ -102,6 +128,16 @@ pub fn parse(text: &str) -> Settings {
             s.port = v.trim().parse().ok().filter(|p| *p != 0);
         } else if let Some(v) = line.strip_prefix("palette=") {
             s.palette = v.trim().to_ascii_lowercase();
+        } else if let Some(v) = line.strip_prefix("gallery_limit=") {
+            // A number past the ceiling is cut to it; text that is not a number keeps the default.
+            s.gallery_limit = v.trim().parse::<usize>().map_or(DEFAULT_GALLERY_LIMIT, |n| n.min(MAX_GALLERY_LIMIT));
+        } else if let Some(v) = line.strip_prefix("group_by_date=") {
+            s.group_by_date = match v.trim() {
+                "off" => false,
+                "on" => true,
+                // A garbled line keeps the default, like every other setting.
+                _ => true,
+            };
         } else if let Some(v) = line.strip_prefix("fav-theme=") {
             let id = v.trim();
             if !id.is_empty() && !s.fav_themes.iter().any(|t| t == id) {
@@ -138,6 +174,12 @@ pub fn render(s: &Settings) -> String {
     }
     if !s.palette.is_empty() {
         out.push_str(&format!("palette={}\n", s.palette));
+    }
+    if s.gallery_limit != DEFAULT_GALLERY_LIMIT {
+        out.push_str(&format!("gallery_limit={}\n", s.gallery_limit.min(MAX_GALLERY_LIMIT)));
+    }
+    if !s.group_by_date {
+        out.push_str("group_by_date=off\n");
     }
     for id in &s.fav_themes {
         out.push_str(&format!("fav-theme={id}\n"));
@@ -459,6 +501,8 @@ mod tests {
                         fav_themes: vec!["receipt".into(), "diner".into()],
                         fav_pictures: vec![PathBuf::from(r"C:\Users\me\Pictures\a = b.png")],
                         palette: "night".into(),
+                        gallery_limit: 120,
+                        group_by_date: false,
                     };
                     assert_eq!(parse(&render(&s)), s);
                 }
@@ -475,7 +519,7 @@ mod tests {
     fn saving_creates_the_folder_and_loading_reads_it_back() {
         let dir = std::env::temp_dir().join(format!("tronic-settings-test-{}", std::process::id()));
         let file = dir.join("nested").join("settings.txt");
-        let s = Settings { effects: Some(false), gallery: Some(PathBuf::from("memes")), auto_print: true, space_after: 5, port: Some(9000), fav_themes: vec!["fortune".into()], fav_pictures: vec![], palette: "matrix".into() };
+        let s = Settings { effects: Some(false), gallery: Some(PathBuf::from("memes")), auto_print: true, space_after: 5, port: Some(9000), fav_themes: vec!["fortune".into()], fav_pictures: vec![], palette: "matrix".into(), gallery_limit: 64, group_by_date: false };
         save_to(&file, &s);
         assert_eq!(load_from(&file), s);
         let _ = std::fs::remove_dir_all(&dir);
@@ -502,6 +546,29 @@ mod tests {
         let s = Settings { palette: "matrix".into(), ..Settings::default() };
         assert_eq!(parse(&render(&s)).palette, "matrix");
         assert!(!render(&Settings::default()).contains("palette"), "nothing chosen, nothing written");
+    }
+
+    #[test]
+    fn gallery_settings_round_trip_and_garbled_values_are_clamped_or_defaulted() {
+        assert_eq!(Settings::default().gallery_limit, 96);
+        assert!(Settings::default().group_by_date);
+        assert!(!render(&Settings::default()).contains("gallery_limit"), "nothing changed, nothing written");
+        assert!(!render(&Settings::default()).contains("group_by_date"), "the default is on, not written");
+
+        let s = Settings { gallery_limit: 120, group_by_date: false, ..Settings::default() };
+        let text = render(&s);
+        assert!(text.contains("gallery_limit=120\n"));
+        assert!(text.contains("group_by_date=off\n"));
+        assert_eq!(parse(&text), s, "both come back byte for byte");
+
+        assert_eq!(parse("gallery_limit=10000").gallery_limit, MAX_GALLERY_LIMIT, "past the ceiling, the ceiling");
+        assert_eq!(parse("gallery_limit=0").gallery_limit, 0);
+        assert_eq!(parse("gallery_limit=nope").gallery_limit, DEFAULT_GALLERY_LIMIT, "not a number, the default");
+        assert_eq!(parse("gallery_limit=-2").gallery_limit, DEFAULT_GALLERY_LIMIT);
+        assert_eq!(parse("group_by_date=on").group_by_date, true);
+        assert_eq!(parse("group_by_date=off").group_by_date, false);
+        assert_eq!(parse("group_by_date=maybe").group_by_date, true, "garbled keeps the default");
+        assert_eq!(parse("gallery_limit=12\ngroup_by_date=off").group_by_date, false, "both lines at once");
     }
 
     #[test]
