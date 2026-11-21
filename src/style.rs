@@ -201,6 +201,33 @@ pub fn on_accent() -> Color {
 /// The printer's own LED turns blue when a client connects, so green would lie.
 pub fn linked() -> Color { rgb(0x3a8bff) }
 
+/// The fixed cream of the thermal paper, the same in every palette, and the dark ink typed on it.
+/// Views use these instead of spelling the pair out again: the preview and everything written on
+/// it keep one paper, whatever palette the window wears.
+pub const PAPER_CREAM: u32 = 0xfaf6ec;
+pub const PAPER_INK: u32 = 0x1b1620;
+
+pub fn paper() -> Color {
+    rgb(PAPER_CREAM)
+}
+pub fn paper_ink() -> Color {
+    rgb(PAPER_INK)
+}
+
+/// The warm paper tint of the drop zone while a picture is held over the printer. Fixed, not from
+/// the palette: it is the one state where the stage invites a drop, so it reads the same in all.
+pub fn armed_paper_top() -> Color {
+    rgb(0xffd9c9)
+}
+pub fn armed_paper_bottom() -> Color {
+    rgb(0xe8a98f)
+}
+
+/// The muted brown of the small label on the cream write bar under the ticket.
+pub fn paper_brown() -> Color {
+    rgb(0x6b6258)
+}
+
 pub fn mint() -> Color {
     rgb(pal().ok)
 }
@@ -234,7 +261,7 @@ pub fn kit() -> &'static Kit {
 pub fn paper_kit() -> &'static Kit {
     static K: [OnceLock<Kit>; 7] = [const { OnceLock::new() }; 7];
     let p = pal();
-    K[p.id as usize].get_or_init(|| Kit::from_palette(PaletteSeed { bg: rgb(0xfaf6ec), fg: rgb(0x1b1620), accent: rgb(p.accent) }))
+    K[p.id as usize].get_or_init(|| Kit::from_palette(PaletteSeed { bg: rgb(PAPER_CREAM), fg: rgb(PAPER_INK), accent: rgb(p.accent) }))
 }
 
 /// Linear-light luminance of a colour, in the 0.2126 / 0.7152 / 0.0722 weights WCAG contrast is

@@ -93,7 +93,7 @@ pub fn kit() -> &'static Kit {
 
 /// A small, quiet, upper-case label naming a section or a setting.
 fn caption(title: &str) -> El {
-    text(title.to_uppercase()).font(type_::BODY).color(dim())
+    text(title.to_uppercase()).font(type_::LABEL).color(dim())
 }
 
 fn field(title: &str, body: El) -> El {
@@ -107,7 +107,7 @@ const CARD_PAD: f32 = 12.0;
 /// A real card: padding, rounded corners, the panel fill and a faint border. The same card the
 /// gallery's tiles wear, so the right drawer reads as a stack of cards.
 fn card(body: El) -> El {
-    col().w_full().padding(CARD_PAD).radius(14.0).fill(panel()).border(1.0, Color::WHITE.alpha(0.06)).child(body)
+    col().w_full().padding(CARD_PAD).radius(12.0).fill(panel()).border(1.0, Color::WHITE.alpha(0.06)).child(body)
 }
 
 /// One setting on one line: its name at the left, its control at the right. The label takes the
@@ -200,8 +200,8 @@ fn ink_control(s: &App, inverted: bool, setter: fn(&mut App, bool)) -> El {
     // The two samples are fixed paper colours, the same in every palette; `s` keeps the call sites
     // uniform with the other strip builders.
     let _ = s;
-    let paper = style::rgb(0xFAF6EC);
-    let letter = style::rgb(0x1B1620);
+    let paper = style::paper();
+    let letter = style::paper_ink();
     let mut choices = row().gap(6.0).center_y();
     for (key, short, full, bg, fg, white_on_black) in [
         ("ink-black-on-white", "Black ink", "Black on white", paper, letter, false),
@@ -527,7 +527,7 @@ fn text_settings(s: &App) -> El {
 /// never grows the card. Every pocket theme can hold them now (Plain, Fine, Receipt — all of them),
 /// so the picker is shown on every Text-mode ticket.
 fn pictogram_section(s: &App) -> El {
-    let paper = style::rgb(0xFAF6EC);
+    let paper = style::paper();
     let chosen = s.icon.trim();
     let mut tiles = row().w_full().gap(ICON_CHIP_GAP).flex_wrap();
 
@@ -1874,7 +1874,7 @@ fn mode_rail(s: &App) -> El {
         .h_full()
         .padding(RAIL_PAD)
         .gap(RAIL_PAD)
-        .radius(20.0)
+        .radius(12.0)
         .fill(style::bg_top())
         .border(1.0, Color::WHITE.alpha(0.08));
     for mode in Mode::ALL {
@@ -1921,7 +1921,7 @@ fn themes_panel(s: &App) -> El {
         .w(SIDE_PANEL_W)
         .h_full()
         .padding(PAD)
-        .radius(20.0)
+        .radius(12.0)
         .fill(style::bg_top())
         .border(1.0, Color::WHITE.alpha(0.08))
         .child(row().w_full().gap(8.0).center_y().justify_between().child(tabs(s)).child(fold_button(true, FOLD_W)))
@@ -2125,7 +2125,7 @@ fn printer_body(s: &App, armed: bool) -> El {
         // stub is fresh paper: bright, shading only a little. The outer strips are the margins the
         // print head cannot reach, a touch darker, as in the ticket.
         let shade = |k: f32| style::rgb(((250.0 * k) as u32) << 16 | ((246.0 * k) as u32) << 8 | (236.0 * k) as u32);
-        let (top, bottom) = if armed { (style::rgb(0xffd9c9), style::rgb(0xe8a98f)) } else { (shade(1.0), shade(0.72)) };
+        let (top, bottom) = if armed { (style::armed_paper_top(), style::armed_paper_bottom()) } else { (shade(1.0), shade(0.72)) };
         let rim = |x: f32| el().absolute(x, 0.0).size(40.0, tail).fill(Color::BLACK.alpha(0.06));
         m = m.child(
             el()
@@ -2255,13 +2255,19 @@ fn label_stage(s: &App, armed: bool, sheet: El, k: f32, case_visible: bool) -> E
 }
 
 /// A small row of round chips, one for each colour palette (its background with its accent in the
-/// middle); the one being worn is outlined. A press wears it at once.
+/// middle). The one being worn is outlined; its accent dot is dropped, so the border is its only
+/// indicator — the window already wears that palette, and a dot plus a border would be two accents
+/// in one control. A press wears a palette at once.
 fn palette_chips(s: &App) -> El {
     let mut r = row().gap(6.0).center_y();
     for id in style::PaletteId::ALL {
         let p = id.palette();
         let on = s.palette == id;
-        let dot = col().size(10.0, 10.0).radius(5.0).fill(style::rgb(p.accent));
+        let dot = col()
+            .key(format!("palette-dot-{}", id.id()))
+            .size(10.0, 10.0)
+            .radius(5.0)
+            .fill(if on { Color::TRANSPARENT } else { style::rgb(p.accent) });
         let chip = col()
             .key(format!("palette-{}", id.id()))
             .size(22.0, 22.0)
@@ -2440,7 +2446,7 @@ fn title_card(s: &App, fit: f32) -> El {
         .gap(12.0)
         .center_y()
         .child(size);
-    col().gap(6.0).padding(12.0).radius(14.0).w(preview_w(s)).fill(Color::TRANSPARENT).border(1.0, Color::WHITE.alpha(0.08)).child(head).child(sub)
+    col().gap(6.0).padding(12.0).radius(12.0).w(preview_w(s)).fill(Color::TRANSPARENT).border(1.0, Color::WHITE.alpha(0.08)).child(head).child(sub)
 }
 
 /// The stage, and TK floating over the window below it (`None` while he has no room or no
@@ -2745,7 +2751,7 @@ fn code_write_layer(s: &App, full: f32) -> El {
             .caret(ink, k.selection())
             .on_edit(|s: &mut App| &mut s.code_text)
             .on_input_change(|s: &mut App, _| s.touch());
-        layer = layer.child(el().key("region-code").absolute(x, y).size(w, h).radius(4.0).border(1.0, coral()).fill(style::rgb(0xfaf6ec)).child(input));
+        layer = layer.child(el().key("region-code").absolute(x, y).size(w, h).radius(4.0).border(1.0, coral()).fill(style::paper()).child(input));
     } else {
         layer = layer.child(el().key("region-code").absolute(x, y).size(w, h).radius(4.0).border(1.0, coral().alpha(0.3)).on_press(|s: &mut App| s.edit_region("_code")));
     }
@@ -4284,5 +4290,122 @@ mod tests {
             }
             assert!(clipped.is_empty(), "App settings @{width}: {} element(s) past {inner_r:.1}:\n{}", clipped.len(), clipped.join("\n"));
         }
+    }
+
+    // ---- TP-171: four measured UI-spec fixes ---------------------------------
+    //
+    // The static review found numbers in DESIGN.md that the views did not follow. These tests
+    // measure the real headless tree where it can (a card's radius, a chip's fill) and read the
+    // source where the tree has no field for the property (the font token, a hex literal).
+
+    /// An element's radius as the headless tree presents it, by key.
+    fn radius_of(rt: &rune::Runtime<App>, key: &str) -> f32 {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element keyed {key} in the tree"))
+            .radius
+    }
+
+    #[test]
+    fn cards_and_card_like_surfaces_use_the_twelve_point_radius() {
+        // `card()` keys its result through `section`: these two are real cards in the tree.
+        let rt = picked_scene(|s: &mut App| {
+            s.drawer_open = false;
+            s.right_open = Some(RightSection::App);
+        });
+        for key in ["settings-card", "app-settings-card"] {
+            assert_eq!(radius_of(&rt, key), 12.0, "{key} is a card");
+        }
+        // The rail and the gallery are the two full-height card-like surfaces; their keys are
+        // already in the tree, and DESIGN.md allows no radius but 12 for them.
+        assert_eq!(radius_of(&rt, "mode-rail"), 12.0, "the shut rail is a card-like surface");
+        let open = picked_scene(|s: &mut App| {
+            s.drawer_open = true;
+            s.right_open = Some(RightSection::App);
+        });
+        assert_eq!(radius_of(&open, "themes-panel"), 12.0, "the open gallery is a card-like surface");
+        // The title card and the write bar have no key; the source check covers their radius too.
+        let views = [
+            ("ui/mod.rs", include_str!("mod.rs")),
+            ("ui/write.rs", include_str!("write.rs")),
+        ];
+        for (name, src) in views {
+            let production = src.split("mod tests {").next().unwrap();
+            assert!(!production.contains(".radius(14.0)"), "{name}: a card still uses radius 14");
+        }
+    }
+
+    #[test]
+    fn captions_use_the_label_face() {
+        // The font token is not in `ElementInfo`, so read the function itself...
+        let src = include_str!("mod.rs");
+        let start = src.find("fn caption(").expect("caption() exists");
+        let body = &src[start..start + src[start..].find("\n}").expect("caption() ends")];
+        assert!(body.contains("type_::LABEL"), "a caption uses the label face");
+        assert!(!body.contains("type_::BODY"), "a caption is no longer body copy");
+        // ...then measure a real caption. "PRINT" is the caption of the Print section, and no
+        // button spells its word in capitals, so the text match is unambiguous.
+        let rt = picked_scene(|s: &mut App| {
+            s.drawer_open = false;
+            s.right_open = Some(RightSection::Print);
+        });
+        let caption = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some("PRINT"))
+            .expect("the Print section has a caption");
+        // The faces are the real Rune tokens in `crates/rune/src/tok.rs`: LABEL is 12 pt / 500,
+        // BODY is 13 pt / 400. Compare HEIGHTS, not widths: a text element stretches to the card's
+        // 264 pt, so its box width cannot tell the faces apart. A single line of "PRINT" is taller
+        // in BODY, and the caption's box is one LABEL line high.
+        let label = rune::text::measure("PRINT", &[], type_::LABEL, None);
+        let body = rune::text::measure("PRINT", &[], type_::BODY, None);
+        assert!(type_::LABEL.size < type_::BODY.size, "LABEL is the smaller face");
+        assert!(label.1 < body.1, "LABEL's line is shorter than BODY's: {:?} / {:?}", label, body);
+        assert!(
+            (caption.rect[3] - label.1).abs() < (caption.rect[3] - body.1).abs(),
+            "the caption {:?} is BODY-high ({:.1} pt), not LABEL-high ({:.1} pt from the {} pt face)",
+            caption.rect, body.1, label.1, type_::LABEL.size
+        );
+    }
+
+    #[test]
+    fn no_hex_literals_are_left_in_the_views() {
+        // style.rs is the token home and keeps the palette table; the views must not spell a
+        // colour out. Build the needle at runtime so this test's own source cannot match it.
+        let needle: String = ['0', 'x'].iter().collect();
+        for (name, src) in [
+            ("ui/mod.rs", include_str!("mod.rs")),
+            ("ui/write.rs", include_str!("write.rs")),
+        ] {
+            let production = src.split("mod tests {").next().unwrap();
+            assert!(!production.contains(&needle), "{name}: a colour is still hard-coded in a view");
+        }
+    }
+
+    #[test]
+    fn the_selected_palette_chip_has_one_accent() {
+        let rt = picked_scene(|s: &mut App| {
+            s.drawer_open = false;
+            s.right_open = Some(RightSection::App);
+        });
+        let els = rt.elements();
+        let dot_fill = |key: &str| {
+            els.iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no {key} in the tree"))
+                .fill
+        };
+        // App::default() wears Discount: its chip keeps the 2 pt border and drops the accent dot.
+        let selected = dot_fill("palette-dot-discount");
+        assert_eq!(selected.a, 0.0, "the worn palette's dot is gone: the border is the one marker");
+        let other = dot_fill("palette-dot-night");
+        assert!(other.a > 0.0, "an unworn chip still previews its accent");
+        let src = include_str!("mod.rs");
+        let start = src.find("fn palette_chips(").expect("palette_chips() exists");
+        let body = &src[start..start + src[start..].find("\n}").expect("palette_chips() ends")];
+        assert!(body.contains(".border(if on { 2.0 }"), "the indicator we kept is the border");
+        assert!(!body.contains("gradient"), "no gradient pill competes with it");
     }
 }

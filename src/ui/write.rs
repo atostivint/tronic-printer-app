@@ -208,7 +208,7 @@ fn box_text_size(s: &App, key: &str, h: f32) -> f32 {
 /// writing here".
 fn write_box(s: &App, key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
     let size = box_text_size(s, key, h);
-    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).clip_rounded(4.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral()).child(edit_input(s, key, size, key == "body", true))
+    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).clip_rounded(4.0).fill(style::paper()).border(1.0, coral()).child(edit_input(s, key, size, key == "body", true))
 }
 
 /// A chip above the box right edge showing which part of the ticket it is. One line, sized to its
@@ -245,7 +245,7 @@ pub(crate) fn write_bar(s: &App) -> Option<El> {
     let editing = s.editing.as_deref();
     // The part being written on right now, named in its own words ("Text" for the body).
     let now = editing.and_then(|key| unmapped.iter().find(|(k, _)| *k == key).map(|(_, l)| *l));
-    let mut chips = row().gap(6.0).center_y().child(text(now.map_or("Write on".to_string(), |l| l.to_string())).font(type_::LABEL).color(style::rgb(0x6b6258)));
+    let mut chips = row().gap(6.0).center_y().child(text(now.map_or("Write on".to_string(), |l| l.to_string())).font(type_::LABEL).color(style::paper_brown()));
     for (key, label) in &unmapped {
         let key = key.to_string();
         let on = editing == Some(key.as_str());
@@ -254,7 +254,7 @@ pub(crate) fn write_bar(s: &App) -> Option<El> {
             s.edit_region(&key);
         }).build(k));
     }
-    let mut bar = col().gap(6.0).px(12.0).py(8.0).radius(14.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral().alpha(0.6)).shadow(4.0, 16.0, Color::BLACK.alpha(0.4));
+    let mut bar = col().gap(6.0).px(12.0).py(8.0).radius(12.0).fill(style::paper()).border(1.0, coral().alpha(0.6)).shadow(4.0, 16.0, Color::BLACK.alpha(0.4));
     // A dim line above the chips explains what they are.
     bar = bar.child(text("These parts are drawn where a box cannot sit on the paper.".to_string()).font(type_::LABEL).color(style::dim()));
     bar = bar.child(chips);
