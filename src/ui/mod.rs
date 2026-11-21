@@ -74,6 +74,11 @@ const STRIP_GAP: f32 = 16.0;
 /// lines (9 / 9 / 7) instead of four — the fourth row used to be clipped by the bottom of the card.
 const ICON_CHIP: f32 = 24.0;
 const ICON_CHIP_GAP: f32 = 4.0;
+/// DESIGN.md: a control's hit area is at least this wide and tall, even when its glyph is smaller.
+const HIT: f32 = 36.0;
+/// The picker's chip pitch: 24 pt of swatch plus a 4 pt gap. The grid is tighter than HIT pt in
+/// both directions, so its hit areas stop at the pitch instead of stealing a neighbour's press.
+const ICON_PITCH: f32 = ICON_CHIP + ICON_CHIP_GAP;
 /// The build stamp is a footnote, smaller than any label.
 const STAMP_FONT: rune::TextStyle = rune::TextStyle::new(10.5, 500.0);
 
@@ -108,6 +113,26 @@ const CARD_PAD: f32 = 12.0;
 /// gallery's tiles wear, so the right drawer reads as a stack of cards.
 fn card(body: El) -> El {
     col().w_full().padding(CARD_PAD).radius(12.0).fill(panel()).border(1.0, Color::WHITE.alpha(0.06)).child(body)
+}
+
+/// A transparent press target centred on a visual box of `w`×`h`. The visual keeps its size, fill
+/// and place; only the clickable box grows. It is absolute, so it never changes the layout, and it
+/// has no fill, so Rune still hit-tests it as an invisible input area. `size` is HIT×HIT for an
+/// isolated control; a control in a tight row passes that row's pitch instead, so neighbours never
+/// share a press (see the measured exceptions in the TP-173 tests).
+fn hit_area(key: String, label: String, help: Option<String>, w: f32, h: f32, size: (f32, f32), on_press: impl Fn(&mut App) + 'static) -> El {
+    let mut e = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .absolute((w - size.0) / 2.0, (h - size.1) / 2.0)
+        .size(size.0, size.1)
+        .on_press(on_press);
+    if let Some(help) = help {
+        e = e.help(help);
+    }
+    e
 }
 
 /// One setting on one line: its name at the left, its control at the right. The label takes the
@@ -254,18 +279,26 @@ const TILE_NAME: rune::TextStyle = rune::TextStyle::new(11.0, 500.0).lh(14.0);
 /// the corner to favorite it, and its name underneath. `picture` is the box itself, already set up
 /// to be clicked and dragged; the star sits beside it, not inside, so pressing it never starts a drag.
 fn pick_tile(w: f32, h: f32, key: &str, name: &str, picked: bool, fav: bool, picture: El, on_star: impl Fn(&mut App) + 'static) -> El {
-    let star = col()
-        .key(format!("{key}-star"))
-        .role("button")
-        .label(if fav { format!("Remove {name} from favorites") } else { format!("Add {name} to favorites") })
-        .focusable(true)
+    // The dark 20 pt circle stays exactly where it was; an invisible 36 pt box over it takes the
+    // press, so the star is easy to hit without covering more of the thumbnail than before.
+    let star = el()
         .absolute(w - 24.0, 4.0)
         .size(20.0, 20.0)
-        .radius(10.0)
-        .center()
-        .fill(Color::BLACK.alpha(if fav { 0.6 } else { 0.4 }))
-        .on_press(on_star)
-        .child(text(if fav { "★" } else { "☆" }.to_string()).font(type_::LABEL).color(if fav { amber() } else { Color::WHITE.alpha(0.7) }));
+        .child(
+            col()
+                .size(20.0, 20.0)
+                .radius(10.0)
+                .center()
+                .fill(Color::BLACK.alpha(if fav { 0.6 } else { 0.4 }))
+                .child(text(if fav { "★" } else { "☆" }.to_string()).font(type_::LABEL).color(if fav { amber() } else { Color::WHITE.alpha(0.7) })),
+        )
+        .child(hit_area(
+            format!("{key}-star"),
+            if fav { format!("Remove {name} from favorites") } else { format!("Add {name} to favorites") },
+            None,
+            20.0, 20.0, (HIT, HIT),
+            on_star,
+        ));
     col()
         .gap(4.0)
         .w(w)
@@ -535,23 +568,24 @@ fn pictogram_section(s: &App) -> El {
     let none_on = chosen.is_empty();
     tiles = tiles.child(
         el()
-            .key("icon-none")
-            .role("button")
-            .label("Remove all pictograms".to_string())
-            .focusable(true)
             .size(ICON_CHIP, ICON_CHIP)
             .radius(6.0)
             .center()
             .fill(paper)
             .border(if none_on { 2.0 } else { 1.0 }, if none_on { coral() } else { ink().alpha(0.12) })
-            .help("Remove all pictograms")
             // Paper swatch: draw with the paper kit's own ink, which is dark in every palette.
             // `ink()` is white in the default palette and vanished against the cream fill.
             .child(icon(&glyphs::CLOSE, 16.0).color(style::paper_kit().c.text_base))
-            .on_press(|s: &mut App| {
-                s.placements.clear();
-                s.set_icon("");
-            }),
+            .child(hit_area(
+                "icon-none".to_string(),
+                "Remove all pictograms".to_string(),
+                Some("Remove all pictograms".to_string()),
+                ICON_CHIP, ICON_CHIP, (ICON_PITCH, ICON_PITCH),
+                |s: &mut App| {
+                    s.placements.clear();
+                    s.set_icon("");
+                },
+            )),
     );
 
     // The chosen pictogram leads the alphabetical list so its coral border is always on screen.
@@ -566,17 +600,11 @@ fn pictogram_section(s: &App) -> El {
     for name in names {
         let on = chosen == name;
         let mut chip = el()
-            .key(format!("icon-{name}"))
-            .role("button")
-            .label(name.to_string())
-            .focusable(true)
             .size(ICON_CHIP, ICON_CHIP)
             .radius(6.0)
             .center()
             .fill(paper)
-            .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { ink().alpha(0.12) })
-            .help(name)
-            .on_press(move |s: &mut App| s.add_icon(name));
+            .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { ink().alpha(0.12) });
         if let Some(image) = s.icon_thumbs.get(name) {
             // Fit the preview inside a square inset of the paper swatch. Painting the pixels on
             // the chip itself cropped a wide glyph at the swatch's edge; a centred child keeps the
@@ -587,6 +615,13 @@ fn pictogram_section(s: &App) -> El {
                     .pixels_fit(image.pixels(), SurfaceFit::Fit),
             );
         }
+        // The press lives on a transparent overlay, not on the swatch: a 28 pt box covers the
+        // 24 pt chip and meets its neighbours exactly (pitch = chip + gap), so no press is stolen.
+        chip = chip.child(hit_area(
+            format!("icon-{name}"), name.to_string(), Some(name.to_string()),
+            ICON_CHIP, ICON_CHIP, (ICON_PITCH, ICON_PITCH),
+            move |s: &mut App| s.add_icon(name),
+        ));
         tiles = tiles.child(chip);
     }
     // Three lines tall and clipped: `scroll` overflows the row's wrapped lines inside the fixed
@@ -1540,15 +1575,15 @@ fn print_footer(s: &App) -> El {
                     .child(status_pill(s, true))
                     .child(
                         row()
-                            .key(if s.printers_open { "printer-fold-shut" } else { "printer-fold-open" })
-                            .role("button")
-                            .label(caret_label)
-                            .help(caret_label)
-                            .focusable(true)
                             .size(FOLD_W, FOLD_H)
                             .center()
                             .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(dim()).rotate(if s.printers_open { std::f32::consts::PI } else { 0.0 }).a11y_hidden())
-                            .on_press(|s: &mut App| s.toggle_printers()),
+                            .child(hit_area(
+                                if s.printers_open { "printer-fold-shut".to_string() } else { "printer-fold-open".to_string() },
+                                caret_label.to_string(), Some(caret_label.to_string()),
+                                FOLD_W, FOLD_H, (HIT, HIT),
+                                |s: &mut App| s.toggle_printers(),
+                            )),
                     ),
             )
             .child(row().grow(1.0))
@@ -1808,31 +1843,35 @@ fn top_bar(s: &App, _drop_h: Option<f32>, _stage_w: Option<f32>) -> El {
 fn fold_button(closing: bool, w: f32) -> El {
     let say = if closing { "Close the gallery" } else { "Open the gallery" };
     row()
-        .key(if closing { "fold-shut" } else { "fold-open" })
-        .role("button")
-        .label(say)
-        .help(say)
-        .focusable(true)
         .size(w, FOLD_H)
         .center()
         .radius(10.0)
         .fill(panel())
         .border(1.0, Color::WHITE.alpha(0.08))
         .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(dim()).rotate(if closing { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 }).a11y_hidden())
-        .on_press(move |s: &mut App| if closing { s.close_drawer() } else { s.toggle_drawer() })
+        .child(hit_area(
+            if closing { "fold-shut".to_string() } else { "fold-open".to_string() },
+            say.to_string(), Some(say.to_string()),
+            w, FOLD_H, (HIT, HIT),
+            move |s: &mut App| if closing { s.close_drawer() } else { s.toggle_drawer() },
+        ))
 }
 
 fn caret(open: bool, key: &'static str, toggle: impl Fn(&mut App) + 'static) -> El {
     row()
-        .key(key)
-        .role("button")
-        .focusable(true)
-        .label(if open { "Collapse" } else { "Expand" })
         .size(32.0, 26.0)
         .center()
         .radius(8.0)
         .child(icon(&glyphs::CHEVRON_DOWN, 14.0).color(dim()).rotate(if open { std::f32::consts::PI } else { 0.0 }).a11y_hidden())
-        .on_press(move |s: &mut App| toggle(s))
+        // The visual's right edge is the card's inner edge. Passing 28 (not 32) puts the 36 pt
+        // box's offset at −4, right-aligning it with the 32 pt glyph so it stays inside the card.
+        .child(hit_area(
+            key.to_string(),
+            if open { "Collapse" } else { "Expand" }.to_string(),
+            None,
+            28.0, 26.0, (HIT, HIT),
+            move |s: &mut App| toggle(s),
+        ))
 }
 
 fn fold_panel(title: &str, open: bool, key: &'static str, toggle: fn(&mut App), body: El) -> El {
@@ -2269,15 +2308,20 @@ fn palette_chips(s: &App) -> El {
             .radius(5.0)
             .fill(if on { Color::TRANSPARENT } else { style::rgb(p.accent) });
         let chip = col()
-            .key(format!("palette-{}", id.id()))
             .size(22.0, 22.0)
             .radius(11.0)
             .center()
             .fill(style::rgb(p.bg_top))
             .border(if on { 2.0 } else { 1.0 }, if on { ink() } else { Color::WHITE.alpha(0.25) })
-            .help(p.name)
             .child(dot)
-            .on_press(move |s: &mut App| s.set_palette(id));
+            // 22 pt swatch with a 6 pt gap: a 28 pt hit box meets its neighbour exactly, so the
+            // palette row is another honest 28 pt-pitch exception to DESIGN.md's 36 pt rule.
+            .child(hit_area(
+                format!("palette-{}", id.id()),
+                p.name.to_string(), Some(p.name.to_string()),
+                22.0, 22.0, (ICON_PITCH, ICON_PITCH),
+                move |s: &mut App| s.set_palette(id),
+            ));
         r = r.child(chip);
     }
     r
@@ -2420,6 +2464,9 @@ fn title_card(s: &App, fit: f32) -> El {
     // The favourite star only makes sense in Text mode: other modes print a ready-made ticket,
     // there is no theme to favourite there.
     if s.mode == Mode::Text {
+        // No 36 pt overlay here: the Reset button is a child of this same 28 pt row and sits at
+        // [629, 110, 59, 24] while the star is at [616, 114.5, 13, 15]. A centred 36 pt hit box
+        // would span the Reset button and swallow its press. Measured exception, see TP-173 tests.
         head = head.child(
             row()
                 .key("stage-fav")
@@ -3539,9 +3586,13 @@ mod tests {
                 assert!(chip[2] <= viewport[2] + 1.0, "@{width}: chip {key} is wider than the card: {:?}", chip);
                 if intersects(*chip) {
                     visible += 1;
-                    assert!(chip[0] >= viewport[0] - 1.0 && chip[0] + chip[2] <= viewport[0] + viewport[2] + 1.0,
+                    // These keys are the 28 pt hit boxes, centred on the 24 pt swatches: each
+                    // overhangs its swatch by 2 pt into the card's padding. The old ±1 pt bound
+                    // measured the swatch; allow that deliberate overhang plus the same 1 pt slack.
+                    let pad = (ICON_PITCH - ICON_CHIP) * 0.5 + 1.0;
+                    assert!(chip[0] >= viewport[0] - pad && chip[0] + chip[2] <= viewport[0] + viewport[2] + pad,
                         "@{width}: a chip {:?} leaves the picker {:?}", chip, viewport);
-                    assert!(chip[1] >= viewport[1] - 1.0 && chip[1] + chip[3] <= viewport[1] + viewport[3] + 1.0,
+                    assert!(chip[1] >= viewport[1] - pad && chip[1] + chip[3] <= viewport[1] + viewport[3] + pad,
                         "@{width}: a chip {:?} leaves the picker {:?}", chip, viewport);
                 }
             }
@@ -3632,6 +3683,97 @@ mod tests {
     fn center_of(rt: &rune::Runtime<App>, key: &str) -> (f32, f32) {
         let r = rect_of(rt, key);
         (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+    }
+
+    /// Two rectangles are disjoint if either axis has no shared span. A tolerance of half a point
+    /// lets neighbours touch exactly (a grid's pitch equals its hit box) without counting as a
+    /// shared press.
+    fn assert_disjoint(rects: &[[f32; 4]], what: &str) {
+        for (i, a) in rects.iter().enumerate() {
+            for (j, b) in rects.iter().enumerate().skip(i + 1) {
+                let x = (a[0].max(b[0])).min((a[0] + a[2]).min(b[0] + b[2])) - a[0].max(b[0]);
+                let y = (a[1].max(b[1])).min((a[1] + a[3]).min(b[1] + b[3])) - a[1].max(b[1]);
+                assert!(x <= 0.5 || y <= 0.5, "{what}: hit boxes {i} {:?} and {j} {:?} overlap", a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_hit_targets_are_at_least_36_points() {
+        // DESIGN.md's rule: an isolated control's invisible overlay is HIT×HIT even when the
+        // glyph it covers is smaller. The visual keeps its old size — only the press box grows.
+        let text = picked_scene(scene_text);
+        for key in ["fold-open", "printer-fold-open", "right-caret-theme", "right-caret-print", "right-caret-app"] {
+            let r = rect_of(&text, key);
+            assert!(r[2] >= HIT && r[3] >= HIT, "{key} hit box is {:?}, expected ≥{HIT}×{HIT}", r);
+        }
+        let gallery = picked_scene(|s: &mut App| { s.drawer_open = true; });
+        let star = rect_of(&gallery, "theme-plain-star");
+        assert!(star[2] >= HIT && star[3] >= HIT, "the gallery star's hit box is {:?}", star);
+        let shut = rect_of(&gallery, "fold-shut");
+        assert!(shut[2] >= HIT && shut[3] >= HIT, "fold-shut's hit box is {:?}", shut);
+        let printers = picked_scene(|s: &mut App| { s.printers_open = true; });
+        let printers_shut = rect_of(&printers, "printer-fold-shut");
+        assert!(printers_shut[2] >= HIT && printers_shut[3] >= HIT, "printer-fold-shut's hit box is {:?}", printers_shut);
+    }
+
+    #[test]
+    fn stage_fav_is_the_documented_36pt_exception() {
+        // Its row also holds Reset, measured at [629, 110, 59, 24] beside the star at
+        // [616, 114.5, 13, 15]. A centred 36 pt box spans the Reset button and steals its press,
+        // so this one control keeps its 28 pt visual box. Every other isolated control is ≥36.
+        let rt = picked_scene(scene_text);
+        let fav = rect_of(&rt, "stage-fav");
+        assert!((fav[2] - 28.0).abs() <= 0.5 && (fav[3] - 28.0).abs() <= 0.5,
+            "stage-fav must stay 28 pt to leave Reset clickable, got {:?}", fav);
+    }
+
+    #[test]
+    fn tight_grid_hit_boxes_keep_their_pitch_without_overlap() {
+        // Picker: a 28 pt overlay on each 24 pt swatch, gap 4 pt → neighbours meet, never share a
+        // press. Forcing HIT here would overlap and make one chip swallow the next one's click.
+        let rt = picked_scene(scene_receipt_icon);
+        let mut chips: Vec<[f32; 4]> = rt.elements().into_iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("icon-") && !k.starts_with("icon-handle-")))
+            .map(|e| e.rect).collect();
+        assert_eq!(chips.len(), render::svg::ICONS.len() + 1, "one hit box per picker chip");
+        for r in &chips {
+            assert!((r[2] - ICON_PITCH).abs() <= 0.5 && (r[3] - ICON_PITCH).abs() <= 0.5,
+                "a picker hit box is {:?}, expected {ICON_PITCH}×{ICON_PITCH}", r);
+        }
+        assert_disjoint(&chips, "picker");
+
+        // Palette: 22 pt chip + 6 pt gap = the same 28 pt pitch, same honest exception.
+        let app = picked_scene(|s: &mut App| { s.drawer_open = false; s.right_open = Some(RightSection::App); });
+        let mut palettes: Vec<[f32; 4]> = app.elements().into_iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("palette-") && !k.starts_with("palette-dot-")))
+            .map(|e| e.rect).collect();
+        assert_eq!(palettes.len(), style::PaletteId::ALL.len(), "one hit box per palette");
+        for r in &palettes {
+            assert!((r[2] - ICON_PITCH).abs() <= 0.5 && (r[3] - ICON_PITCH).abs() <= 0.5,
+                "a palette hit box is {:?}, expected {ICON_PITCH}×{ICON_PITCH}", r);
+        }
+        assert_disjoint(&palettes, "palette");
+
+        // The one-line strips (placed-icon crosses, preset crosses) stay one chip tall (24 pt);
+        // their compact crosses are legal exceptions, never widened into overlapping boxes.
+        for r in app.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("placed-icon-close-"))).map(|e| e.rect) {
+            assert!(r[2] <= ICON_CHIP && r[3] <= ICON_CHIP, "a placed-icon cross grew past its strip: {:?}", r);
+        }
+    }
+
+    #[test]
+    fn clicking_a_pictogram_overlay_calls_add_icon() {
+        let mut rt = picked_scene(scene_picker);
+        assert!(rt.state.placements.is_empty(), "the picker scene starts with no pictogram");
+        let at = center_of(&rt, "icon-heart-fill");
+        // The topmost element at the chip's centre is the transparent overlay, not the swatch.
+        let picked = rt.element_at(at.0, at.1).expect("nothing pickable at the chip centre");
+        assert_eq!(picked.key(), Some("icon-heart-fill"), "the overlay must take the press, got {:?}", picked.key());
+        assert!((rect_of(&rt, "icon-heart-fill")[2] - ICON_PITCH).abs() <= 0.5, "the press target is the 28 pt overlay");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.placements.len(), 1, "one click through the overlay pinned one pictogram");
+        assert_eq!(rt.state.placements[0].name, "heart-fill", "the overlay called add_icon with the chip's name");
     }
 
     /// Drive a real headless click. Press and release are separate pointer events with a frame
