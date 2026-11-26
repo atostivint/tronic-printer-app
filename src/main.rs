@@ -27,6 +27,8 @@ mod update;
 mod version;
 mod voice;
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use rune::{AppSpec, ImageCache, KeyEvent, Tx, Waker};
@@ -47,18 +49,65 @@ fn arg_after(flag: &str) -> Option<String> {
     None
 }
 
+/// The moment `main` started, for dating startup phases that no `Instant` in `setup` can see
+/// (the window and GPU coming up happens inside Rune, before `setup` runs).
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+/// The text `profile` prints, as a pure function so the format is tested without stderr.
+fn profile_line(phase: &str, ms: f64) -> String {
+    format!("tp-profile: {phase}: {ms:.0} ms")
+}
+
+/// One startup timing line, and only when `TP_PROFILE` is set: a normal run writes nothing.
+/// `started` is the `Instant` the phase was entered at, so a phase costs no measurable time when
+/// the variable is unset, beyond the `Instant::now()` that marks it. Rune writes its own
+/// `rune:` line, which covers its window and GPU work either way.
+fn profile(phase: &str, started: Instant) {
+    if std::env::var_os("TP_PROFILE").is_some() {
+        eprintln!("{}", profile_line(phase, started.elapsed().as_secs_f64() * 1000.0));
+    }
+}
+
+/// Same line, dated from `main`'s start rather than from the phase's own entry: for the first
+/// poll, which says how long the window took to ask for its first frame.
+fn profile_from_start(phase: &str) {
+    if let Some(start) = PROCESS_START.get() {
+        profile(phase, *start);
+    }
+}
+
+/// Set by the first poll, so the first-poll line is written once whatever `clock` is: a real
+/// window's first poll does not come with `clock == 0.0` (Rune's clock has already stepped).
+static FIRST_POLL: AtomicBool = AtomicBool::new(false);
+
+fn note_first_poll() {
+    if FIRST_POLL.swap(true, Ordering::Relaxed) == false {
+        profile_from_start("first-poll");
+    }
+}
+
 fn setup(s: &mut App, waker: Waker) {
+    // Marked once, then re-marked before each phase: with `TP_PROFILE` unset this is all the
+    // instrumentation costs.
+    let mut t = Instant::now();
     let images = ImageCache::new(waker.clone());
     s.logo = Some(images.load(&include_bytes!("../assets/logo-96.png")[..]));
     // The printer bodies are drawn as SVGs, rasterized sharp for high-DPI screens.
     s.printer_art = Some(images.svg(&include_bytes!("../assets/printer.svg")[..], 600.0, 3.0));
     s.printer_art_label = Some(images.svg(&include_bytes!("../assets/label-printer.svg")[..], 600.0, 3.0));
     s.images = Some(images);
+    profile("art", t);
+    t = Instant::now();
     s.reload_themes();
-    // A snapshot draws one frame, so it needs every theme's picture now.
+    profile("themes", t);
+    // A snapshot draws one frame, so it needs every theme's picture now. A real window leaves
+    // them to `tick_theme_thumbs`, which spreads the 93 of them over the first frames.
     if rune::is_headless() {
+        t = Instant::now();
         s.make_theme_thumbs(true);
+        profile("thumbs", t);
     }
+    t = Instant::now();
     let review = std::env::args().any(|a| a == "--review");
     let headless = std::env::args().any(|a| a.starts_with("--snap") || a.starts_with("--tree"));
     // `--print-label` is a QA flag that arms a real print: it has no meaning in review mode.
@@ -116,6 +165,8 @@ fn setup(s: &mut App, waker: Waker) {
             s.update_rx = Some(update::spawn(waker));
         }
     }
+    profile("settings", t);
+    t = Instant::now();
     // For snapshots (and tries): `TRONIC_PALETTE=matrix` wears that palette whatever was saved.
     if let Some(id) = std::env::var("TRONIC_PALETTE").ok().and_then(|v| style::PaletteId::from_id(&v)) {
         s.palette = id;
@@ -127,6 +178,7 @@ fn setup(s: &mut App, waker: Waker) {
         s.palette = id;
         style::set_palette(id);
     }
+    profile("palette", t);
     // QA/dev flag (`--print-label`): arm a single automatic label print once the label printer
     // connects. Not for normal use.
     if print_label_once {
@@ -150,14 +202,19 @@ fn setup(s: &mut App, waker: Waker) {
             s.startup_chooser();
         }
     }
+    // The chooser and the `--print-label` arming above ran since the palette mark was taken.
+    t = Instant::now();
     // The frame thread paints the palette it finds when the window appears; this covers a frame
     // that already existed while the saved palette, `TRONIC_PALETTE` or `--palette` overrode it.
     chrome::repaint();
     // The notification-area icon: the printer's state at a glance, and a click that brings the
     // window back. A headless snapshot has no window to come back to, and no notification area.
     if !rune::is_headless() {
+        let tray_at = Instant::now();
         tray::start(TITLE, &tray_status(s));
+        profile("tray", tray_at);
     }
+    profile("setup-done", *PROCESS_START.get().unwrap_or(&t));
 }
 
 /// The Konami code, typed anywhere a text field does not have the keys.
@@ -195,6 +252,9 @@ fn tray_status(s: &App) -> String {
 }
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    // Once per process, at the first poll whatever its clock: how long from `main` to the window
+    // asking for its first frame.
+    note_first_poll();
     s.clock = clock;
     if s.wake_pending.is_some_and(|d| d <= clock) {
         s.wake_pending = None;
@@ -596,6 +656,7 @@ fn scene_terminal(s: &mut App) {
 }
 
 fn main() {
+    let _ = PROCESS_START.set(Instant::now());
     // Only a real window has a frame to paint; headless snapshots skip it.
     if !std::env::args().any(|a| a.starts_with("--snap") || a.starts_with("--tree")) {
         chrome::dress_when_ready(TITLE);
@@ -614,8 +675,22 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{scene_label_online, tray_status};
+    use super::{profile_line, scene_label_online, tray_status};
     use crate::app::{App, Link};
+
+    #[test]
+    fn the_profiler_writes_one_line_of_whole_milliseconds() {
+        // The line is `tp-profile: <phase>: <ms> ms`, a whole number of milliseconds, so a run can
+        // be read with a grep and the numbers compared between passes.
+        assert_eq!(profile_line("art", 0.0), "tp-profile: art: 0 ms");
+        assert_eq!(profile_line("themes", 1.4), "tp-profile: themes: 1 ms");
+        assert_eq!(profile_line("first-poll", 1165.0), "tp-profile: first-poll: 1165 ms");
+        assert_eq!(profile_line("setup-done", 79.6), "tp-profile: setup-done: 80 ms", "rounded, not truncated");
+        // Whole milliseconds, so the decimal point never appears between the phase and `ms`.
+        let line = profile_line("thumbs", 3540.9);
+        assert_eq!(line.matches(':').count(), 2, "{line}");
+        assert!(line.ends_with(" ms") && !line.contains('.'), "{line}");
+    }
 
     #[test]
     fn the_tray_says_offline_plainly_and_the_battery_when_connected() {

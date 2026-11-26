@@ -44,3 +44,6 @@ winresource = "0.1"
 
 [profile.release]
 lto = "thin"
+# One unit of codegen per crate: the whole-crate view lets the optimizer inline across functions
+# that parallel units would have kept separate. The build is slower, the binary smaller.
+codegen-units = 1
