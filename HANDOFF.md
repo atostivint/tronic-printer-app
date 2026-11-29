@@ -1,4 +1,4 @@
-# Handoff (état au 2026-11-29, après les correctifs de machines à états TP-198)
+# Handoff (état au 2026-11-29, après les quatre nouveaux stickers TP-199)
 
 Lis `AGENTS.md` d'abord (règles, build, carte du code). Ce fichier est l'état des travaux et le backlog.
 Mets-le à jour quand tu finis quelque chose ; reste court et vrai.
@@ -6,14 +6,16 @@ Mets-le à jour quand tu finis quelque chose ; reste court et vrai.
   objections concrètes, et ce qui te ferait changer d'avis — pas seulement une description.
 
 ## État du dépôt
-- Branche `feat/fx-revamp`, HEAD `b626db5` (« make the printer-kind realignment assertion discriminating »).
-- Tests : **531 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`), suite verte.
+- Branche `feat/fx-revamp`, HEAD `c461c0c` (« Add four printable sticker designs drawn by Gemini 4 Argon »).
+- Tests : **532 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`), suite verte.
 - Rien n'est poussé. Build depuis PowerShell via `.\tools\build.ps1`, ton propre `CARGO_TARGET_DIR`, un seul à la fois.
-- La copie QA date de `#224` (`b4d6fa5`) : elle **ne contient pas** les quatre commits ci-dessous. Recontruire
-  avec `.\tools\qa.ps1` avant toute revue. **Rien n'a été vu à l'écran par l'utilisateur.**
+- Copie QA reconstruite `#232` : elle contient `c461c0c` et les correctifs de machines à états.
+  **Rien n'a été vu à l'écran par l'utilisateur.**
 - Workers sur `opencode-go/hy4-flash-free` ; modèles locaux `bc250` éteints à la demande de l'utilisateur.
 
 ### Commits récents (plus récent d'abord)
+- `c461c0c` — quatre étiquettes dessinées par Gemini 4 Argon ; BUILTIN 67, dont 22 étiquettes. Détail ci-dessous.
+- `314204b` — rafraîchissement du handoff après les correctifs de machines à états.
 - `b626db5` — test de réalignement rendu discriminatoire (il échoue si `fda19df` est retiré).
 - `3f7fe3c` — BLE : lien vidé avant `Disconnected` (un seul événement, état cohérent) ; plus de repli auto
   sur Label ; `best_pocket_index` `max_by` → `min_by` car le comparateur trie `strongest-first` —
@@ -24,8 +26,21 @@ Mets-le à jour quand tu finis quelque chose ; reste court et vrai.
 - `083e5d5` — refresh handoff après les lots performance et structure.
 - `b4d6fa5` — timings `TP_PROFILE` optionnels + `codegen-units = 1` en release (exe −8,1 %).
 
-Les quatre premiers viennent de l'inventaire des machines à états (TP-193 : 21 machines, principalement
+Les quatre commits de machines à états viennent de l'inventaire TP-193 (21 machines, principalement
 implicites). **Revus l'un après l'autre, sans must-fix.** Aucune vérification matérielle BLE.
+
+### Quatre nouveaux stickers (`c461c0c`, 29 nov.)
+- Dessins de Gemini 4 Argon : `label-spice` (Spice jar, CUMIN), `label-cable` (Cable flag, ROUTER),
+  `label-luggage` (Luggage tag, PAR), `label-meeting` (Appointment, TUE 14:30). SVG dans
+  `assets/labels/{spice,cable,luggage,meeting}.svg`, intégrés dans `theme.rs` (BUILTIN **67**, champs,
+  sample, golden), `jobspec.rs` et `svg.rs`. **22 thèmes étiquette** au total (18 avant).
+- Règles tenues : 240 × 112 points, grande ligne 40–52, au plus une légende 20, marge 8, trait ≥ 3,
+  une seule décoration ; `data-fit` vérifié par la hauteur d'encre de la ligne seule. Le test générique
+  `long_big_lines_shrink_before_touching_the_box` couvre maintenant les quatre avec de vrais mots longs.
+- Planches-contact relues en 1× et 2× (`target/sticker-sheets2/labels-sheet.png`, `-1x.png`) : les
+  quatre sont lisibles, sans chevauchement ni coupure. Checklist dans `run\QA.md` (build `#232`).
+- **Non vérifié** : impression physique ; sélection des thèmes à l'écran par l'utilisateur. Pas de capture
+  UI pour eux : les étiquettes n'ont pas de scène de snapshot dédiée (comme les 18 précédentes).
 
 ## Ce qui marche (vérifié par snapshots et tests)
 - Barre haute : marque + sélecteur d'appareil. Galerie repliable à gauche (rail 64 pt, quatre tuiles + caret,
@@ -39,10 +54,10 @@ implicites). **Revus l'un après l'autre, sans must-fix.** Aucune vérification 
 - Le ticket est le formulaire : champs de thème dans `App::theme_edits`, tapés sur le papier (`App::edit_for`) ;
   pas de champs latéraux dupliqués. Une impression = un état `Printing` avec garde-fou ; `JobKind`,
   `MAX_CM` / `MAX_COPIES` dans `jobs.rs` (5 copies max).
-- 43 thèmes intégrés dont `greentext` et `banner`. Billets de train : `operator`, `train`, `price`, `class`
+- 67 thèmes intégrés dont `greentext` et `banner`. Billets de train : `operator`, `train`, `price`, `class`
   (`MAX_FIELDS = 8`), chacun avec une région writable et un fallback généré ; même texte = même ticket (`Ctx::seed`).
 - Billets longs mis à l'échelle ; fantôme à côté de l'imprimante ; cliquer une partie pour écrire ramène le ticket à 100 %.
-- Étiquettes : 30 × 14 mm sur page 240 × 112 points lue couchée (1 point = 0,125 mm), 17 modèles dans
+- Étiquettes : 30 × 14 mm sur page 240 × 112 points lue couchée (1 point = 0,125 mm), 22 modèles dans
   `assets/labels/`, grande ligne 40–52, légende 20, traits 3 points, marges 8. `render_svg` (`src/render/svg.rs`)
   lit `data-fit` et descend la police (1.0 → 0.72, plancher 22) jusqu'à ce que l'encre quitte la boîte.
   Planches : `THEME_SHEETS=dir` + `cargo test label_sheets -- --ignored` (args en tableau sous PowerShell).
@@ -78,7 +93,7 @@ implicites). **Revus l'un après l'autre, sans must-fix.** Aucune vérification 
 
 ## Structure (plans Mistral Large 4 + GLM 5.3, exécution DeepSeek Flash)
 - Lots 1 et 2 : tests de `app.rs` → `src/app/tests.rs`, de `ui/mod.rs` → `src/ui/tests.rs` (`6fe8eef`, `c03f7dd`),
-  déplacements **mot pour mot**, aucune logique changée ; 531 tests aujourd'hui.
+  déplacements **mot pour mot**, aucune logique changée ; 532 tests aujourd'hui.
 - Lot 3 (scènes) **abandonné** : aucune autre découpe décidée.
 
 ## Revue UI : trois avis + clic réel cua-driver (21 nov.)
@@ -88,11 +103,12 @@ implicites). **Revus l'un après l'autre, sans must-fix.** Aucune vérification 
   Vrais défauts corrigés (`f945d19`) et faux positifs rejetés. Aucun correctif de scène lancé (accord requis).
 
 ### Tests
-- `.\tools\build.ps1 test` : **531 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`). Tests UI avec le
+- `.\tools\build.ps1 test` : **532 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`). Tests UI avec le
   vrai hit-test `Runtime::element_at` et les `pointer_*` réels. Limites : pas de pixels ni d'impression physique.
 
 ## Ce qui reste
 - **Rien n'a été vu à l'écran par l'utilisateur** : tout vient de snapshots et de clics d'agents.
+- Quatre nouveaux stickers (`c461c0c`) : non imprimés, non choisis à l'écran par l'utilisateur.
 - Machines à états / duplications à trancher : `review_mode` (App + global `settings::REVIEW_MODE` + texte) et
   palette (`PaletteId` + `AtomicU8` + `App.palette`) — cohérentes mais redondantes ; `jobs.rs` a encore sa
   propre garde Label.
