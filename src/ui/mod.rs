@@ -353,6 +353,8 @@ const PIC_H: f32 = 92.0;
 /// The name under a tile: small, over two lines at most. A file name has no spaces to break on,
 /// so it wraps anywhere rather than losing its end to an ellipsis on a single line.
 const TILE_NAME: rune::TextStyle = rune::TextStyle::new(11.0, 500.0).lh(14.0);
+/// The picked tile's name: the same face at weight 600, so selection is not colour alone.
+const TILE_NAME_PICKED: rune::TextStyle = rune::TextStyle { weight: 600.0, ..TILE_NAME };
 
 /// What both pickers show for one choice: its picture in a box (lit coral when picked), a star in
 /// the corner to favorite it, and its name underneath. `picture` is the box itself, already set up
@@ -378,11 +380,25 @@ fn pick_tile(w: f32, h: f32, key: &str, name: &str, picked: bool, fav: bool, pic
             20.0, 20.0, (HIT, HIT),
             on_star,
         ));
+    let mut frame = col().w(w).h(h).child(picture).child(star);
+    if picked {
+        // A 2 pt rule under the picture: the same coral as the border, and a shape the
+        // headless tree can measure, so the picked tile carries more than an ink change.
+        frame = frame.child(
+            el()
+                .key(format!("{key}-picked"))
+                .absolute(0.0, h - 2.0)
+                .size(w, 2.0)
+                .radius(1.0)
+                .fill(coral())
+                .a11y_hidden(),
+        );
+    }
     col()
         .gap(4.0)
         .w(w)
-        .child(col().w(w).h(h).child(picture).child(star))
-        .child(text(name.to_string()).font(TILE_NAME).color(if picked { ink() } else { dim() }).wrap_anywhere().max_lines(2).w_full())
+        .child(frame)
+        .child(text(name.to_string()).font(if picked { TILE_NAME_PICKED } else { TILE_NAME }).color(if picked { ink() } else { dim() }).wrap_anywhere().max_lines(2).w_full())
 }
 
 /// Whether `family` has a theme in `themes` (the gallery's list for one printer).
@@ -398,8 +414,8 @@ fn family_is_shown(themes: &[Theme], family: Family, target: render::Target) -> 
 }
 
 /// One tile of the theme gallery: the ticket's small picture in a box, lit coral when picked,
-/// with its star in the corner and its drag toward the printer. `scope` keeps the keys apart
-/// when a starred theme shows up twice (in Favorites and its family).
+/// with its star in the corner and its drag toward the printer. The gallery's filter draws a
+/// starred theme only once, and `scope` keeps Favorites keys apart from family keys.
 fn theme_tile(s: &App, theme: Theme, scope: &str) -> El {
     let picked = s.theme == theme;
     let dragging = s.drag.as_ref().is_some_and(|d| d.theme == Some(theme) && d.travel >= crate::app::DRAG_MIN);
@@ -409,6 +425,7 @@ fn theme_tile(s: &App, theme: Theme, scope: &str) -> El {
         .role("button")
         .label(theme.name().to_string())
         .focusable(true)
+        .focus_selected(picked)
         .size(THEME_W, THEME_H)
         .radius(10.0)
         .fill(Color::BLACK.alpha(0.35))
@@ -443,6 +460,10 @@ fn theme_gallery(s: &App) -> El {
     }
     let mut grid = col().w_full().gap(12.0);
     let favorites: Vec<Theme> = s.favorite_themes().into_iter().filter(|t| t.target() == target).collect();
+    // A starred ticket lives in Favorites only: drawing it again under its family gave the same
+    // theme two tiles and two stars. Compare ids, not Theme values: a reloaded custom theme can
+    // have a different index while its saved favourite id is unchanged.
+    let favorite_ids: std::collections::HashSet<&str> = favorites.iter().map(|t| t.id()).collect();
     if !favorites.is_empty() {
         let mut tiles = row().w_full().flex_wrap().gap(10.0);
         for theme in &favorites {
@@ -450,22 +471,26 @@ fn theme_gallery(s: &App) -> El {
         }
         grid = grid.child(text("★  Favorites".to_string()).font(type_::LABEL).color(amber())).child(tiles);
     }
-    // The plain ticket leads the first group instead of taking a row of its own.
-    let mut plain_left = available.contains(&Theme::Plain);
+    // Plain has no family: it leads the gallery under its own short caption, instead of being
+    // fused into a group's header (a group emptied by favorites would say "Plain · Shops" over
+    // nothing but Plain). A starred Plain is already above and is not drawn twice here.
+    if available.contains(&Theme::Plain) && !favorite_ids.contains(Theme::Plain.id()) {
+        let tiles = row().w_full().flex_wrap().gap(10.0).child(theme_tile(s, Theme::Plain, ""));
+        grid = grid.child(text("Plain".to_string()).font(type_::LABEL).color(dim())).child(tiles);
+    }
     for family in Family::ALL {
-        // A family with nothing for this printer keeps no header: a label printer was being shown
-        // every empty pocket group, and the roll printer a "Labels" one.
-        if !family_is_shown(&available, family, target) {
+        let themes: Vec<Theme> = available.iter().copied()
+            .filter(|t| t.family() == Some(family))
+            .filter(|t| !favorite_ids.contains(t.id()))
+            .collect();
+        // A family with nothing left for this printer keeps no header: a label printer was being
+        // shown every empty pocket group, and the roll printer a "Labels" one. The check runs on
+        // the filtered list, so favouriting a whole group no longer leaves an empty caption.
+        if !family_is_shown(&themes, family, target) {
             continue;
         }
-        let themes: Vec<Theme> = available.iter().copied().filter(|t| t.family() == Some(family)).collect();
         let mut tiles = row().w_full().flex_wrap().gap(10.0);
-        let mut label = family.label().to_string();
-        if plain_left {
-            tiles = tiles.child(theme_tile(s, Theme::Plain, ""));
-            label = format!("Plain  ·  {label}");
-            plain_left = false;
-        }
+        let label = family.label().to_string();
         for theme in &themes {
             tiles = tiles.child(theme_tile(s, *theme, ""));
         }

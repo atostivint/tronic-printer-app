@@ -132,12 +132,12 @@ impl Family {
 
     pub fn label(self) -> &'static str {
         match self {
-            Family::Shop => "Shop & diner",
-            Family::Travel => "Travel tickets",
-            Family::OldWorld => "Parchment & old world",
-            Family::Papers => "Fun official papers",
-            Family::Forms => "Silly forms",
-            Family::Retro => "Techy & retro",
+            Family::Shop => "Shops",
+            Family::Travel => "Travel",
+            Family::OldWorld => "Old world",
+            Family::Papers => "Papers",
+            Family::Forms => "Forms",
+            Family::Retro => "Retro",
             Family::Labels => "Labels",
             Family::Mine => "My themes",
         }
@@ -161,23 +161,23 @@ const fn f(key: &'static str, label: &'static str, hint: &'static str) -> Field 
 pub enum Theme {
     #[default]
     Plain,
-    // Shop & diner
+    // Shops
     Receipt,
     Diner,
     Pharmacy,
     Coupon,
     Fine,
-    // Parchment & old world
+    // Old world
     Parchment,
     Decree,
     Wanted,
     Treasure,
-    // Travel tickets
+    // Travel
     Boarding,
     Flight,
     TrainOld,
     Train,
-    // Fun official papers
+    // Papers
     Movie,
     Fortune,
     Diploma,
@@ -190,7 +190,7 @@ pub enum Theme {
     Tweet,
     Banner,
     Greentext,
-    // Techy & retro
+    // Retro
     Terminal,
     DotMatrix,
     Label,
@@ -198,7 +198,7 @@ pub enum Theme {
     PunchCard,
     Poster,
     Codes,
-    // Silly forms
+    // Forms
     WhileOut,
     Permission,
     Incident,

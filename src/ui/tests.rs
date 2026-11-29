@@ -1880,3 +1880,71 @@ fn review_banner_reason_uses_ink_and_a_real_error_stays_red() {
     let brightness = |c: Color| c.r + c.g + c.b;
     assert!(brightness(review_reason) > brightness(fault_red.alpha(0.85)), "the review line is the brighter one");
 }
+
+// ---- TP-204 lot A: the ticket picker --------------------------------------
+//
+// These read the real headless element tree: a favourite must be one tile, the family captions
+// must be the short ones, and the chosen tile must say so beyond a change of ink.
+
+#[test]
+fn a_favourite_ticket_is_drawn_once_in_the_gallery() {
+    fn scene(s: &mut App) {
+        s.drawer_open = true;
+        s.fav_themes = vec!["receipt".into(), "plain".into(), "diner".into()];
+    }
+    let rt = picked_scene(scene);
+    let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    for id in ["receipt", "plain", "diner"] {
+        let fav = format!("fav-theme-{id}");
+        let family = format!("theme-{id}");
+        assert_eq!(keys.iter().filter(|k| k.as_str() == fav).count(), 1, "{id}: not exactly one Favorites tile");
+        assert!(!keys.contains(&family), "{id}: also drawn under its family");
+        assert!(keys.contains(&format!("{fav}-star")), "{id}: lost its star");
+    }
+    // De-duplication removed no other theme: every remaining tile keeps the key scheme and the
+    // star hit area the press handler is attached to.
+    let tiles: Vec<&String> = keys.iter()
+        .filter(|k| (k.starts_with("theme-") || k.starts_with("fav-theme-")) && !k.ends_with("-star") && !k.ends_with("-picked"))
+        .collect();
+    assert!(!tiles.is_empty(), "the gallery drew no theme tiles");
+    for key in tiles {
+        assert!(keys.contains(&format!("{key}-star")), "{key}: no star hit area");
+    }
+    assert!(keys.iter().any(|k| k == "theme-pharmacy"), "a non-favourite theme lost its tile");
+    assert!(has_text(&rt, "★  Favorites"), "the Favorites header is gone");
+}
+
+#[test]
+fn the_gallery_uses_the_short_family_captions() {
+    let rt = picked_scene(|s: &mut App| s.drawer_open = true);
+    let texts: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
+    for caption in ["Plain", "Shops", "Travel", "Old world", "Papers", "Forms", "Retro", "My themes"] {
+        assert!(texts.iter().any(|t| t == caption), "no {caption:?} caption in the gallery");
+    }
+    for old in ["Shop & diner", "Travel tickets", "Parchment & old world", "Fun official papers", "Silly forms", "Techy & retro", "Plain  ·  Shop & diner"] {
+        assert!(!texts.iter().any(|t| t.contains(old)), "the old caption {old:?} is still drawn");
+    }
+}
+
+#[test]
+fn the_picked_ticket_tile_says_so_and_wears_the_two_point_rule() {
+    fn scene(s: &mut App) {
+        s.drawer_open = true;
+        s.set_theme(render::Theme::Receipt);
+    }
+    let rt = picked_scene(scene);
+    let els = rt.elements();
+    let by_key = |key: &str| els.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("no element keyed {key} in the headless tree"));
+    let picked = by_key("theme-receipt");
+    let other = by_key("theme-diner");
+    assert_eq!(picked.label.as_deref(), Some("Receipt"), "the tile lost its accessible name");
+    assert!(picked.item_selected, "the chosen tile is not exposed as selected");
+    assert!(!other.item_selected, "an unchosen tile claims to be selected");
+
+    let rule = by_key("theme-receipt-picked");
+    assert!((rule.rect[3] - 2.0).abs() < 0.1, "the rule is {} pt tall", rule.rect[3]);
+    assert!((rule.rect[2] - THEME_W).abs() < 1.0, "the rule is not as wide as the tile: {:?}", rule.rect);
+    assert_eq!(rule.fill, coral(), "the rule is not the accent's coral");
+    assert!(!els.iter().any(|e| e.key.as_deref() == Some("theme-diner-picked")), "an unchosen tile drew the rule");
+}
