@@ -27,7 +27,7 @@ pub struct PrinterInfo {
 
 pub enum Cmd {
     /// Connect to the printer the user picked, by the name discovery gave it; `None` keeps the
-    /// automatic choice (the strongest Pocket, else the strongest printer found).
+    /// automatic choice (the strongest Pocket only; with no Pocket found, no auto-connect).
     Connect(Option<String>),
     Disconnect,
     /// Ask the printer for its model, firmware, battery and paper status again.
@@ -108,6 +108,8 @@ enum Transport {
     Btleplug { peripheral: Peripheral, write: Characteristic },
     #[cfg(target_os = "linux")]
     RawAtt(raw_att::Conn),
+    #[cfg(test)]
+    Test,
 }
 
 struct Link {
@@ -151,8 +153,24 @@ impl Worker {
                         self.refresh_info().await;
                     }
                 }
+                // A notification reader ends when the printer is gone, even if the OS still holds
+                // a handle. The worker owns the link (and its credits), so it must clear them
+                // before the app is told; a reader cannot do that from its own task.
+                _ = async {
+                    match self.link.as_mut() {
+                        Some(link) => { let _ = (&mut link.reader).await; }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => self.reader_ended().await,
             }
         }
+    }
+
+    /// The reader task has finished: the link is dead, so drop it and everything it carries
+    /// (credits, replies, reader) before reporting the disconnection to the app.
+    async fn reader_ended(&mut self) {
+        self.drop_link().await;
+        self.emit(Event::Disconnected);
     }
 
     /// The stand-in printer (see [`spawn`]): connects after a moment, reports a battery and "prints"
@@ -250,6 +268,8 @@ impl Worker {
                 }
                 #[cfg(target_os = "linux")]
                 Transport::RawAtt(_) => {}
+                #[cfg(test)]
+                Transport::Test => {}
             }
         }
     }
@@ -402,8 +422,8 @@ impl Worker {
                             }
                         }
                     }
-                    let _ = events.send(Event::Disconnected);
-                    waker();
+                    // The worker detects this task ending and drops the link before emitting
+                    // Disconnected; emitting here would leave its state live (and duplicate the event).
                 })
             };
             Ok((write, credits, replies, reader))
@@ -475,6 +495,8 @@ impl Worker {
             Transport::Btleplug { peripheral, .. } => peripheral.is_connected().await.unwrap_or(false),
             #[cfg(target_os = "linux")]
             Transport::RawAtt(_) => true,
+            #[cfg(test)]
+            Transport::Test => true,
         };
         if !connected {
             return Err("the printer disconnected".into());
@@ -546,6 +568,8 @@ async fn write_packet(link: &Link, packet: &[u8], credit_wait: Duration) -> Resu
             .map_err(|e| format!("write failed: {e}")),
         #[cfg(target_os = "linux")]
         Transport::RawAtt(conn) => conn.write_no_rsp(packet),
+        #[cfg(test)]
+        Transport::Test => Ok(()),
     }
 }
 
@@ -983,8 +1007,7 @@ mod raw_att {
                 }
             }
         }
-        let _ = events.send(Event::Disconnected);
-        waker();
+        // Same as the btleplug reader: the worker drops the link first, then reports the end.
     }
 }
 
@@ -1047,19 +1070,19 @@ pub fn best_pocket_index(found: &[PrinterInfo]) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, p)| p.kind == Kind::Pocket)
-        .max_by(|(_, a), (_, b)| cmp_rssi(a.rssi, b.rssi))
+        // cmp_rssi sorts strongest first, so the strongest Pocket is the minimum of that order.
+        .min_by(|(_, a), (_, b)| cmp_rssi(a.rssi, b.rssi))
         .map(|(i, _)| i)
 }
 
 /// The printer to connect to: the one the user picked by name, or the strongest Pocket.
 /// `None` when the picked name is not in the scan: the caller says "not found" and never falls
-/// back to another printer. With no pick, the strongest Pocket wins; when the scan holds none, the
-/// strongest entry of the list (strongest first) takes over, so a fresh install still reaches for
-/// the printer it found instead of giving up on the auto-connect.
+/// back to another printer. With no pick, only a Pocket is chosen; a Label found alone must stay
+/// in the list for the user to pick explicitly, never become an automatic connection.
 pub fn pick_target(found: &[PrinterInfo], wanted: Option<&str>) -> Option<usize> {
     match wanted {
         Some(name) => found.iter().position(|p| p.name == name),
-        None => best_pocket_index(found).or_else(|| (!found.is_empty()).then_some(0)),
+        None => best_pocket_index(found),
     }
 }
 
@@ -1090,8 +1113,64 @@ fn closer(candidate: Option<i16>, current: Option<i16>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, PrinterInfo, best_pocket_index, closer, pick_target, sort_printers};
+    use super::{
+        Arc, Cmd, Duration, Event, Kind, Link, PrinterInfo, Receiver, Semaphore, Transport, Worker,
+        best_pocket_index, channel, closer, pick_target, sort_printers, unbounded_channel,
+    };
     use crate::protocol;
+
+    /// A worker without Bluetooth hardware: the transport and the reader are no-ops, so the link
+    /// state machine can be exercised on its own.
+    fn worker_with_reader(reader: tokio::task::JoinHandle<()>) -> (Worker, Receiver<Event>) {
+        let (events, received) = channel();
+        let worker = Worker {
+            events,
+            waker: Arc::new(|| {}),
+            link: Some(Link {
+                transport: Transport::Test,
+                credits: Arc::new(Semaphore::new(0)),
+                replies: unbounded_channel().1,
+                reader,
+            }),
+        };
+        (worker, received)
+    }
+
+    #[tokio::test]
+    async fn a_finished_reader_clears_the_link_before_reporting_disconnection() {
+        let mut reader = tokio::spawn(async {});
+        (&mut reader).await.expect("reader task");
+        let (mut worker, received) = worker_with_reader(reader);
+        assert!(worker.link.is_some());
+        worker.reader_ended().await;
+        assert!(worker.link.is_none(), "the worker must not keep a live link after the reader ends");
+        assert!(matches!(received.try_recv(), Ok(Event::Disconnected)), "exactly one Disconnected");
+        assert!(received.try_recv().is_err(), "no second disconnection");
+        assert_eq!(worker.print(&[vec![1, 2, 3]]).await.err().as_deref(), Some("not connected"));
+        worker.handle(Cmd::Refresh).await;
+        assert!(received.try_recv().is_err(), "Refresh on a dead link is inert");
+    }
+
+    #[tokio::test]
+    async fn the_worker_notices_a_reader_that_ends_without_any_command() {
+        // Do not poll the handle here: the worker must be the one to see it finish.
+        let reader = tokio::spawn(async {});
+        let (worker, received) = worker_with_reader(reader);
+        let (cmd_tx, cmd_rx) = unbounded_channel();
+        let task = tokio::spawn(worker.run(cmd_rx));
+        let mut got = None;
+        for _ in 0..100 {
+            if let Ok(event) = received.try_recv() {
+                got = Some(event);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(matches!(got, Some(Event::Disconnected)), "the loop handles the reader end on its own");
+        assert!(received.try_recv().is_err(), "only one event");
+        drop(cmd_tx);
+        task.await.expect("worker loop");
+    }
 
     #[test]
     fn the_stronger_signal_is_the_closer_printer() {
@@ -1142,12 +1221,29 @@ mod tests {
     }
 
     #[test]
-    fn with_no_pocket_in_the_scan_the_strongest_device_is_picked() {
-        // No Pocket in the scan (a Label only, say): with no pick to honour, the fallback takes the
-        // strongest entry, so a fresh install still connects to the printer it found.
-        let mut items = vec![PrinterInfo { name: "ML Printer_BLE".into(), kind: Kind::Label, rssi: Some(-40) }];
+    fn auto_connection_picks_the_strongest_pocket_even_next_to_a_closer_label() {
+        let mut items = vec![
+            PrinterInfo { name: "ML Printer_BLE".into(), kind: Kind::Label, rssi: Some(-30) },
+            PrinterInfo { name: "Mini Pocket Printer_BLE".into(), kind: Kind::Pocket, rssi: Some(-80) },
+            PrinterInfo { name: "Second Pocket_BLE".into(), kind: Kind::Pocket, rssi: Some(-50) },
+        ];
         sort_printers(&mut items);
-        assert_eq!(pick_target(&items, None), Some(0), "no Pocket: the strongest device is picked");
+        let idx = pick_target(&items, None).expect("a Pocket is present");
+        assert_eq!(items[idx].name, "Second Pocket_BLE", "strongest Pocket wins, not the closer Label");
+        assert_eq!(pick_target(&items, Some("ML Printer_BLE")), Some(0), "an explicit Label pick still works");
+    }
+
+    #[test]
+    fn with_no_pocket_in_the_scan_nothing_is_auto_selected() {
+        // A Label alone (or several) must stay in the list for the user to pick; automatic
+        // connection is Pocket-only.
+        let mut items = vec![
+            PrinterInfo { name: "ML Printer_BLE".into(), kind: Kind::Label, rssi: Some(-40) },
+            PrinterInfo { name: "Second Label_BLE".into(), kind: Kind::Label, rssi: Some(-70) },
+        ];
+        sort_printers(&mut items);
+        assert_eq!(pick_target(&items, None), None, "no Pocket: nothing is auto-connected");
+        assert_eq!(pick_target(&items, Some("Second Label_BLE")), Some(1), "an explicit Label pick still works");
         assert_eq!(pick_target(&items, Some("Unknown")), None, "an unknown name is a miss, never a fallback");
     }
 }
