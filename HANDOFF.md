@@ -5,12 +5,13 @@ Règle pour tous les agents : sur toute décision UI, critique ta propre décisi
 objections concrètes et ce qui te ferait changer d'avis, pas seulement une description.
 
 ## État du dépôt
-- Branche `feat/fx-revamp`, HEAD `bc8f0f9` (« Offer all fifteen fonts with honest preview and fallback »). Rien n'est poussé.
-- Tests : **555 passés, 9 ignorés** (+ 33 `tronic-mcp`, 8 `tronic-print`) ; suite verte.
-- Copie QA `#237` construite sur `bc8f0f9`, rien n'a été vu à l'écran par l'utilisateur.
+- Branche `feat/fx-revamp`, HEAD `58e63bc` (« Fix Corners frame to draw four mirrored brackets »). Rien n'est poussé.
+- Tests : **556 passés, 9 ignorés** (+ 33 `tronic-mcp`, 8 `tronic-print`) ; suite verte.
+- Copie QA `#239` construite sur `58e63bc`, rien n'a été vu à l'écran par l'utilisateur.
 - Workers sur `opencode-go/hy4-flash-free` ; modèles locaux `bc250` éteints ; un seul build à la fois, via `.\tools\build.ps1`, `CARGO_TARGET_DIR` dédié.
 
 ### Commits récents (plus récent d'abord)
+- `58e63bc` — correctif Corners : quatre crochets orientés, test non vacue.
 - `bc8f0f9` — lot C1 : 15 polices, aperçu et ligne de repli.
 - `9548486` — lot B2 : sélecteur FRAME et presets rétrocompatibles.
 - `6a3b0b5` — lot B1 : catalogue post-render de cinq cadres.
@@ -34,6 +35,10 @@ objections concrètes et ce qui te ferait changer d'avis, pas seulement une desc
 - 15 polices au lieu de 5, noms clairs ; ids et présélections inchangés (Sans par défaut).
 - Aperçu « Aa » par le **même résolveur fontdue** que le rendu ; ligne « Rendered with: <face> » avec `(fallback)` quand la face d'origine manque.
 - Capture lue : `run\tp207-text.png` — 15 pastilles sur 8 lignes, carte Theme settings plus haute, aucun chevauchement vu à cette taille de fenêtre.
+
+## Suite (29 nov.) — Corners et diagnostic connexion
+- `58e63bc` — `FrameId::Corners` (`src/render/frame.rs`) dessine quatre crochets `┌ ┐ └ ┘` au lieu de quatre `┌` ; test d'orientation non vacue, revue sans must-fix, 556 tests verts. Démo 1:1 lue : `run\_frames-demo.png` + deux zooms. Réserves non corrigées : marge 2 pt, cadre posé après rotation/masquage, pas de régions d'exclusion pour les thèmes SVG.
+- TP-209a (lecture seule) — la bulle « The printer ghosted me. Again. » n'est **pas** une déconnexion BLE mais un `Event::Error` « not found » de `pick_target` en auto-connexion Pocket-only (`ble.rs:297-299`, `ble.rs:1068-1087`) : un Label seul est détecté puis refusé. Questions ouvertes : imprimante allumée au moment de la capture ? faut-il autoriser l'auto-connexion Label ?
 
 ## Revues et QA
 - Les trois lots ont été relus par agents sur captures PNG ; aucun clic utilisateur, aucun déplacement de fenêtre, aucune impression physique.
