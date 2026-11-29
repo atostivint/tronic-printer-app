@@ -60,6 +60,14 @@ pub const FROZEN: &str = include_str!("../../assets/labels/frozen.svg");
 /// An opened-on tag: the day enormous on the left, the contents and month small above and below,
 /// and a clear 48-dot square on the right for the renderer's pictogram. See [`label_svg_with_icon`].
 pub const OPENED: &str = include_str!("../../assets/labels/opened.svg");
+/// A spice jar plaque: an octagonal frame with bevelled corners, the spice big, the origin under. See [`label_svg`].
+pub const SPICE: &str = include_str!("../../assets/labels/spice.svg");
+/// A cable flag: a lightning bolt on the left, the device big, the voltage or port under it. See [`label_svg`].
+pub const CABLE: &str = include_str!("../../assets/labels/cable.svg");
+/// A luggage tag: a strap slot on the left, the city code enormous, the owner under it. See [`label_svg`].
+pub const LUGGAGE: &str = include_str!("../../assets/labels/luggage.svg");
+/// An appointment card: a clock face on the right, the day and time big, who it is with under. See [`label_svg`].
+pub const MEETING: &str = include_str!("../../assets/labels/meeting.svg");
 /// A shop receipt for the pocket roll, see [`render_svg`].
 pub const RECEIPT: &str = include_str!("../../assets/tickets/receipt.svg");
 
@@ -408,7 +416,7 @@ mod tests {
 
     #[test]
     fn every_svg_label_template_has_ink() {
-        // The six templates of the tag engine, each with a sample name and note: they have to draw
+        // The twenty-two templates of the tag engine, each with a sample name and note: they have to draw
         // on the design page at the size the head promises, and they have to draw something — a
         // tag that ships blank would be a sticker nobody asked for.
         let templates = [
@@ -430,6 +438,10 @@ mod tests {
             (SALT, "SALT", "29/05/2026", ""),
             (FROZEN, "Frozen peas", "2026-11", ""),
             (OPENED, "YAOURT", "NOV 2026", ""),
+            (SPICE, "CUMIN", "Whole seeds", ""),
+            (CABLE, "ROUTER", "12V · 2A", ""),
+            (LUGGAGE, "PAR", "Alex Dupont", ""),
+            (MEETING, "TUE 14:30", "Dr. Martin", ""),
         ];
         for (source, name, note, extra) in templates {
             let tag = label_svg(&source.replace("{{name}}", name).replace("{{note}}", note).replace("{{extra}}", extra).replace("{{day}}", "20")).expect("the template draws");
@@ -476,6 +488,10 @@ mod tests {
             Theme::LabelSoy => (SOY, ctx.field(theme, "name"), theme::date_of(&ctx, theme), String::new()),
             Theme::LabelSalt => (SALT, ctx.field(theme, "name"), theme::date_of(&ctx, theme), String::new()),
             Theme::LabelFrozen => (FROZEN, ctx.field(theme, "name"), theme::date_of(&ctx, theme), String::new()),
+            Theme::LabelSpice => (SPICE, ctx.field(theme, "name"), ctx.field(theme, "note"), String::new()),
+            Theme::LabelCable => (CABLE, ctx.field(theme, "device"), ctx.field(theme, "spec"), String::new()),
+            Theme::LabelLuggage => (LUGGAGE, ctx.field(theme, "code"), ctx.field(theme, "owner"), String::new()),
+            Theme::LabelMeeting => (MEETING, ctx.field(theme, "when"), ctx.field(theme, "with"), String::new()),
             _ => panic!("{} is not a label theme", theme.id()),
         };
         let filled = source
@@ -516,6 +532,10 @@ mod tests {
             (EXLIBRIS, "Alex Dupont", ""),
             (SOY, "SOY SAUCE", "29/05/2026"),
             (FROZEN, "GREEN PEAS", "2026-11"),
+            (SPICE, "CUMIN SEEDS", "Whole seeds"),
+            (CABLE, "ROUTER 12V", "12V · 2A"),
+            (LUGGAGE, "MARSEILLE", "Alex Dupont"),
+            (MEETING, "TUESDAY 14:30", "Dr. Martin"),
         ];
         for (source, name, note) in cases {
             let filled = source.replace("{{name}}", name).replace("{{note}}", note);
@@ -565,7 +585,7 @@ mod tests {
     }
 
     /// `THEME_SHEETS=dir cargo test label_sheets -- --ignored` writes one contact sheet of all
-    /// eighteen label designs, each drawn at twice its dot size so small type can be judged.
+    /// twenty-two label designs, each drawn at twice its dot size so small type can be judged.
     /// Each page is masked the way the head cuts it, so the sheet shows the real rounded sticker
     /// rather than a square page whose bitten corners are hidden.
     #[test]
@@ -576,7 +596,7 @@ mod tests {
 
         // The label themes in the built-in order: the order the gallery shows them in.
         let labels: Vec<Theme> = Theme::BUILTIN.into_iter().filter(|t| t.target() == Target::Label).collect();
-        assert_eq!(labels.len(), 18, "the sheet is for the eighteen label designs");
+        assert_eq!(labels.len(), 22, "the sheet is for the twenty-two label designs");
 
         // The same margins and gaps at both scales; only the cell size changes. The pages above
         // are drawn once and reused, so the two sheets differ only in how many screen pixels one
@@ -627,7 +647,7 @@ mod tests {
         write_sheet(1, "labels-sheet-1x.png");
     }
 
-    /// A framed or banded label must not put ink where the die-cut will bite. The six templates
+    /// A framed or banded label must not put ink where the die-cut will bite. The seven templates
     /// with an edge frame round that edge with `LABEL_CORNER`, so none of their ink reaches the
     /// part of a corner square that `label::mask_corners` cuts away.
     #[test]
@@ -639,6 +659,7 @@ mod tests {
             (SALT, "SALT", "29/05/2026", ""),
             (ADDRESS, "A. Person", "12 Rue du Pain", "75001 Paris"),
             (JAR, "PICKLES", "Jarred 2026-11", ""),
+            (SPICE, "CUMIN", "Whole seeds", ""),
         ];
         let r = crate::render::LABEL_CORNER;
         let (w, h) = (LABEL_PAGE_W, LABEL_PAGE_H);

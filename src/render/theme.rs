@@ -233,13 +233,17 @@ pub enum Theme {
     LabelFrozen,
     /// What was opened in the fridge, and when: a huge day, the contents, a small food pictogram.
     LabelOpened,
+    LabelSpice,
+    LabelCable,
+    LabelLuggage,
+    LabelMeeting,
 }
 
 const NO_FIELDS: &[Field] = &[];
 
 impl Theme {
     /// The themes built into the program; themes from files come after them in [`Theme::all`].
-    pub const BUILTIN: [Theme; 63] = [
+    pub const BUILTIN: [Theme; 67] = [
         Theme::Plain,
         Theme::Receipt,
         Theme::Diner,
@@ -303,6 +307,10 @@ impl Theme {
         Theme::LabelSalt,
         Theme::LabelFrozen,
         Theme::LabelOpened,
+        Theme::LabelSpice,
+        Theme::LabelCable,
+        Theme::LabelLuggage,
+        Theme::LabelMeeting,
     ];
 
     /// Every theme: the built-in ones, then those loaded from the themes folder.
@@ -317,6 +325,7 @@ impl Theme {
             Theme::LabelAddress | Theme::LabelGift | Theme::LabelShelf | Theme::LabelName | Theme::LabelParcel | Theme::LabelFreezer | Theme::LabelPlant | Theme::LabelStamp | Theme::LabelTicket => Target::Label,
             Theme::LabelJar | Theme::LabelDanger | Theme::LabelPrice | Theme::LabelExlibris => Target::Label,
             Theme::LabelFinancial | Theme::LabelSoy | Theme::LabelSalt | Theme::LabelFrozen | Theme::LabelOpened => Target::Label,
+            Theme::LabelSpice | Theme::LabelCable | Theme::LabelLuggage | Theme::LabelMeeting => Target::Label,
             _ => Target::Pocket,
         }
     }
@@ -388,6 +397,10 @@ impl Theme {
             Theme::LabelSalt => "label-salt",
             Theme::LabelFrozen => "label-frozen",
             Theme::LabelOpened => "label-opened",
+            Theme::LabelSpice => "label-spice",
+            Theme::LabelCable => "label-cable",
+            Theme::LabelLuggage => "label-luggage",
+            Theme::LabelMeeting => "label-meeting",
         }
     }
 
@@ -462,6 +475,10 @@ impl Theme {
             Theme::LabelSalt => "Salt",
             Theme::LabelFrozen => "Frozen",
             Theme::LabelOpened => "Opened on",
+            Theme::LabelSpice => "Spice jar",
+            Theme::LabelCable => "Cable flag",
+            Theme::LabelLuggage => "Luggage tag",
+            Theme::LabelMeeting => "Appointment",
         }
     }
 
@@ -532,6 +549,10 @@ impl Theme {
             Theme::LabelSalt => "A salt label in a dashed frame, the date in a band",
             Theme::LabelFrozen => "An oval frozen-food tag: the name big, the date under it",
             Theme::LabelOpened => "What you opened, and when — for the fridge",
+            Theme::LabelSpice => "An octagonal spice-jar plaque: the spice big, the origin under it",
+            Theme::LabelCable => "A cable flag with a bolt: which device it feeds, and the voltage",
+            Theme::LabelLuggage => "A luggage tag with a strap slot: the city code big, the owner under",
+            Theme::LabelMeeting => "An appointment reminder with a clock: the day and time, and who with",
         }
     }
 
@@ -548,6 +569,7 @@ impl Theme {
             Theme::LabelAddress | Theme::LabelGift | Theme::LabelShelf | Theme::LabelName | Theme::LabelParcel | Theme::LabelFreezer | Theme::LabelPlant | Theme::LabelStamp | Theme::LabelTicket => Family::Labels,
             Theme::LabelJar | Theme::LabelDanger | Theme::LabelPrice | Theme::LabelExlibris => Family::Labels,
             Theme::LabelFinancial | Theme::LabelSoy | Theme::LabelSalt | Theme::LabelFrozen | Theme::LabelOpened => Family::Labels,
+            Theme::LabelSpice | Theme::LabelCable | Theme::LabelLuggage | Theme::LabelMeeting => Family::Labels,
         })
     }
 
@@ -645,6 +667,10 @@ impl Theme {
         // The day is printed for the user; the icon field names one of the vendored pictograms,
         // and the hint is the small food picture a fresh sticker is meant to carry.
         const F_LABEL_OPENED: &[Field] = &[f("name", "Contents", "YAOURT"), f("date", "Date", "today"), f("icon", "Picture", "cup-hot-fill")];
+        const F_LABEL_SPICE: &[Field] = &[f("name", "Spice", "CUMIN"), f("note", "Note", "Whole seeds")];
+        const F_LABEL_CABLE: &[Field] = &[f("device", "Device", "ROUTER"), f("spec", "Spec", "12V · 2A")];
+        const F_LABEL_LUGGAGE: &[Field] = &[f("code", "City", "PAR"), f("owner", "Owner", "Alex Dupont")];
+        const F_LABEL_MEETING: &[Field] = &[f("when", "When", "TUE 14:30"), f("with", "With", "Dr. Martin")];
         match self {
             Theme::Custom(i) => custom::get(i).map_or(NO_FIELDS, |c| c.fields),
             Theme::Receipt => RECEIPT,
@@ -701,6 +727,10 @@ impl Theme {
             Theme::LabelSalt => F_LABEL_SALT,
             Theme::LabelFrozen => F_LABEL_FROZEN,
             Theme::LabelOpened => F_LABEL_OPENED,
+            Theme::LabelSpice => F_LABEL_SPICE,
+            Theme::LabelCable => F_LABEL_CABLE,
+            Theme::LabelLuggage => F_LABEL_LUGGAGE,
+            Theme::LabelMeeting => F_LABEL_MEETING,
             _ => NO_FIELDS,
         }
     }
@@ -806,6 +836,10 @@ Snack stealing 5",
             Theme::LabelSalt => "SALT\n29/05/2026",
             Theme::LabelFrozen => "Frozen meat\n29/05/2026",
             Theme::LabelOpened => "YAOURT\n29/05/2026",
+            Theme::LabelSpice => "CUMIN\nWhole seeds",
+            Theme::LabelCable => "ROUTER\n12V · 2A",
+            Theme::LabelLuggage => "PAR\nAlex Dupont",
+            Theme::LabelMeeting => "TUE 14:30\nDr. Martin",
         }
     }
 
@@ -1076,7 +1110,7 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// The seventeen label tags: 14 × 30 mm, so they are stacked at the tag printer's own width (112 ×
+/// The twenty-two label tags: 14 × 30 mm, so they are stacked at the tag printer's own width (112 ×
 /// 240 dots, see [`Label`]) instead of on a [`Page`]. Only the fields are drawn, and a tag says one
 /// thing: a hero word, an icon, and at most one line under them — the way the label app that ships
 /// with the printer lays them out. They read their fields through [`Ctx::field`], like the pocket
@@ -1263,6 +1297,26 @@ fn label_opened(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     svg::label_svg_with_icon(&source, Some(&icon), OPENED_ICON)
 }
 
+fn label_spice(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // An octagonal plaque for a spice jar: the spice fills the middle, the origin or grind under.
+    svg_label(svg::SPICE, &ctx.field(Theme::LabelSpice, "name"), &ctx.field(Theme::LabelSpice, "note"))
+}
+
+fn label_cable(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A cable flag wrapped near the plug: a bolt on the left, the device big, the voltage under.
+    svg_label(svg::CABLE, &ctx.field(Theme::LabelCable, "device"), &ctx.field(Theme::LabelCable, "spec"))
+}
+
+fn label_luggage(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A luggage tag: a strap slot on the left, the city code enormous, the owner under it.
+    svg_label(svg::LUGGAGE, &ctx.field(Theme::LabelLuggage, "code"), &ctx.field(Theme::LabelLuggage, "owner"))
+}
+
+fn label_meeting(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // An appointment card: a clock on the right, the day and time big, who it is with under.
+    svg_label(svg::MEETING, &ctx.field(Theme::LabelMeeting, "when"), &ctx.field(Theme::LabelMeeting, "with"))
+}
+
 /// The first baseline of the receipt's rows, the step between two, and how many fit above the
 /// total. The text box can hold more lines than the paper shows, so the rest is dropped.
 const SVG_ROW_TOP: usize = 172;
@@ -1419,6 +1473,10 @@ pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Resu
         Theme::LabelSalt => label_salt(&ctx),
         Theme::LabelFrozen => label_frozen(&ctx),
         Theme::LabelOpened => label_opened(&ctx),
+        Theme::LabelSpice => label_spice(&ctx),
+        Theme::LabelCable => label_cable(&ctx),
+        Theme::LabelLuggage => label_luggage(&ctx),
+        Theme::LabelMeeting => label_meeting(&ctx),
     };
     // A theme with no frame of its own (the ransom note is only cut-out letters) cannot draw
     // anything from an empty body: keep a blank slip of paper rather than losing the preview to
@@ -2400,6 +2458,10 @@ mod tests {
         ("label-salt", &["body", "name", "date"]),
         ("label-frozen", &["body", "name", "date"]),
         ("label-opened", &["body", "name", "date", "icon"]),
+        ("label-spice", &["body", "name", "note"]),
+        ("label-cable", &["body", "device", "spec"]),
+        ("label-luggage", &["body", "code", "owner"]),
+        ("label-meeting", &["body", "when", "with"]),
     ];
 
     #[test]
@@ -2513,6 +2575,10 @@ mod tests {
         ("label-salt", 2689675480606090562u64),
         ("label-frozen", 3205657568321025823u64),
         ("label-opened", 14100911598309290066u64),
+        ("label-spice", 6544333696275017335u64),
+        ("label-cable", 4642769418291270661u64),
+        ("label-luggage", 1258108572709303265u64),
+        ("label-meeting", 9435112400771836488u64),
     ];
 
     #[test]
@@ -2551,7 +2617,7 @@ mod tests {
 
     #[test]
     fn the_golden_table_covers_every_builtin_theme() {
-        // One entry per built-in theme: the pocket tickets (384 dots wide) and the seventeen label
+        // One entry per built-in theme: the pocket tickets (384 dots wide) and the twenty-two label
         // tags (112 × 240). A change to either renderer has to be acknowledged here.
         assert_eq!(GOLDEN.len(), Theme::BUILTIN.len(), "GOLDEN must have one entry per built-in theme");
         for theme in Theme::BUILTIN {
@@ -2584,6 +2650,10 @@ mod tests {
             Theme::LabelSalt,
             Theme::LabelFrozen,
             Theme::LabelOpened,
+            Theme::LabelSpice,
+            Theme::LabelCable,
+            Theme::LabelLuggage,
+            Theme::LabelMeeting,
         ];
         for theme in Theme::BUILTIN {
             let want = if labels.contains(&theme) { Target::Label } else { Target::Pocket };
@@ -2598,7 +2668,7 @@ mod tests {
     }
 
     #[test]
-    fn the_label_printer_has_its_own_eighteen_themes() {
+    fn the_label_printer_has_its_own_twenty_two_themes() {
         let tags = [
             Theme::LabelAddress,
             Theme::LabelGift,
@@ -2618,11 +2688,15 @@ mod tests {
             Theme::LabelSalt,
             Theme::LabelFrozen,
             Theme::LabelOpened,
+            Theme::LabelSpice,
+            Theme::LabelCable,
+            Theme::LabelLuggage,
+            Theme::LabelMeeting,
         ];
         assert_eq!(themes_for(Target::Label), tags);
-        assert_eq!(tags.len(), 18, "eighteen tags, one for each label theme");
+        assert_eq!(tags.len(), 22, "twenty-two tags, one for each label theme");
         let pocket = themes_for(Target::Pocket);
-        assert_eq!(pocket.len(), Theme::all().len() - 18, "the eighteen tags are the only label themes");
+        assert_eq!(pocket.len(), Theme::all().len() - 22, "the twenty-two tags are the only label themes");
         assert!(pocket.contains(&Theme::Plain));
     }
 
@@ -2830,6 +2904,30 @@ mod tests {
         // Looking for regions must not change the ink that reaches the printer.
         let plain = render(Theme::LabelOpened, Theme::LabelOpened.sample(), &fields, TextOpts::default()).unwrap();
         assert_eq!(mapped, plain, "mapping changed the printed dots");
+    }
+    #[test]
+    fn the_four_new_label_themes_render_with_ink_and_apply_fields() {
+        use crate::render::picture::{LABEL_HEIGHT, LABEL_WIDTH};
+        let cases = [
+            (Theme::LabelSpice, "name", "CUMIN SEEDS", "note", "Whole green"),
+            (Theme::LabelCable, "device", "ROUTER 12V", "spec", "20V · 5A"),
+            (Theme::LabelLuggage, "code", "MARSEILLE", "owner", "Alex Dupont"),
+            (Theme::LabelMeeting, "when", "TUESDAY 14:30", "with", "Dr. Martin"),
+        ];
+        for (theme, k1, v1, k2, v2) in cases {
+            let def = draw_theme_fields(theme, "", &Fields::new());
+            assert_eq!((def.width, def.height), (LABEL_WIDTH, LABEL_HEIGHT), "{}", theme.id());
+            assert!(ink(&def) > 400, "{} default has too little ink", theme.id());
+            let custom = draw_theme_fields(
+                theme,
+                "",
+                &Fields::from([(k1.to_string(), v1.to_string()), (k2.to_string(), v2.to_string())]),
+            );
+            assert_ne!(def, custom, "{} fields did not change the sticker", theme.id());
+            for (x, y) in [(0, 0), (LABEL_WIDTH - 1, 0), (0, LABEL_HEIGHT - 1), (LABEL_WIDTH - 1, LABEL_HEIGHT - 1)] {
+                assert!(!custom.get(x, y), "{}: ({x}, {y}) should be cut off the paper", theme.id());
+            }
+        }
     }
 }
 
