@@ -929,9 +929,12 @@ use crate::voice;
         let (mut app, _rx) = online_app();
         app.set_theme(Theme::LabelGift);
         app.link = Link::Online("ML Printer_BLE".into());
+        // Remembered pick AND live link say Label: only the connected head can change that.
+        app.preferred_kind = Some(protocol::Kind::Label);
         assert!(app.on_a_label_printer(), "on the label head the label theme stays");
 
         app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), Some(-50)));
+        assert_eq!(app.preferred_kind, Some(protocol::Kind::Pocket), "the live Pocket realigns the pick");
         assert_eq!(app.theme.target(), render::Target::Pocket, "the label theme gives way");
         assert_eq!(app.theme, Theme::Plain);
         assert!(!app.on_a_label_printer(), "the live Pocket head is the answer now");
