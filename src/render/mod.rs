@@ -4,6 +4,7 @@
 
 mod codes;
 pub mod draw;
+mod frame;
 mod dither;
 pub mod label;
 mod picture;
@@ -13,6 +14,7 @@ mod text;
 mod theme;
 
 pub use codes::{CodeKind, CodeOpts, EcLevel, code, code128_modules};
+pub use frame::FrameId;
 pub use dither::{apply_width, Dither};
 pub use label::Label;
 pub use picture::{

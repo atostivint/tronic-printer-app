@@ -22,6 +22,7 @@ mod world;
 use std::collections::BTreeMap;
 
 use super::draw::{self, Rng};
+use super::frame;
 use super::presets;
 use super::svg;
 use super::text::{self, Align, FontChoice, TextOpts};
@@ -1390,7 +1391,43 @@ fn svg_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
 
 /// Draw `body` as `theme`. `base` is what the Plain theme uses (font, size, alignment…); the others
 /// bring their own.
+///
+/// The reserved `_frame` is applied here, after the drawing, on the path the preview and the
+/// printer both take. Parts are discovered on every render — not just the mapped one — so a frame
+/// keeps off the writing surfaces of a printed ticket as well.
 pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Result<Bitmap, String> {
+    let prev_auto = AUTO.replace(!theme.is_form());
+    let prev_mapping = MAPPING.replace(true);
+    REGIONS.with(|r| r.borrow_mut().clear());
+    text::record_drawn(true);
+
+    let mut bitmap = draw_ticket(theme, body, fields, base);
+
+    // Recording is left on: callers that read what a theme drew (the `drawn` test helper, and
+    // `render_mapped` below) expect to take the strings after the render. Every render starts a
+    // fresh recording, so nothing accumulates.
+    AUTO.set(prev_auto);
+    MAPPING.set(prev_mapping);
+
+    if let Ok(ref mut drawn) = bitmap {
+        if let Some(id) = requested_frame(fields) {
+            let found = REGIONS.with(|r| r.borrow().clone());
+            // Plain's whole ticket is one writable part, so no frame may land on it.
+            let plain_body = [Region { key: "body".into(), x0: 0, x1: drawn.width, y0: 0, y1: drawn.height }];
+            let regions: &[Region] = if theme == Theme::Plain { &plain_body } else { &found };
+            frame::apply(drawn, id, regions);
+        }
+    }
+    bitmap
+}
+
+/// The frame asked for by the reserved `_frame` field. Like every other `_` key it is a setting,
+/// never text or part of the seed; an empty or unknown value leaves the theme's own drawing alone.
+fn requested_frame(fields: &Fields) -> Option<frame::FrameId> {
+    fields.get("_frame").and_then(|v| frame::FrameId::parse(v))
+}
+
+fn draw_ticket(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Result<Bitmap, String> {
     if theme == Theme::Plain {
         return text::text(body, base);
     }
@@ -1496,10 +1533,8 @@ const BLANK_SLIP: usize = 60;
 /// field and one for the text. The silly forms mark their parts by hand; the other themes are
 /// read as they are drawn (see [`Page::push`]); a theme that cannot be read has none.
 pub fn render_mapped(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Result<(Bitmap, Vec<Region>), String> {
-    REGIONS.with(|r| r.borrow_mut().clear());
-    AUTO.with(|a| a.set(!theme.is_form()));
-    MAPPING.with(|m| m.set(true));
-    text::record_drawn(true);
+    // `render` finds the parts for itself now: the preview and the printed ticket hand the same
+    // regions to a frame. They are taken after the drawing, with the frame already applied.
     let bitmap = render(theme, body, fields, base);
     text::record_drawn(false);
     MAPPING.with(|m| m.set(false));
@@ -1943,6 +1978,79 @@ pub fn money(cents: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn frame_fields(id: frame::FrameId) -> Fields {
+        let mut fields = Fields::new();
+        fields.insert("_frame".into(), id.id().into());
+        fields
+    }
+
+    #[test]
+    fn the_mapped_and_the_printed_ticket_are_the_same_without_a_frame() {
+        for (theme, body) in [(Theme::Diner, "Tea and cake"), (Theme::Receipt, "Tea 1.00"), (Theme::WhileOut, "Back at 4")] {
+            let printed = render(theme, body, &Fields::new(), TextOpts::default()).unwrap();
+            let (preview, _) = render_mapped(theme, body, &Fields::new(), TextOpts::default()).unwrap();
+            assert_eq!(printed, preview, "{}: the preview and the print differ", theme.id());
+        }
+    }
+
+    #[test]
+    fn a_reserved_frame_is_drawn_after_the_ticket_and_repeats() {
+        let body = "Two teas and a cake";
+        let plain = render(Theme::Diner, body, &Fields::new(), TextOpts::default()).unwrap();
+        let mut seen: Vec<Bitmap> = Vec::new();
+        for id in frame::FrameId::ALL {
+            let fields = frame_fields(id);
+            let first = render(Theme::Diner, body, &fields, TextOpts::default()).unwrap();
+            let again = render(Theme::Diner, body, &fields, TextOpts::default()).unwrap();
+            assert_eq!(first, again, "{}: the same ticket must get the same frame", id.id());
+            assert_ne!(first, plain, "{}: a frame must change the ticket", id.id());
+            assert!(!seen.contains(&first), "{}: two frames look the same", id.id());
+            seen.push(first);
+        }
+    }
+
+    #[test]
+    fn no_frame_inks_a_writable_part_of_plain_a_receipt_or_a_form() {
+        for (theme, body) in [(Theme::Plain, "Hello"), (Theme::Receipt, "Tea 1.00"), (Theme::WhileOut, "Back at 4")] {
+            let (base, regions) = render_mapped(theme, body, &Fields::new(), TextOpts::default()).unwrap();
+            let printed = render(theme, body, &Fields::new(), TextOpts::default()).unwrap();
+            for id in frame::FrameId::ALL {
+                let fields = frame_fields(id);
+                for (label_, framed) in [
+                    ("preview", render_mapped(theme, body, &fields, TextOpts::default()).unwrap().0),
+                    ("print", render(theme, body, &fields, TextOpts::default()).unwrap()),
+                ] {
+                    for r in &regions {
+                        for y in r.y0..r.y1.min(framed.height) {
+                            for x in r.x0..r.x1.min(framed.width) {
+                                let before = if label_ == "preview" { base.get(x, y) } else { printed.get(x, y) };
+                                assert_eq!(before, framed.get(x, y), "{}: {} inked {} of {} at {x},{y}", theme.id(), id.id(), r.key, label_);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_field_never_changes_the_seed_or_an_empty_value_the_ticket() {
+        let body = "Two teas and a cake";
+        let plain = Fields::new();
+        let mut empty = Fields::new();
+        empty.insert("_frame".into(), String::new());
+        let mut unknown = Fields::new();
+        unknown.insert("_frame".into(), "nonsense".into());
+        let valid = frame_fields(frame::FrameId::Lace);
+        for fields in [&empty, &unknown, &valid] {
+            assert_eq!(Ctx::new(body, fields).seed, Ctx::new(body, &plain).seed, "a frame is a setting, not text");
+        }
+        let drawn = render(Theme::Diner, body, &plain, TextOpts::default()).unwrap();
+        for fields in [&empty, &unknown] {
+            assert_eq!(render(Theme::Diner, body, fields, TextOpts::default()).unwrap(), drawn);
+        }
+    }
 
     fn ink(b: &Bitmap) -> u32 {
         b.data.iter().map(|x| x.count_ones()).sum()
