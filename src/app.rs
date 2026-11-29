@@ -1234,11 +1234,21 @@ impl App {
         }
     }
 
-    /// True when the printer we would print to cannot take a 384-dot job: either the user picked a
-    /// Label printer, or the link is on one (a name remembered from an older version).
+    /// The kind of the head that decides what can be printed. The pick is authoritative: `prefer`
+    /// sets it, and `Event::Connected` reconciles it with the head that actually came up. Only
+    /// without a pick does the live link's name decide — auto-connect has no pick, and a name we
+    /// cannot classify leaves the answer to the pick.
+    fn active_kind(&self) -> Option<protocol::Kind> {
+        self.preferred_kind.or_else(|| match &self.link {
+            Link::Online(name) => protocol::kind_of(name),
+            _ => None,
+        })
+    }
+
+    /// True when the active head takes 112-dot labels, not 384-dot tickets. Every guard goes
+    /// through here, so there is one answer to "is the printer we would print to a Label?".
     pub(crate) fn on_a_label_printer(&self) -> bool {
-        self.preferred_kind == Some(protocol::Kind::Label)
-            || matches!(&self.link, Link::Online(name) if protocol::kind_of(name) == Some(protocol::Kind::Label))
+        self.active_kind() == Some(protocol::Kind::Label)
     }
 
     pub fn can_print(&self) -> bool {
@@ -1760,6 +1770,11 @@ impl App {
                 };
                 self.rssi = rssi;
                 self.link = Link::Online(name);
+                // The head that came up is the truth: reconcile the pick with it, so a stale Label
+                // cannot make a connected Pocket refuse pocket jobs (or the other way round).
+                if let Some(kind) = kind {
+                    self.preferred_kind = Some(kind);
+                }
                 // Arriving on a label printer with a pocket theme would show a blank tag: take one
                 // of its own, unless the user already picked one (or the pick said Label already).
                 if kind == Some(protocol::Kind::Label) {

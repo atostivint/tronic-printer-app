@@ -903,6 +903,76 @@ use crate::voice;
     }
 
     #[test]
+    fn an_explicit_label_pick_picks_a_label_theme_and_refuses_a_pocket_job() {
+        let (mut app, mut rx) = online_app();
+        app.text = TextEdit::new("hello");
+        app.set_theme(Theme::Receipt);
+        app.refresh();
+        assert_eq!(app.theme.target(), render::Target::Pocket, "start on a pocket theme");
+
+        app.prefer("ML Printer_BLE", protocol::Kind::Label);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"));
+        assert_eq!(app.theme.target(), render::Target::Label, "a label pick swaps in a label theme");
+        assert!(app.on_a_label_printer(), "the pick is authoritative before the link comes up");
+
+        // A pocket theme forced back on that head must not produce a pocket job.
+        app.set_theme(Theme::Receipt);
+        app.link = Link::Online("ML Printer_BLE".into());
+        app.print();
+        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
+        assert_eq!(app.printing, Printing::Idle);
+        assert!(rx.try_recv().is_err(), "no pocket job reached the label head");
+    }
+
+    #[test]
+    fn a_link_change_to_a_pocket_printer_drops_the_label_theme() {
+        let (mut app, _rx) = online_app();
+        app.set_theme(Theme::LabelGift);
+        app.link = Link::Online("ML Printer_BLE".into());
+        assert!(app.on_a_label_printer(), "on the label head the label theme stays");
+
+        app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), Some(-50)));
+        assert_eq!(app.theme.target(), render::Target::Pocket, "the label theme gives way");
+        assert_eq!(app.theme, Theme::Plain);
+        assert!(!app.on_a_label_printer(), "the live Pocket head is the answer now");
+        app.text = TextEdit::new("hello");
+        app.refresh();
+        assert!(app.can_print(), "and its ticket is printable again");
+    }
+
+    #[test]
+    fn a_stale_preferred_kind_cannot_flip_the_kind_of_the_live_link() {
+        let (mut app, _rx) = online_app();
+        app.text = TextEdit::new("hello");
+        app.refresh();
+
+        // The remembered pick says Label, but the head that came up is a Pocket (auto-connect).
+        app.preferred_kind = Some(protocol::Kind::Label);
+        app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), None));
+        assert_eq!(app.preferred_kind, Some(protocol::Kind::Pocket), "the live head reconciles the pick");
+        assert_eq!(app.active_kind(), Some(protocol::Kind::Pocket));
+        assert!(!app.on_a_label_printer(), "a connected Pocket is never answered as a Label");
+        assert!(app.can_print(), "so its pocket job is not refused");
+
+        // The other way: a stale Pocket pick must not excuse a pocket raster on a Label head.
+        app.preferred_kind = Some(protocol::Kind::Pocket);
+        app.apply(Event::Connected("ML Printer_BLE".into(), None));
+        assert_eq!(app.preferred_kind, Some(protocol::Kind::Label), "the live head reconciles it back");
+        assert_eq!(app.active_kind(), Some(protocol::Kind::Label));
+        assert!(app.on_a_label_printer());
+        app.set_theme(Theme::Receipt);
+        app.refresh();
+        assert!(!app.can_print(), "a pocket ticket is refused on that head");
+
+        // No usable link: the pick is the only answer, including for a name we cannot classify.
+        app.preferred_kind = Some(protocol::Kind::Label);
+        app.link = Link::Offline;
+        assert!(app.on_a_label_printer());
+        app.link = Link::Online("p".into());
+        assert!(app.on_a_label_printer(), "an unclassifiable name falls back to the pick");
+    }
+
+    #[test]
     fn preferring_a_pocket_printer_does_not_block_a_print() {
         let (mut app, mut rx) = online_app();
         app.text = TextEdit::new("hello");
