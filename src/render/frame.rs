@@ -106,8 +106,11 @@ fn draw_frame(layer: &mut Bitmap, id: FrameId) {
             for (x, y, sx, sy) in [(2, 2, 1i32, 1i32), (w - 3, 2, -1, 1), (2, h - 3, 1, -1), (w - 3, h - 3, -1, -1)] {
                 let (xa, xb) = if sx > 0 { (x, x + len) } else { (x.saturating_sub(len), x) };
                 let (ya, yb) = if sy > 0 { (y, y + len) } else { (y.saturating_sub(len), y) };
-                draw::fill_rect(layer, xa, ya, xb.min(w - 1), ya + 2);
-                let vx = xa.min(w - 3);
+                // The bar and the foot must sit on the two edges this corner belongs to:
+                // otherwise every bracket reads as a top-left `┌`.
+                let hy = if sy > 0 { ya } else { yb - 2 };
+                let vx = if sx > 0 { xa } else { xb - 2 };
+                draw::fill_rect(layer, xa, hy, xb.min(w - 1), hy + 2);
                 draw::fill_rect(layer, vx, ya, vx + 2, yb.min(h - 1));
             }
         }
@@ -193,6 +196,43 @@ mod tests {
                 }
             }
             assert_ne!(framed, base, "{}: a frame must still draw outside the region", id.id());
+        }
+    }
+
+    #[test]
+    fn corners_have_four_distinct_orientations() {
+        // Raw dots only: no font and no screenshot needed to prove the four brackets.
+        let (w, h) = (112usize, 240usize);
+        let mut b = Bitmap::blank_at(w, h);
+        apply(&mut b, FrameId::Corners, &[]);
+
+        // ┌ ┐ └ ┘: each bracket's arm and foot must lie on the two edges of its corner.
+        // (name, tip, arm inward, foot inward, hollow inside)
+        let cases = [
+            ("top-left", (2, 2), (12, 2), (2, 12), (12, 12)),
+            ("top-right", (w - 3, 2), (w - 13, 2), (w - 3, 12), (w - 13, 12)),
+            ("bottom-left", (2, h - 3), (12, h - 3), (2, h - 13), (12, h - 13)),
+            ("bottom-right", (w - 3, h - 3), (w - 13, h - 3), (w - 3, h - 13), (w - 13, h - 13)),
+        ];
+        for (name, tip, arm, foot, inside) in cases {
+            assert!(b.get(tip.0, tip.1), "{name}: no ink at the outer tip");
+            assert!(b.get(arm.0, arm.1), "{name}: no horizontal arm");
+            assert!(b.get(foot.0, foot.1), "{name}: vertical foot on the wrong edge");
+            assert!(!b.get(inside.0, inside.1), "{name}: a bracket must stay hollow");
+        }
+
+        // A real four-corner frame survives both flips; four identical `┌` do not.
+        for flip_x in [false, true] {
+            let mut mirror = Bitmap::blank_at(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    if b.get(x, y) {
+                        let (mx, my) = if flip_x { (w - 1 - x, y) } else { (x, h - 1 - y) };
+                        mirror.set(mx, my);
+                    }
+                }
+            }
+            assert_eq!(b, mirror, "Corners must be symmetric under a {} flip", if flip_x { "horizontal" } else { "vertical" });
         }
     }
 
