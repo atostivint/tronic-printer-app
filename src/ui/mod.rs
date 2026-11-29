@@ -74,6 +74,12 @@ const STRIP_GAP: f32 = 16.0;
 /// lines (9 / 9 / 7) instead of four — the fourth row used to be clipped by the bottom of the card.
 const ICON_CHIP: f32 = 24.0;
 const ICON_CHIP_GAP: f32 = 4.0;
+/// A font chip: two fit the card's 264 pt inner width with 6 pt between them
+/// (2 × 126 + 6 = 258). The chip carries an "Aa" paper swatch and the face's plain name.
+const FONT_CHIP_W: f32 = 126.0;
+const FONT_CHIP_H: f32 = 30.0;
+const FONT_CHIP_GAP: f32 = 6.0;
+const FONT_SWATCH: f32 = 20.0;
 /// DESIGN.md: a control's hit area is at least this wide and tall, even when its glyph is smaller.
 const HIT: f32 = 36.0;
 /// The picker's chip pitch: 24 pt of swatch plus a 4 pt gap. The grid is tighter than HIT pt in
@@ -598,6 +604,84 @@ fn form_switches(s: &App) -> Option<El> {
     any.then_some(out)
 }
 
+// One "Aa" raster per face. The bytes are cached here so rebuilding the view does not rasterize
+// fifteen samples each frame; ImageCache::rgba deduplicates the handle by content, so asking for
+// it again is cheap and the same picture is reused.
+thread_local! {
+    static FONT_SAMPLES: std::cell::RefCell<std::collections::HashMap<FontChoice, (u32, u32, std::sync::Arc<[u8]>)>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn font_preview(s: &App, choice: FontChoice) -> Option<rune::Image> {
+    let cache = s.images.as_ref()?;
+    let (w, h, bytes) = FONT_SAMPLES.with(|samples| {
+        let mut samples = samples.borrow_mut();
+        if let Some(seen) = samples.get(&choice) { return Some(seen.clone()); }
+        let bitmap = choice.sample_bitmap().ok()?;
+        let (w, h, rgba) = render::icon_rgba(&bitmap);
+        let seen = (w, h, std::sync::Arc::from(rgba));
+        samples.insert(choice, seen.clone());
+        Some(seen)
+    })?;
+    let image = cache.rgba(w, h, bytes);
+    if rune::is_headless() { let _ = image.wait(); }
+    Some(image)
+}
+
+/// The full font list as wrapped chips, each with its "Aa" sample and its plain name. Unlike the
+/// old five-label segmented row this does not guess the face from the label: the line under the
+/// chips names the file fontdue actually opened, so a missing display face reads "Arial (fallback)"
+/// instead of pretending to be "Old English". The marker is the same as every other choice: a
+/// 2 pt accent border and a heavier name, never colour alone (TP-84b).
+fn font_picker(s: &App) -> El {
+    let current = s.text_opts.font;
+    let mut chips = row().key("font-chips").w_full().gap(FONT_CHIP_GAP).flex_wrap();
+    for choice in FontChoice::ALL {
+        let on = choice == current;
+        let mut chip = row()
+            .key(format!("font-chip-{}", choice.id()))
+            .role("button")
+            .label(choice.display_name().to_string())
+            .help(format!("{} · {}", choice.display_name(), choice.label()))
+            .focusable(true)
+            .focus_selected(on)
+            .w(FONT_CHIP_W)
+            .h(FONT_CHIP_H)
+            .px(6.0)
+            .gap(FONT_CHIP_GAP)
+            .center_y()
+            .radius(10.0)
+            .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { Color::WHITE.alpha(0.08) });
+        if let Some(image) = font_preview(s, choice) {
+            chip = chip.child(
+                el()
+                    .key(format!("font-sample-{}", choice.id()))
+                    .size(FONT_SWATCH, FONT_SWATCH)
+                    .pixels_fit(image.pixels(), SurfaceFit::Fit),
+            );
+        }
+        chip = chip.child(
+            text(choice.display_name().to_string())
+                .key(format!("font-name-{}", choice.id()))
+                .font(if on { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL })
+                .color(ink()),
+        );
+        chips = chips.child(chip.on_press(move |s: &mut App| {
+            s.text_opts.font = choice;
+            s.touch();
+        }));
+    }
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(chips)
+        .child(
+            text(format!("Rendered with: {}", current.resolved_face()))
+                .key("font-resolved-face")
+                .font(type_::LABEL)
+                .color(dim()),
+        )
+}
+
 /// The Text settings, on the strip under the paper. Font, size, alignment and white on black
 /// only dress a plain sheet; a themed ticket draws its own type, so its line is a reminder of
 /// what the theme is for instead. The profile picture a theme asks for (the tweet) rides along.
@@ -605,18 +689,10 @@ fn text_settings(s: &App) -> El {
     let o = s.text_opts;
     let mut out = row().w_full().gap(STRIP_GAP).center_y().flex_wrap();
     if s.theme == Theme::Plain {
-        let font_ix = FontChoice::ALL.iter().position(|f| *f == o.font).unwrap_or(0);
         let size_ix = [22.0, 32.0, 48.0, 72.0].iter().position(|p| *p == o.px).unwrap_or(1);
         let align_ix = [Align::Left, Align::Center, Align::Right].iter().position(|a| *a == o.align).unwrap_or(0);
         out = out
-            .child(strip_item(
-                "Font",
-                choice_fit(&FontChoice::ALL.map(FontChoice::label), Some(font_ix), |s, i| {
-                    s.text_opts.font = FontChoice::ALL[i];
-                    s.touch();
-                }),
-                true,
-            ))
+            .child(strip_item("Font", font_picker(s), true))
             .child(strip_item(
                 "Size",
                 choice_fit(&["S", "M", "L", "XL"], Some(size_ix), |s, i| {

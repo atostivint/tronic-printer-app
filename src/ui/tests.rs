@@ -203,6 +203,115 @@ fn a_label_printer_sits_beside_the_label() {
     // The pair moved to a full-width footer row under the scene, so its width no longer has to fit beside the label.
 }
 
+// ---- TP-207 C1: choosing a font you can actually see -----------------------
+fn scene_text_fonts(s: &mut App) {
+    // Plain is the default theme: the font chips live only on a plain sheet.
+    s.drawer_open = true;
+}
+
+#[test]
+fn all_fifteen_fonts_are_offered_with_plain_names() {
+    assert_eq!(FontChoice::ALL.len(), 15);
+    let names: Vec<&str> = FontChoice::ALL.iter().map(|f| f.display_name()).collect();
+    assert!(names.contains(&"Handwriting"), "Script reads as handwriting: {names:?}");
+    assert!(names.contains(&"Newspaper"), "Playbill reads as a newspaper face: {names:?}");
+    let (named, _) = scene_at(1140.0, scene_text_fonts);
+    for f in FontChoice::ALL {
+        assert!(named.contains_key(&format!("font-chip-{}", f.id())), "{} has no chip", f.id());
+        assert!(named.contains_key(&format!("font-name-{}", f.id())), "{} has no visible name", f.id());
+    }
+    assert!(named.contains_key("font-resolved-face"), "the real face is not named");
+}
+
+#[test]
+fn the_default_font_is_still_sans_and_prints_the_same_ticket() {
+    let opts = crate::render::TextOpts::default();
+    assert_eq!(opts.font, FontChoice::Sans);
+    assert_eq!(FontChoice::ALL[0], FontChoice::Sans);
+    // The saved strings presets hold are older than this chooser: none of them moved.
+    assert_eq!(FontChoice::Sans.label(), "Sans");
+    assert_eq!(FontChoice::Script.label(), "Script");
+    assert_eq!(FontChoice::Playbill.label(), "Playbill");
+    assert_eq!(FontChoice::Ocr.label(), "OCR");
+    // No golden bitmap here: the installed faces differ from one machine to another. What the
+    // change must not do is make the default pick a different face than an explicit Sans.
+    let explicit = crate::render::TextOpts { font: FontChoice::Sans, ..opts };
+    let a = render::text("Hello from Windows!", opts).unwrap();
+    let b = render::text("Hello from Windows!", explicit).unwrap();
+    assert_eq!(a, b, "the default ticket changed");
+}
+
+#[test]
+fn an_unknown_font_in_a_preset_falls_back_to_sans_without_breaking_the_chooser() {
+    assert_eq!(FontChoice::by_id("no-such-font"), None);
+    let bad = crate::settings::TicketPreset {
+        name: "Odd".into(),
+        theme: "plain".into(),
+        body: "Hello".into(),
+        fields: vec![],
+        px: 32.0f32.to_bits(),
+        line_gap: 0.0f32.to_bits(),
+        margin_y: 8.0f32.to_bits(),
+        margin_x: 8.0f32.to_bits(),
+        font: "Comic Sans".into(),
+        frame: String::new(),
+        align: "Left".into(),
+        invert: false,
+        break_anywhere: false,
+        density: 2,
+        copies: 1,
+        space_after: 0,
+        mode: "Text".into(),
+        placements: vec![],
+        form_shuffle: 0,
+        closing_line: true,
+    };
+    // Capture the font the preset really applied, not a constant from the chooser table: this
+    // must fail if apply_preset lands on Bold or Symbols instead of Sans. The sentinel is a
+    // choice no fallback is allowed to produce, so a missing assignment fails the test too.
+    let seen = std::cell::Cell::new(FontChoice::Symbols);
+    let (named, _) = measured_scene(1140.0, |s: &mut App| {
+        s.drawer_open = true;
+        s.presets = vec![bad.clone()];
+        s.apply_preset("Odd");
+        seen.set(s.text_opts.font);
+    });
+    assert_eq!(bad.font, "Comic Sans", "the preset itself was not rewritten");
+    assert_eq!(seen.get(), FontChoice::Sans, "an unknown saved font must land on Sans, not {}", seen.get().label());
+    assert!(named.contains_key("font-chips"), "the chooser broke on an unknown saved font");
+    assert!(named.contains_key("font-resolved-face"));
+}
+
+#[test]
+fn font_chips_stay_inside_the_card_at_every_width() {
+    for width in SCENE_WIDTHS {
+        let (named, _) = scene_at(width, scene_text_fonts);
+        let card = *named.get("settings-card").unwrap_or_else(|| panic!("@{width}: no settings card"));
+        assert_finite(&format!("card @{width}"), card);
+        for f in FontChoice::ALL {
+            let key = format!("font-chip-{}", f.id());
+            let chip = *named.get(&key).unwrap_or_else(|| panic!("@{width}: no {key}"));
+            assert_finite(&format!("{key} @{width}"), chip);
+            assert!(chip[0] >= card[0] - 1.0 && chip[0] + chip[2] <= card[0] + card[2] + 1.0,
+                "@{width}: {key} {:?} leaves the card {:?}", chip, card);
+            assert!(chip[2] >= 100.0, "@{width}: {key} is too narrow to hold its name: {:?}", chip);
+        }
+        let face = *named.get("font-resolved-face").expect("the resolved face is named");
+        assert!(face[0] >= card[0] - 1.0 && face[0] + face[2] <= card[0] + card[2] + 1.0,
+            "@{width}: the face line {:?} leaves the card {:?}", face, card);
+    }
+}
+
+#[test]
+fn a_font_sample_is_deterministic_for_the_same_face() {
+    for f in FontChoice::ALL {
+        let one = f.sample_bitmap().unwrap_or_else(|e| panic!("{}: {e}", f.id()));
+        let two = f.sample_bitmap().unwrap();
+        assert_eq!(one, two, "{}: the sample changed on a second draw", f.id());
+        assert!(one.data.iter().any(|b| *b != 0), "{}: the sample is blank", f.id());
+    }
+}
+
 #[test]
 fn an_empty_family_header_is_not_drawn() {
     let pocket = render::themes_for(render::Target::Pocket);
