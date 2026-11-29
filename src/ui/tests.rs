@@ -1948,3 +1948,112 @@ fn the_picked_ticket_tile_says_so_and_wears_the_two_point_rule() {
     assert_eq!(rule.fill, coral(), "the rule is not the accent's coral");
     assert!(!els.iter().any(|e| e.key.as_deref() == Some("theme-diner-picked")), "an unchosen tile drew the rule");
 }
+
+// ---- TP-206 lot B2: the frame picker and its reserved field -------------------------------
+
+#[test]
+fn a_frame_only_adds_its_reserved_field_while_chosen() {
+    let mut s = App::default();
+    assert!(!s.theme_fields().contains_key("_frame"), "no frame means no reserved field");
+    for id in FrameId::ALL {
+        s.set_frame(id);
+        assert_eq!(s.theme_fields().get("_frame").map(String::as_str), Some(id.id()));
+        // A second press on the same pill is the "none" choice.
+        s.set_frame(id);
+        assert!(!s.theme_fields().contains_key("_frame"), "{} was not cleared", id.id());
+    }
+}
+
+#[test]
+fn clicking_a_frame_pill_inks_the_ticket_and_clicking_it_again_clears_it() {
+    fn scene(s: &mut App) {
+        s.drawer_open = false;
+        s.set_theme(render::Theme::Receipt);
+        s.text = rune::TextEdit::new("cadre test");
+        s.refresh();
+    }
+    let mut rt = picked_scene(scene);
+    rt.state.refresh();
+    assert_eq!(rt.state.frame, None, "the scene starts without a frame");
+    let before = rt.state.composed.clone().expect("a composed receipt");
+
+    let at = center_of(&rt, "choice-1");
+    assert!(rt.contains("choice-1", at.0, at.1), "the Corners pill's centre is not pickable");
+    click_at(&mut rt, at);
+    assert_eq!(rt.state.frame, Some(FrameId::Corners), "the pill did not set the frame");
+    rt.state.refresh();
+    let framed = rt.state.composed.clone().expect("a composed receipt");
+    assert_ne!(framed, before, "the frame added no ink to the rendered ticket");
+
+    let at = center_of(&rt, "choice-1");
+    click_at(&mut rt, at);
+    assert_eq!(rt.state.frame, None, "pressing the chosen pill again cleared it");
+    rt.state.refresh();
+    let cleared = rt.state.composed.clone().expect("a composed receipt");
+    assert_eq!(cleared, before, "the ticket is byte-for-byte what it was before the frame");
+}
+
+#[test]
+fn a_named_ticket_puts_its_frame_back_and_an_old_one_has_none() {
+    fn setup(s: &mut App) {
+        s.drawer_open = false;
+        s.set_theme(render::Theme::Receipt);
+        s.text = rune::TextEdit::new("ticket");
+        s.frame = Some(FrameId::Stamp);
+        s.save_preset("encadre");
+        s.frame = None;
+        s.save_preset("nu");
+    }
+    let (mut rt, file) = preset_scene(setup);
+    assert_eq!(rt.state.presets().len(), 2);
+
+    rt.state.frame = Some(FrameId::Lace);
+    rt.state.apply_preset("encadre");
+    assert_eq!(rt.state.frame, Some(FrameId::Stamp), "the preset restored its frame");
+    rt.state.apply_preset("nu");
+    assert_eq!(rt.state.frame, None, "an unframed preset clears the frame");
+
+    // A file written before frames existed has no `frame=` line at all. It still applies.
+    let old = crate::settings::parse_presets("preset=ancien
+theme=receipt
+body=vieux
+end
+");
+    assert_eq!(old.len(), 1);
+    assert!(old[0].frame.is_empty());
+    rt.state.presets = old;
+    rt.state.frame = Some(FrameId::Corners);
+    rt.state.apply_preset("ancien");
+    assert_eq!(rt.state.frame, None, "an old preset never invents a frame");
+    let _ = std::fs::remove_file(&file);
+}
+
+#[test]
+fn the_frame_pills_stay_inside_the_settings_card() {
+    for width in SCENE_WIDTHS {
+        let mut app = App::default();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        app.images = Some(rune::ImageCache::new(waker));
+        app.drawer_open = false;
+        app.right_open = Some(RightSection::Theme);
+        app.set_theme(render::Theme::Receipt);
+        app.refresh();
+        let mut rt = rune::Runtime::new(app, view, (width, 940.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        let card = rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("settings-card"))
+            .unwrap_or_else(|| panic!("{width}: no settings-card in the tree"));
+        let inner_l = card.rect[0] + CARD_PAD;
+        let inner_r = card.rect[0] + card.rect[2] - CARD_PAD;
+        for i in 0..FrameId::ALL.len() {
+            let key = format!("choice-{i}");
+            let r = rect_of(&rt, &key);
+            assert_finite(&key, r);
+            assert!(r[0] >= inner_l - 1.0 && r[0] + r[2] <= inner_r + 1.0,
+                "{width}: {key} {:?} leaves the [{inner_l:.1}, {inner_r:.1}] card", r);
+        }
+    }
+}

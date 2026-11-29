@@ -15,7 +15,7 @@ use crate::app::{App, Link, Mode, RightSection};
 use crate::fx;
 use crate::jobs::clamp_copies;
 use crate::protocol;
-use crate::render::{self, Align, CodeKind, Dither, EcLevel, Family, FontChoice, Theme};
+use crate::render::{self, Align, CodeKind, Dither, EcLevel, Family, FontChoice, FrameId, Theme};
 use crate::style::{self, amber, coral, dim, ink, mint, on_accent, panel, pink, red};
 use crate::update::{self, Update};
 use crate::version;
@@ -1219,14 +1219,36 @@ fn terminal_settings(s: &App) -> El {
         }))
 }
 
+/// The frame picker, a row of five pills under the text strip. The frame is applied after the
+/// theme, so it is a property of the ticket rather than of Plain's font settings; Plain itself
+/// keeps its whole sheet writable, which leaves a frame nothing to draw on, so the picker is not
+/// shown there. Pressing the chosen pill again clears it — no sixth "none" pill to fit in.
+fn frame_picker(s: &App) -> Option<El> {
+    if s.theme == Theme::Plain {
+        return None;
+    }
+    let labels = FrameId::ALL.map(FrameId::label);
+    let picked = s.frame.and_then(|id| FrameId::ALL.iter().position(|f| *f == id));
+    Some(field(
+        "Frame",
+        choice_fit(&labels, picked, |s: &mut App, i| s.set_frame(FrameId::ALL[i])),
+    ))
+}
+
 /// The settings of the mode, on one line under the paper (two when the window is narrow): they
 /// belong to the page, not to the drawer of galleries. Built in the same widgets and handlers the
 /// drawer used, only laid out beside their names instead of in a card.
 fn settings_strip(s: &App) -> El {
     match s.mode {
-        // The strip stays exactly where it was; the pictogram chips sit under it in the same card.
-        // The other tabs keep the card they have today.
-        Mode::Text => col().w_full().gap(ROW_GAP).child(text_settings(s)).child(pictogram_section(s)).child(preset_section(s)),
+        // The strip stays exactly where it was; the frame and pictogram chips sit under it in the
+        // same card. The other tabs keep the card they have today.
+        Mode::Text => {
+            let mut out = col().w_full().gap(ROW_GAP).child(text_settings(s));
+            if let Some(pick) = frame_picker(s) {
+                out = out.child(pick);
+            }
+            out.child(pictogram_section(s)).child(preset_section(s))
+        },
         Mode::Image => image_settings(s),
         Mode::Codes => code_settings(s),
         Mode::Terminal => terminal_settings(s),

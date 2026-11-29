@@ -289,6 +289,8 @@ pub struct TicketPreset {
     pub margin_x: u32,
     /// `FontChoice::label()` and the `Align` variant's name.
     pub font: String,
+    /// `FrameId::id()` of the ornament; empty in presets saved before frames existed.
+    pub frame: String,
     pub align: String,
     pub invert: bool,
     pub break_anywhere: bool,
@@ -316,6 +318,7 @@ impl TicketPreset {
             margin_y: 8.0_f32.to_bits(),
             margin_x: 8.0_f32.to_bits(),
             font: "Sans".into(),
+            frame: String::new(),
             align: "Left".into(),
             invert: false,
             break_anywhere: false,
@@ -407,6 +410,10 @@ pub fn parse_presets(text: &str) -> Vec<TicketPreset> {
             }
         } else if let Some(v) = line.strip_prefix("font=") {
             p.font = unescape(v);
+        } else if let Some(v) = line.strip_prefix("frame=") {
+            // Kept as written: `app` parses it with `FrameId::parse`, like the `_frame` field.
+            // An unknown value simply means no frame, and an absent line means an old preset.
+            p.frame = unescape(v);
         } else if let Some(v) = line.strip_prefix("align=") {
             p.align = unescape(v);
         } else if let Some(v) = line.strip_prefix("px=") {
@@ -476,6 +483,10 @@ pub fn render_presets(presets: &[TicketPreset]) -> String {
             out.push_str(&format!("field={}={}\n", escape(key), escape(value)));
         }
         out.push_str(&format!("font={}\n", escape(&p.font)));
+        // Omitted for an old, unframed preset: the file stays byte-for-byte what it was.
+        if !p.frame.is_empty() {
+            out.push_str(&format!("frame={}\n", escape(&p.frame)));
+        }
         out.push_str(&format!("align={}\n", escape(&p.align)));
         out.push_str(&format!("px={}\n", p.px));
         out.push_str(&format!("line_gap={}\n", p.line_gap));
@@ -691,6 +702,7 @@ mod tests {
             margin_y: 8.0_f32.to_bits(),
             margin_x: 8.0_f32.to_bits(),
             font: "Old English".into(),
+            frame: "lace".into(),
             align: "Center".into(),
             invert: true,
             break_anywhere: true,
@@ -711,6 +723,19 @@ mod tests {
         assert!(text.starts_with("preset=mon ticket\n"));
         assert!(text.ends_with("end\n"));
         assert_eq!(parse_presets(&text), [p], "everything comes back, byte for byte");
+    }
+
+    #[test]
+    fn a_preset_saved_before_frames_still_round_trips_without_one() {
+        let mut p = sample_preset("vieux");
+        p.frame.clear();
+        let text = render_presets(&[p.clone()]);
+        assert!(!text.contains("frame="), "no frame line for a preset saved before frames");
+        assert_eq!(parse_presets(&text), [p], "the old file still reads back unchanged");
+
+        let old = parse_presets("preset=ancien\ntheme=receipt\nbody=vieux\nend\n");
+        assert_eq!(old.len(), 1);
+        assert!(old[0].frame.is_empty(), "an absent line is no frame, not a garbled one");
     }
 
     #[test]

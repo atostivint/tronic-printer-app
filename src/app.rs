@@ -14,7 +14,7 @@ use crate::gallery::{self, Gallery};
 use crate::ipc::IpcMsg;
 use crate::jobs::{clamp_copies, MAX_CM};
 use crate::protocol::{self, Bitmap, Density};
-use crate::render::{self, Align, CodeOpts, FontChoice, PictureOpts, Source, TextOpts, Theme};
+use crate::render::{self, Align, CodeOpts, FontChoice, FrameId, PictureOpts, Source, TextOpts, Theme};
 use crate::settings;
 use crate::term::{self, Term};
 use crate::update::Update;
@@ -268,6 +268,9 @@ pub struct App {
     pub text_opts: TextOpts,
     /// How the text is dressed, and the little form that theme asks for.
     pub theme: Theme,
+    /// The ornament drawn on the finished ticket, after the theme. `None` means no frame: the
+    /// reserved `_frame` field is then absent, so old presets and golden tickets keep their ink.
+    pub frame: Option<FrameId>,
     /// The name of the last pictogram picked, from [`crate::render::svg::ICONS`]. The UI highlights
     /// its chip with this; the ink itself comes from [`App::placements`], which may hold several.
     pub icon: String,
@@ -421,6 +424,7 @@ impl Default for App {
             text: TextEdit::new(""),
             text_opts: TextOpts::default(),
             theme: Theme::Plain,
+            frame: None,
             icon: String::new(),
             placements: Vec::new(),
             icon_drag: None,
@@ -699,7 +703,17 @@ impl App {
         if self.theme.is_form() {
             out.insert("_closing".into(), if self.closing_line { "on" } else { "off" }.into());
         }
+        if let Some(id) = self.frame {
+            out.insert("_frame".into(), id.id().into());
+        }
         out
+    }
+
+    /// Pick a frame, or clear it when the same one is picked again. Pressing the chosen pill a
+    /// second time is the "none" choice: five pills, no sixth chip to find room for in the card.
+    pub fn set_frame(&mut self, id: FrameId) {
+        self.frame = if self.frame == Some(id) { None } else { Some(id) };
+        self.touch();
     }
 
     /// Set the name highlighted on the pictogram chip. The ink comes from [`App::add_icon`]; this
@@ -889,6 +903,7 @@ impl App {
             margin_y: self.text_opts.margin_y.to_bits(),
             margin_x: self.text_opts.margin_x.to_bits(),
             font: self.text_opts.font.label().to_string(),
+            frame: self.frame.map(|id| id.id().to_string()).unwrap_or_default(),
             align: match self.text_opts.align {
                 Align::Left => "Left",
                 Align::Center => "Center",
@@ -946,6 +961,8 @@ impl App {
         self.text_opts.margin_y = f32::from_bits(preset.margin_y);
         self.text_opts.margin_x = f32::from_bits(preset.margin_x);
         self.text_opts.font = preset_font(&preset.font);
+        // An older preset has an empty value: `parse` gives no frame, as for any reserved field.
+        self.frame = FrameId::parse(&preset.frame);
         self.text_opts.align = preset_align(&preset.align);
         self.text_opts.invert = preset.invert;
         self.text_opts.break_anywhere = preset.break_anywhere;
