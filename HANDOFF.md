@@ -1,16 +1,17 @@
-# Handoff (état au 2026-11-29, après les trois lots interface)
+# Handoff (état au 2026-11-29, après les trois lots interface et le lot connexion)
 
 Lis `AGENTS.md` d'abord. Ce fichier est l'état des travaux et le backlog ; reste court et vrai.
 Règle pour tous les agents : sur toute décision UI, critique ta propre décision — deux ou trois
 objections concrètes et ce qui te ferait changer d'avis, pas seulement une description.
 
 ## État du dépôt
-- Branche `feat/fx-revamp`, HEAD `58e63bc` (« Fix Corners frame to draw four mirrored brackets »). Rien n'est poussé.
-- Tests : **556 passés, 9 ignorés** (+ 33 `tronic-mcp`, 8 `tronic-print`) ; suite verte.
-- Copie QA `#239` construite sur `58e63bc`, rien n'a été vu à l'écran par l'utilisateur.
+- Branche `feat/fx-revamp`, HEAD `be7099a` (lot connexion : première imprimante détectée, Label inclus, reconnexion auto). Rien n'est poussé.
+- Tests : **563 passés, 9 ignorés** (+ 33 `tronic-mcp`, 8 `tronic-print`) ; suite verte.
+- Copie QA `#241` construite sur `be7099a`, rien n'a été vu à l'écran par l'utilisateur.
 - Workers sur `opencode-go/hy4-flash-free` ; modèles locaux `bc250` éteints ; un seul build à la fois, via `.\tools\build.ps1`, `CARGO_TARGET_DIR` dédié.
 
 ### Commits récents (plus récent d'abord)
+- `be7099a` — connexion : première imprimante (DP-L13 incluse), reconnexion auto, silence en auto.
 - `58e63bc` — correctif Corners : quatre crochets orientés, test non vacue.
 - `bc8f0f9` — lot C1 : 15 polices, aperçu et ligne de repli.
 - `9548486` — lot B2 : sélecteur FRAME et presets rétrocompatibles.
@@ -38,7 +39,14 @@ objections concrètes et ce qui te ferait changer d'avis, pas seulement une desc
 
 ## Suite (29 nov.) — Corners et diagnostic connexion
 - `58e63bc` — `FrameId::Corners` (`src/render/frame.rs`) dessine quatre crochets `┌ ┐ └ ┘` au lieu de quatre `┌` ; test d'orientation non vacue, revue sans must-fix, 556 tests verts. Démo 1:1 lue : `run\_frames-demo.png` + deux zooms. Réserves non corrigées : marge 2 pt, cadre posé après rotation/masquage, pas de régions d'exclusion pour les thèmes SVG.
-- TP-209a (lecture seule) — la bulle « The printer ghosted me. Again. » n'est **pas** une déconnexion BLE mais un `Event::Error` « not found » de `pick_target` en auto-connexion Pocket-only (`ble.rs:297-299`, `ble.rs:1068-1087`) : un Label seul est détecté puis refusé. Questions ouvertes : imprimante allumée au moment de la capture ? faut-il autoriser l'auto-connexion Label ?
+- TP-209a (lecture seule) — la bulle « The printer ghosted me. Again. » n'est **pas** une déconnexion BLE mais un `Event::Error` « not found » de `pick_target` en auto-connexion Pocket-only (`ble.rs:297-299`, `ble.rs:1068-1087`) : un Label seul est détecté puis refusé. Question tranchée depuis : oui, autoriser l'auto-connexion au Label (voir ci-dessous).
+
+### Lot connexion (`be7099a`)
+- Décision utilisateur du 29 nov. : au démarrage, auto-connexion à la **première imprimante détectée, étiqueteuse DP-L13 comprise**. Cela **remplace** la règle TP-194 / `3f7fe3c` « jamais de Label auto-connecté ».
+- Reconnexion automatique après une déconnexion subie ; un **choix explicite** devient la cible de reconnexion ; **Disconnect** arrête la reconnexion jusqu'à **Connect**.
+- Si aucune connexion n'est possible, on reste **offline en silence** : plus de bulle « The printer ghosted me. Again. » en auto.
+- Garde d'impression Label intacte (`on_a_label_printer` / `send_job`) ; le gros correctif BLE de `3f7fe3c` (lien vidé avant `Disconnected`, `min_by` pour le Pocket le plus fort) reste inchangé pour l'impression.
+- 7 tests, revue sans bloquant après renforcement de 2 tests non vacuous. QA d'abord bloquée par `tronic-mcp.exe` (PID 77624, Antigravity) qui verrouillait `target\mine\release\tronic-mcp.exe` ; arrêt autorisé par l'utilisateur, puis `qa.ps1` exit 0 → `#241`.
 
 ## Revues et QA
 - Les trois lots ont été relus par agents sur captures PNG ; aucun clic utilisateur, aucun déplacement de fenêtre, aucune impression physique.
@@ -47,7 +55,7 @@ objections concrètes et ce qui te ferait changer d'avis, pas seulement une desc
 ## Ce qui marche (snapshots et tests)
 - Barre haute : marque + sélecteur d'appareil. Galerie repliable à gauche (rail 64 pt, quatre tuiles + caret, panneau 340 pt). Colonne droite : trois cartes repliables Theme / Print / App settings, une seule ouverte.
 - Aperçu = papier : boîte de saisie coupée comme le ticket (`src/ui/write.rs`, `box_text_size` / `write_box`) ; 22 pt pour un corps thématé, `(h * 0.62).clamp(15, 26)` pour les champs.
-- Connexion : lampe bleue, Print grisé en `dim_soft()`, contrôles sombres à `control_border()`. Auto-connexion au Pocket au signal le plus fort ; Disconnect l'arrête jusqu'à Connect ; un Label seul n'est jamais auto-connecté.
+- Connexion : lampe bleue, Print grisé en `dim_soft()`, contrôles sombres à `control_border()`. Auto-connexion à la première imprimante détectée (Label inclus) ; reconnexion après déconnexion subie ; Disconnect l'arrête jusqu'à Connect ; silence si aucune connexion.
 - Le ticket est le formulaire : champs dans `App::theme_edits` tapés sur le papier (`App::edit_for`), pas de champs latéraux dupliqués. Une impression = un état `Printing` avec garde-fou ; 5 copies max.
 - 67 thèmes intégrés, dont 22 étiquettes ; billets de train à quatre champs (`MAX_FIELDS = 8`), même texte = même ticket (`Ctx::seed`), longs billets mis à l'échelle.
 - Étiquettes 30 × 14 mm, page 240 × 112 points ; `render_svg` lit `data-fit` et descend la police (1.0 → 0.72, plancher 22). Planches : `THEME_SHEETS=dir` + `cargo test label_sheets -- --ignored` (args en tableau sous PowerShell).
@@ -63,7 +71,7 @@ objections concrètes et ce qui te ferait changer d'avis, pas seulement une desc
 ## Ce qui reste
 - Recherche / familles repliables dans la galerie, sélecteur papier explicite, familles personnalisables, cadre pour Plain, `focus_selected` sur les pastilles, CLI/jobs limité aux 5 anciens slugs de police.
 - Duplications cohérentes mais redondantes à trancher : `review_mode` (App + global + texte), palette (`PaletteId` + `AtomicU8` + `App.palette`), garde Label dans `jobs.rs`.
-- BLE : aucune vérification matérielle ; erreur générique « Printer not found » même si un Label est visible ; fin de lecteur pendant un print détectée avec délai.
+- BLE : aucune vérification matérielle ; en auto, plus de bulle « Printer not found » quand rien n'est joignable (silence) ; fin de lecteur pendant un print détectée avec délai.
 - Impression physique, glisser réel de la fenêtre (`e6fcd25`), clic de l'utilisateur, deux imprimantes connectées, ressenti au démarrage : **non vérifiés**.
 - Hover / pressed sur ~19 boutons custom ; corrections de scène en attente d'accord (taille de l'imprimante, aurora FX).
 - `DESIGN.md` dit LABEL 11 pt alors que le Rune épinglé fait 12 pt ; `no_hex_literals_are_left_in_the_views` ne couvre pas `src/ui/ghost.rs`.
