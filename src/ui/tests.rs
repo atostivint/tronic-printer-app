@@ -1648,6 +1648,127 @@ fn app_settings_writes_fx_once_and_keeps_the_switch_named() {
         "hide_label still draws a second, visible FX inside the switch");
 }
 
+// ---- TP-196: drawer and printer-panel transitions, driven by real pointer events ----
+
+/// `elements()` still lists an element on its way out, flagged `exiting`. A press rebuilds the
+/// tree before we look again, so only the live elements describe the state just clicked into.
+fn has_key(rt: &rune::Runtime<App>, key: &str) -> bool {
+    rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn has_text(rt: &rune::Runtime<App>, text: &str) -> bool {
+    rt.elements().into_iter().any(|e| !e.exiting && e.text.as_deref() == Some(text))
+}
+
+/// A keyed control must be the topmost element at its own centre before we press it — the same
+/// paint-order hit test a real pointer makes (as in `clicking_a_pictogram_overlay_calls_add_icon`).
+fn assert_pickable(rt: &rune::Runtime<App>, key: &str) {
+    let at = center_of(rt, key);
+    let picked = rt.element_at(at.0, at.1).unwrap_or_else(|| panic!("nothing pickable at {key}'s centre"));
+    assert_eq!(picked.key(), Some(key), "{key} is not the topmost element at its centre: {:?}", picked.key());
+}
+
+/// A fold swaps a whole subtree, so its controls arrive with a presence transition and a moving
+/// layout. Rune's hit test and press capture read the committed frame: give the motion time to
+/// finish before measuring a point or pressing it.
+fn settle(rt: &mut rune::Runtime<App>) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn scene_right_theme(s: &mut App) {
+    s.drawer_open = false;
+    s.right_open = Some(RightSection::Theme);
+}
+
+#[test]
+fn clicking_the_fold_caret_shuts_and_reopens_the_left_gallery() {
+    let mut rt = picked_scene(scene_text);
+    // Shut: the rail of mode tiles stands in for the gallery.
+    assert!(!rt.state.drawer_open, "the text scene starts with the gallery shut");
+    assert!(has_key(&rt, "mode-rail"), "the shut gallery is the rail");
+    assert!(has_key(&rt, "fold-open"), "the rail carries the open caret");
+    assert!(!has_key(&rt, "themes-panel"), "the gallery is not laid out while shut");
+    settle(&mut rt);
+    assert_pickable(&rt, "fold-open");
+    let at = center_of(&rt, "fold-open");
+    click_at(&mut rt, at);
+
+    // Open: the rail is replaced by the themes panel and the caret turns towards the edge.
+    assert!(rt.state.drawer_open, "the caret did not open the gallery");
+    assert!(has_key(&rt, "themes-panel"), "the gallery is now laid out");
+    assert!(!has_key(&rt, "mode-rail"), "the rail is still laid out while the gallery is open");
+    assert!(has_key(&rt, "fold-shut"), "the caret now closes the gallery");
+    assert!(!has_key(&rt, "fold-open"), "the open caret is gone");
+    settle(&mut rt);
+    assert_pickable(&rt, "fold-shut");
+    let at = center_of(&rt, "fold-shut");
+    click_at(&mut rt, at);
+
+    assert!(!rt.state.drawer_open, "the fold caret did not shut the gallery again");
+    assert!(has_key(&rt, "mode-rail"), "the rail is back");
+    assert!(has_key(&rt, "fold-open"), "the caret is an open one again");
+    assert!(!has_key(&rt, "themes-panel"), "the gallery is still laid out after folding");
+}
+
+#[test]
+fn clicking_right_caret_moves_the_one_open_section_then_closes_it() {
+    let mut rt = picked_scene(scene_right_theme);
+    // Theme starts open: its body is laid out, the other two are not.
+    assert_eq!(rt.state.right_open, Some(RightSection::Theme));
+    assert!(has_key(&rt, "pictogram-scroll"), "Theme's pictogram body is not visible");
+    assert!(!has_text(&rt, "PRINT"), "Print's body is already visible");
+    assert!(!has_key(&rt, "gallery-limit"), "App's body is already visible");
+    settle(&mut rt);
+    assert_pickable(&rt, "right-caret-print");
+    let at = center_of(&rt, "right-caret-print");
+    click_at(&mut rt, at);
+
+    // One open at a time: Theme folded away, Print unfolded.
+    assert_eq!(rt.state.right_open, Some(RightSection::Print), "the caret did not switch sections");
+    assert!(!has_key(&rt, "pictogram-scroll"), "Theme's body stayed visible");
+    assert!(has_text(&rt, "PRINT"), "Print's body caption is not visible");
+    assert!(!has_key(&rt, "gallery-limit"), "App's body turned visible too");
+    settle(&mut rt);
+    assert_pickable(&rt, "right-caret-print");
+    let at = center_of(&rt, "right-caret-print");
+    click_at(&mut rt, at);
+
+    assert_eq!(rt.state.right_open, None, "the second press did not close the section");
+    assert!(!has_key(&rt, "pictogram-scroll"), "Theme's body stayed open");
+    assert!(!has_text(&rt, "PRINT"), "Print's body stayed open");
+    assert!(!has_key(&rt, "gallery-limit"), "App's body stayed open");
+}
+
+#[test]
+fn offline_pill_opens_the_printers_panel_and_its_caret_shuts_it() {
+    let mut rt = picked_scene(scene_text);
+    assert!(matches!(rt.state.link, Link::Offline), "the pill is only a shortcut when offline");
+    assert!(has_key(&rt, "status-pill"), "the offline pill is missing from the stage footer");
+    assert!(has_key(&rt, "printer-fold-open"), "the printers panel starts folded");
+    assert!(!has_key(&rt, "printer-fold-shut"), "the shut caret is already up");
+    assert!(!has_text(&rt, "PRINTERS"), "the printers panel is already open");
+    let at = center_of(&rt, "status-pill");
+    let picked = rt.element_at(at.0, at.1).expect("nothing pickable at the offline pill's centre");
+    assert!(picked.path().contains("status-pill"), "the press did not land inside the status pill: {}", picked.path());
+    click_at(&mut rt, at);
+
+    assert!(rt.state.printers_open, "the offline pill did not open the printers panel");
+    assert!(has_key(&rt, "printer-fold-shut"), "the caret now closes the panel");
+    assert!(!has_key(&rt, "printer-fold-open"), "the open caret is gone");
+    assert!(has_text(&rt, "PRINTERS"), "the panel caption is not laid out");
+    assert!(has_text(&rt, "No printer connected"), "the panel's status row is not laid out");
+    settle(&mut rt);
+    assert_pickable(&rt, "printer-fold-shut");
+    let at = center_of(&rt, "printer-fold-shut");
+    click_at(&mut rt, at);
+
+    assert!(!rt.state.printers_open, "the caret did not shut the printers panel");
+    assert!(has_key(&rt, "printer-fold-open"), "the open caret is back");
+    assert!(!has_text(&rt, "PRINTERS"), "the panel is still laid out after folding");
+}
+
 /// The picked gallery cell sits on the accent panel with the accent's own ink; the press still
 /// reaches the app's setter. All read from real element properties, not the source.
 #[test]
