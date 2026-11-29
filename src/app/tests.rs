@@ -1010,6 +1010,141 @@ use crate::voice;
     }
 
     #[test]
+    fn an_auto_connect_with_only_a_label_present_connects_that_label() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App { cmd: Some(tx), ..App::default() };
+        app.tick_connection(Instant::now());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))),
+            "with no remembered target the worker takes the first printer, Label included");
+        app.apply(Event::Connected("ML Printer_BLE".into(), Some(-40)));
+        assert_eq!(app.link, Link::Online("ML Printer_BLE".into()));
+        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"), "it becomes the retry target");
+        assert!(app.on_a_label_printer());
+        // A connection is not a printing permission: a pocket theme stays refused on that head.
+        app.text = TextEdit::new("hello");
+        app.set_theme(Theme::Receipt);
+        app.refresh();
+        assert!(!app.can_print(), "connecting a Label never unlocks a pocket job");
+    }
+
+    #[test]
+    fn a_sudden_disconnect_reconnects_to_the_same_printer() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App { cmd: Some(tx), ..App::default() };
+        app.tick_connection(Instant::now());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
+        app.apply(Event::Connected("ML Printer_BLE".into(), None));
+        app.apply(Event::Disconnected);
+        assert_eq!(app.link, Link::Offline);
+        assert!(rx.try_recv().is_err(), "no instant retry: the pause starts at the drop");
+        let later = Instant::now() + std::time::Duration::from_secs(13);
+        assert!(app.tick_connection(later).is_some());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"),
+            "the same head, never a fresh scan that might pick another one");
+    }
+
+    #[test]
+    fn an_auto_miss_stays_offline_without_an_error_bubble() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App { cmd: Some(tx), ..App::default() };
+        app.tick_connection(Instant::now());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
+        app.apply(Event::Error("Printer not found. Switch it on, close the phone app".into()));
+        assert_eq!(app.link, Link::Offline);
+        assert!(app.error.is_none(), "no ghost bubble when nobody answered an automatic scan");
+        assert!(app.error_at.is_none(), "and no bubble timestamp");
+        assert!(app.tick_connection(Instant::now()).is_some());
+        assert!(rx.try_recv().is_err(), "even quiet misses wait for the retry pause");
+        let later = Instant::now() + std::time::Duration::from_secs(13);
+        app.tick_connection(later);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))), "still looking, quietly");
+        app.apply(Event::Error("Printer not found".into()));
+        assert!(app.error.is_none(), "a second miss is just as quiet");
+    }
+
+    #[test]
+    fn a_remembered_printer_that_is_off_fails_quietly_too() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App { cmd: Some(tx), ..App::default() };
+        app.tick_connection(Instant::now());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
+        app.apply(Event::Connected("ML Printer_BLE".into(), None));
+        app.apply(Event::Disconnected);
+        let later = Instant::now() + std::time::Duration::from_secs(13);
+        app.tick_connection(later);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"));
+
+        // The device was turned off: same "not found", same quiet Offline, target kept for later.
+        app.apply(Event::Error("Printer not found. Switch it on".into()));
+        assert_eq!(app.link, Link::Offline);
+        assert!(app.error.is_none(), "an automatic retry of a remembered head is still quiet");
+        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"));
+    }
+
+    #[test]
+    fn preferring_another_printer_changes_the_reconnect_target() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App { cmd: Some(tx), ..App::default() };
+        app.tick_connection(Instant::now());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
+        app.apply(Event::Connected("ML Printer_BLE".into(), None));
+        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"), "auto-connect records the head it got");
+        app.apply(Event::Disconnected);
+
+        app.prefer("Mini Pocket Printer_BLE", protocol::Kind::Pocket);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"),
+            "the explicit pick is what Connect sends now");
+        app.apply(Event::Disconnected);
+        let later = Instant::now() + std::time::Duration::from_secs(13);
+        app.tick_connection(later);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"),
+            "and it is the pick, not the old Label, that the ticker retries");
+    }
+
+    #[test]
+    fn disconnect_stops_reconnecting_an_auto_connected_printer() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App { cmd: Some(tx), ..App::default() };
+        app.tick_connection(Instant::now());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
+        app.apply(Event::Connected("ML Printer_BLE".into(), None));
+
+        app.disconnect();
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Disconnect)));
+        app.apply(Event::Disconnected);
+        let later = Instant::now() + std::time::Duration::from_secs(60);
+        assert!(app.tick_connection(later).is_none(), "Disconnect wins until a new Connect");
+        assert!(rx.try_recv().is_err(), "nothing reaches the worker");
+
+        app.connect();
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"),
+            "Connect starts again, on the same head");
+    }
+
+    #[test]
+    fn real_errors_keep_their_bubble_even_during_auto_connect() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App { cmd: Some(tx), ..App::default() };
+        app.tick_connection(Instant::now());
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
+        // The auto scan missed: that "not found" is normal, not a bubble. On the old code the
+        // handler always set `error`, so this assertion fails there and proves the filter.
+        app.apply(Event::Error("Printer not found. Switch it on and close the phone app".into()));
+        assert!(app.error.is_none(), "an auto miss is quiet");
+        app.apply(Event::Error("Bluetooth is not available: no adapter".into()));
+        assert_eq!(app.link, Link::Offline);
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("Bluetooth is not available")));
+        assert!(app.error_at.is_some(), "a dead radio is a real failure");
+
+        // An explicit pick that misses is a real error too, not an automatic quiet miss.
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        let mut picked = App { cmd: Some(tx2), preferred: Some("Missing Printer".into()), ..App::default() };
+        picked.connect();
+        picked.apply(Event::Error("Printer not found. Switch it on".into()));
+        assert!(picked.error.is_some(), "the user asked for that printer: say it was not found");
+    }
+
+    #[test]
     fn device_info_and_signal_are_kept_and_cleared_with_the_link() {
         let mut app = App::default();
         app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), Some(-51)));

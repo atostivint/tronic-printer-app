@@ -26,8 +26,8 @@ pub struct PrinterInfo {
 }
 
 pub enum Cmd {
-    /// Connect to the printer the user picked, by the name discovery gave it; `None` keeps the
-    /// automatic choice (the strongest Pocket only; with no Pocket found, no auto-connect).
+    /// Connect to the printer the user picked, by the name discovery gave it; `None` picks the
+    /// first printer of the scan (strongest signal first), Label included.
     Connect(Option<String>),
     Disconnect,
     /// Ask the printer for its model, firmware, battery and paper status again.
@@ -1012,8 +1012,8 @@ mod raw_att {
 }
 
 /// Scan for every Tronic-like printer seen during the settle window, deduplicated by id and
-/// sorted by RSSI (strongest first, unknown last). A Label printer is included in the list even
-/// though it is never auto-connected.
+/// sorted by RSSI (strongest first, unknown last). Label printers are included: the first one in
+/// this list is what an automatic connection picks, whatever its kind.
 pub async fn discover_printers(adapter: &Adapter) -> Result<Vec<(Peripheral, PrinterInfo)>, String> {
     adapter.start_scan(ScanFilter::default()).await.map_err(|e| format!("scan failed: {e}"))?;
     let started = tokio::time::Instant::now();
@@ -1063,26 +1063,14 @@ pub async fn discover_printers(adapter: &Adapter) -> Result<Vec<(Peripheral, Pri
     Ok(found)
 }
 
-/// Index of the strongest Pocket printer in a discovered list, if any. Label printers are never
-/// chosen here.
-pub fn best_pocket_index(found: &[PrinterInfo]) -> Option<usize> {
-    found
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.kind == Kind::Pocket)
-        // cmp_rssi sorts strongest first, so the strongest Pocket is the minimum of that order.
-        .min_by(|(_, a), (_, b)| cmp_rssi(a.rssi, b.rssi))
-        .map(|(i, _)| i)
-}
-
-/// The printer to connect to: the one the user picked by name, or the strongest Pocket.
+/// The printer to connect to: the one the user picked by name, or the first printer of the scan.
 /// `None` when the picked name is not in the scan: the caller says "not found" and never falls
-/// back to another printer. With no pick, only a Pocket is chosen; a Label found alone must stay
-/// in the list for the user to pick explicitly, never become an automatic connection.
+/// back to another printer. With no pick, the first of `found` wins; callers pass the list
+/// strongest-first from [`discover_printers`], so that is the closest printer, Label included.
 pub fn pick_target(found: &[PrinterInfo], wanted: Option<&str>) -> Option<usize> {
     match wanted {
         Some(name) => found.iter().position(|p| p.name == name),
-        None => best_pocket_index(found),
+        None => (!found.is_empty()).then_some(0),
     }
 }
 
@@ -1115,7 +1103,7 @@ fn closer(candidate: Option<i16>, current: Option<i16>) -> bool {
 mod tests {
     use super::{
         Arc, Cmd, Duration, Event, Kind, Link, PrinterInfo, Receiver, Semaphore, Transport, Worker,
-        best_pocket_index, channel, closer, pick_target, sort_printers, unbounded_channel,
+        channel, closer, pick_target, sort_printers, unbounded_channel,
     };
     use crate::protocol;
 
@@ -1196,14 +1184,14 @@ mod tests {
     }
 
     #[test]
-    fn a_label_printer_nearest_still_picks_the_pocket_one_for_connection() {
+    fn a_closer_label_is_the_one_auto_connection_picks() {
         let mut items = vec![
             PrinterInfo { name: "ML Printer_BLE".into(), kind: Kind::Label, rssi: Some(-40) },
             PrinterInfo { name: "Mini Pocket Printer_BLE".into(), kind: Kind::Pocket, rssi: Some(-70) },
         ];
         sort_printers(&mut items);
-        let idx = best_pocket_index(&items).expect("a pocket printer exists");
-        assert_eq!(items[idx].name, "Mini Pocket Printer_BLE", "auto-connect stays on Pocket even when a Label is closer");
+        let idx = pick_target(&items, None).expect("a printer is present");
+        assert_eq!(items[idx].name, "ML Printer_BLE", "the first/strongest printer wins, Label or not");
         assert_eq!(protocol::kind_of("ML Printer_BLE"), Some(Kind::Label));
         assert_eq!(protocol::kind_of("Mini Pocket Printer_BLE"), Some(Kind::Pocket));
     }
@@ -1217,33 +1205,32 @@ mod tests {
         assert_eq!(pick_target(&items, Some("ML Printer_BLE")), Some(0), "the picked printer wins, Label or not");
         assert_eq!(pick_target(&items, Some("Mini Pocket Printer_BLE")), Some(1));
         assert_eq!(pick_target(&items, Some("Unknown")), None, "a pick that is not in the scan is a miss, never another printer");
-        assert_eq!(pick_target(&items, None), Some(1), "no pick: the strongest Pocket");
+        assert_eq!(pick_target(&items, None), Some(0), "no pick: the first, strongest printer (here a Label)");
     }
 
     #[test]
-    fn auto_connection_picks_the_strongest_pocket_even_next_to_a_closer_label() {
+    fn auto_connection_picks_the_first_printer_whatever_its_kind() {
         let mut items = vec![
             PrinterInfo { name: "ML Printer_BLE".into(), kind: Kind::Label, rssi: Some(-30) },
             PrinterInfo { name: "Mini Pocket Printer_BLE".into(), kind: Kind::Pocket, rssi: Some(-80) },
             PrinterInfo { name: "Second Pocket_BLE".into(), kind: Kind::Pocket, rssi: Some(-50) },
         ];
         sort_printers(&mut items);
-        let idx = pick_target(&items, None).expect("a Pocket is present");
-        assert_eq!(items[idx].name, "Second Pocket_BLE", "strongest Pocket wins, not the closer Label");
-        assert_eq!(pick_target(&items, Some("ML Printer_BLE")), Some(0), "an explicit Label pick still works");
+        let idx = pick_target(&items, None).expect("a printer is present");
+        assert_eq!(items[idx].name, "ML Printer_BLE", "the closest Label wins over the Pocket printers");
+        assert_eq!(pick_target(&items, Some("Mini Pocket Printer_BLE")), Some(2), "an explicit Pocket pick still works");
     }
 
     #[test]
-    fn with_no_pocket_in_the_scan_nothing_is_auto_selected() {
-        // A Label alone (or several) must stay in the list for the user to pick; automatic
-        // connection is Pocket-only.
+    fn a_label_alone_is_auto_connected_and_an_empty_scan_is_not() {
         let mut items = vec![
             PrinterInfo { name: "ML Printer_BLE".into(), kind: Kind::Label, rssi: Some(-40) },
             PrinterInfo { name: "Second Label_BLE".into(), kind: Kind::Label, rssi: Some(-70) },
         ];
         sort_printers(&mut items);
-        assert_eq!(pick_target(&items, None), None, "no Pocket: nothing is auto-connected");
+        assert_eq!(pick_target(&items, None), Some(0), "a Label alone is the first printer: connect to it");
         assert_eq!(pick_target(&items, Some("Second Label_BLE")), Some(1), "an explicit Label pick still works");
+        assert_eq!(pick_target(&[], None), None, "no printer at all: nothing to connect to");
         assert_eq!(pick_target(&items, Some("Unknown")), None, "an unknown name is a miss, never a fallback");
     }
 }

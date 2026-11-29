@@ -235,12 +235,16 @@ pub struct App {
     pub preferred: Option<String>,
     /// The kind of the picked printer, so a print can be refused before it is built.
     pub preferred_kind: Option<protocol::Kind>,
-    /// Connect to the chosen printer by itself, and try again whenever that link drops. It never
-    /// picks a printer on its own: without a choice there is nothing to connect to.
+    /// Connect by itself on startup and try again whenever the link drops. With no remembered
+    /// target the worker picks the first printer of its scan; once one has come up its name is
+    /// remembered and the retries go back to that same head.
     pub auto_connect: bool,
     /// The user pressed Disconnect: stay off until they press Connect.
     pub user_disconnected: bool,
     pub last_attempt: Option<Instant>,
+    /// The last Connect came from the ticker, not from the user. "Not found" is normal when a
+    /// printer is off: such an attempt stays Offline quietly, without the ghost's error bubble.
+    pub auto_attempt: bool,
     pub status: String,
     pub error: Option<String>,
     /// The life of the current (or last) print.
@@ -409,6 +413,7 @@ impl Default for App {
             auto_connect: true,
             user_disconnected: false,
             last_attempt: None,
+            auto_attempt: false,
             status: "Not connected".into(),
             error: None,
             printing: Printing::Idle,
@@ -1307,26 +1312,33 @@ impl App {
         }
     }
 
-    pub fn connect(&mut self) {
-        // No pick yet: the worker would fall back to the strongest Pocket printer, which is the
-        // "Automatic" this app no longer has. Say what to do instead, and send nothing.
-        let Some(preferred) = self.preferred.clone() else {
-            self.link = Link::Offline;
-            self.status = "Choose a printer".into();
-            self.touch();
-            return;
-        };
+    /// Send one Connect. Every path to the radio goes through `send`, so `--review` still refuses
+    /// it; `None` asks the worker to take the first printer of its scan.
+    fn send_connect(&mut self, wanted: Option<String>) {
         self.error = None;
         self.user_disconnected = false;
         self.last_attempt = Some(Instant::now());
         self.status = voice::connecting(self.next_seed()).into();
         // Only show "Connecting…" when the command actually reached a worker. A refused send
         // (notably in `--review`, where there is no worker) would otherwise leave the pill stuck.
-        if self.send(Cmd::Connect(Some(preferred))) {
+        if self.send(Cmd::Connect(wanted)) {
             self.link = Link::Connecting;
         } else {
             self.link = Link::Offline;
         }
+    }
+
+    /// The user pressed Connect. With no remembered target there is nothing to reconnect to: the
+    /// ticker does that first scan on its own, so say what to do instead and send nothing.
+    pub fn connect(&mut self) {
+        self.auto_attempt = false;
+        let Some(preferred) = self.preferred.clone() else {
+            self.link = Link::Offline;
+            self.status = "Choose a printer".into();
+            self.touch();
+            return;
+        };
+        self.send_connect(Some(preferred));
     }
 
     pub fn disconnect(&mut self) {
@@ -1429,9 +1441,10 @@ impl App {
         self.touch();
     }
 
-    /// Called every frame: connect to the chosen printer by itself, and try again after a miss.
-    /// Returns when to look again. With nothing chosen it still goes looking: a fresh install has
-    /// no memory, so the first scan is sent and the worker picks the printer it finds.
+    /// Called every frame: start the first connection and try again after a drop or a miss.
+    /// Returns when to look again. Without a remembered target the worker picks the first printer
+    /// of its scan; once one has come up, `preferred` holds its name and every retry goes back to
+    /// that same head, until the user picks another one with `prefer`.
     pub fn tick_connection(&mut self, now: Instant) -> Option<std::time::Duration> {
         const RETRY: std::time::Duration = std::time::Duration::from_secs(12);
         if !self.auto_connect
@@ -1443,22 +1456,14 @@ impl App {
             // up (connecting, online, or printing rides on an online link).
             return None;
         }
-        if self.preferred.is_none() {
-            // Fresh install, nothing remembered and the user did not press Disconnect: hand the
-            // choice to the worker, which picks the first printer its scan finds. The advertised
-            // name is a hint, not a requirement — it varies ("Mini Pocket Printer_BLE", "Tronic", …).
-            self.error = None;
-            self.last_attempt = Some(Instant::now());
-            self.link = Link::Connecting;
-            self.status = voice::connecting(self.next_seed()).into();
-            self.send(Cmd::Connect(None));
-            // The scan takes a while; look again once it has had time to end.
-            return Some(RETRY);
-        }
         match self.last_attempt {
             Some(t) if now.duration_since(t) < RETRY => Some(RETRY - now.duration_since(t)),
             _ => {
-                self.connect();
+                self.auto_attempt = true;
+                // No target yet: the worker takes the first printer it finds, Label included.
+                // Otherwise retry the head that came up — never silently switch device.
+                let wanted = self.preferred.clone();
+                self.send_connect(wanted);
                 // The scan takes a while; look again once it has had time to end.
                 Some(RETRY)
             }
@@ -1786,6 +1791,10 @@ impl App {
                     None => format!("Connected to {name}"),
                 };
                 self.rssi = rssi;
+                // The head that came up is the target to retry if it drops, even when the worker
+                // picked it for us. An explicit `prefer` later overwrites it.
+                self.preferred = Some(name.clone());
+                self.auto_attempt = false;
                 self.link = Link::Online(name);
                 // The head that came up is the truth: reconcile the pick with it, so a stale Label
                 // cannot make a connected Pocket refuse pocket jobs (or the other way round).
@@ -1845,8 +1854,17 @@ impl App {
                     self.link = Link::Offline;
                     self.last_attempt = Some(Instant::now());
                 }
-                self.error_at = Some(self.clock);
-                self.error = Some(e);
+                // Nobody answered an automatic scan (printer off, out of range): that is not a
+                // failure worth a bubble, just stay Offline and look again after the retry pause.
+                // Everything else — Bluetooth down, a refused pick, a failed print — stays visible.
+                let quiet_miss = self.auto_attempt && e.to_lowercase().contains("not found");
+                self.auto_attempt = false;
+                if quiet_miss {
+                    self.status = voice::offline().into();
+                } else {
+                    self.error_at = Some(self.clock);
+                    self.error = Some(e);
+                }
             }
         }
     }
