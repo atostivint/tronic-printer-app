@@ -1,4 +1,4 @@
-# Handoff (état au 2026-11-26, après les lots performance et structure)
+# Handoff (état au 2026-11-29, après les correctifs de machines à états TP-198)
 
 Lis `AGENTS.md` d'abord (règles, build, carte du code). Ce fichier est l'état des travaux et le backlog.
 Mets-le à jour quand tu finis quelque chose ; reste court et vrai.
@@ -6,104 +6,103 @@ Mets-le à jour quand tu finis quelque chose ; reste court et vrai.
   objections concrètes, et ce qui te ferait changer d'avis — pas seulement une description.
 
 ## État du dépôt
-- Branche `feat/fx-revamp`, HEAD `b4d6fa5` (« Measure startup and shrink the release binary »).
-- Build QA `v1.2.0 #224` (issu de `b4d6fa5*`) : la copie `run\` contient le mode `--review`, les cibles tactiles,
-  la revue live et les lots structure/performance. **Rien de tout cela n'a été vu à l'écran par l'utilisateur.**
-- Tests : **522 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`), deux suites complètes vertes.
+- Branche `feat/fx-revamp`, HEAD `b626db5` (« make the printer-kind realignment assertion discriminating »).
+- Tests : **531 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`), suite verte.
 - Rien n'est poussé. Build depuis PowerShell via `.\tools\build.ps1`, ton propre `CARGO_TARGET_DIR`, un seul à la fois.
+- La copie QA date de `#224` (`b4d6fa5`) : elle **ne contient pas** les quatre commits ci-dessous. Recontruire
+  avec `.\tools\qa.ps1` avant toute revue. **Rien n'a été vu à l'écran par l'utilisateur.**
 - Workers sur `opencode-go/hy4-flash-free` ; modèles locaux `bc250` éteints à la demande de l'utilisateur.
 
 ### Commits récents (plus récent d'abord)
-- `b4d6fa5` — timings `TP_PROFILE` optionnels (silencieux par défaut) + `codegen-units = 1` en release ;
-  `strip` essayé puis retiré (2 Ko seulement), `panic=abort` refusé.
-- `c03f7dd`, `6fe8eef` — tests ui/app déplacés mot pour mot vers `src/ui/tests.rs`, `src/app/tests.rs`.
-- `608a430`, `f945d19` — handoff refresh puis polish de la revue live : FX unique, cellule « 96 » accentuée,
-  bandeau REVIEW lisible, bulle TK honnête, pill non bloqué, encre de survol corrigée, verrou sur `settings.txt`.
-- `9afc601` — cibles tactiles agrandies sans changer le look (TP-173b).
-- `5d43bd8` — mode `--review` qui ne peut ni imprimer ni écrire les réglages (TP-172).
-- `da8141d` — correctifs UI rapides issus des revues indépendantes (TP-171).
+- `b626db5` — test de réalignement rendu discriminatoire (il échoue si `fda19df` est retiré).
+- `3f7fe3c` — BLE : lien vidé avant `Disconnected` (un seul événement, état cohérent) ; plus de repli auto
+  sur Label ; `best_pocket_index` `max_by` → `min_by` car le comparateur trie `strongest-first` —
+  l'auto-connexion prenait le Pocket **le plus faible**.
+- `a55bffa` — trois tests headless des transitions de tiroirs : galerie, section droite, pilule/caret
+  des imprimantes.
+- `fda19df` — une seule réponse `active_kind()` pour Pocket/Label ; `Event::Connected` réaligne `preferred_kind`.
+- `083e5d5` — refresh handoff après les lots performance et structure.
+- `b4d6fa5` — timings `TP_PROFILE` optionnels + `codegen-units = 1` en release (exe −8,1 %).
+
+Les quatre premiers viennent de l'inventaire des machines à états (TP-193 : 21 machines, principalement
+implicites). **Revus l'un après l'autre, sans must-fix.** Aucune vérification matérielle BLE.
 
 ## Ce qui marche (vérifié par snapshots et tests)
-- Barre haute : marque + sélecteur d'appareil. Galerie repliable à gauche (rail 64 pt de quatre tuiles + caret,
+- Barre haute : marque + sélecteur d'appareil. Galerie repliable à gauche (rail 64 pt, quatre tuiles + caret,
   panneau 340 pt ouvert). Colonne droite : trois cartes repliables Theme / Print / App settings (fermées par défaut).
-- Aperçu = papier : la boîte de saisie montre la même coupe que le ticket ; `s.text_opts.px` pour un corps Plain,
+- Aperçu = papier : boîte de saisie = même coupe que le ticket ; `s.text_opts.px` pour un corps Plain,
   22 pt pour un corps thématé (coupé à son cadre), `(h * 0.62).clamp(15, 26)` pour les champs. Dessin dans
-  `src/ui/write.rs` (`box_text_size`, `write_box`) — il n'y a pas de `body.rs`. Pas de cadres translucides.
-- Connexion : lampe bleue `style::linked()` ; Print grisé et version en `dim_soft()` (plancher 4,5:1) ;
-  contrôles sombres avec `control_border()`. Auto-connexion au plus fort signal (`Cmd::Connect(None)`),
-  Disconnect l'arrête jusqu'à Connect.
+  `src/ui/write.rs` (`box_text_size`, `write_box`), pas de `body.rs`, pas de cadres translucides.
+- Connexion : lampe bleue `style::linked()` ; Print grisé en `dim_soft()` (plancher 4,5:1) ; contrôles sombres
+  avec `control_border()`. Auto-connexion au Pocket le plus fort signal (`Cmd::Connect(None)`) ;
+  Disconnect l'arrête jusqu'à Connect. Un Label seul reste visible mais n'est jamais auto-connecté.
 - Le ticket est le formulaire : champs de thème dans `App::theme_edits`, tapés sur le papier (`App::edit_for`) ;
   pas de champs latéraux dupliqués. Une impression = un état `Printing` avec garde-fou ; `JobKind`,
   `MAX_CM` / `MAX_COPIES` dans `jobs.rs` (5 copies max).
 - 43 thèmes intégrés dont `greentext` et `banner`. Billets de train : `operator`, `train`, `price`, `class`
   (`MAX_FIELDS = 8`), chacun avec une région writable et un fallback généré ; même texte = même ticket (`Ctx::seed`).
-- Billets longs mis à l'échelle pour tenir entiers ; le fantôme se tient à côté de l'imprimante ; cliquer une partie
-  pour écrire ramène le ticket à 100 %.
-- Étiquettes : 30 × 14 mm sur une page 240 × 112 points lue couchée (1 point = 0,125 mm), 17 modèles dans
+- Billets longs mis à l'échelle ; fantôme à côté de l'imprimante ; cliquer une partie pour écrire ramène le ticket à 100 %.
+- Étiquettes : 30 × 14 mm sur page 240 × 112 points lue couchée (1 point = 0,125 mm), 17 modèles dans
   `assets/labels/`, grande ligne 40–52, légende 20, traits 3 points, marges 8. `render_svg` (`src/render/svg.rs`)
   lit `data-fit` et descend la police (1.0 → 0.72, plancher 22) jusqu'à ce que l'encre quitte la boîte.
   Planches : `THEME_SHEETS=dir` + `cargo test label_sheets -- --ignored` (args en tableau sous PowerShell).
 - Pictogrammes : 42 icônes monochrome de Bootstrap Icons (MIT) dans `assets/icons/`. Placements = liste
   `{name, x, y}` en points papier (`App.placements`), ajoutés par pastilles, déplaçables (poignée 40 × 40),
   retirables par croix ; tout ticket pocket Texte les accepte, pas les étiquettes / Codes / Image / feuille blanche.
-- Inchangé et toujours vrai : impression sur matériel réel (texte, images avec 4 dithers, QR/code-barres, terminal
-  one-shot et live tail, thèmes), battery/model/firmware (papier en hex brut), CLI `tronic-print`, MCP (stdio + HTTP),
-  7 palettes, Ctrl+P, drag and drop, formulaires idiots laissés vides, `tools/qa.ps1` et la checklist `run\QA.md`.
+- Inchangé : impression matériel réel (texte, images avec 4 dithers, QR/code-barres, terminal one-shot et live tail),
+  battery/model/firmware (papier en hex brut), CLI `tronic-print`, MCP (stdio + HTTP), 7 palettes, Ctrl+P,
+  drag and drop, formulaires idiots laissés vides, `tools/qa.ps1` et la checklist `run\QA.md`.
 
 ### Galerie et réglages App (`02f38a7`)
-- 96 vignettes par défaut (plafond 240), Favoris → jour (7 jours) → mois ; réglages persistants : « Gallery pictures » et « Group by date ».
+- 96 vignettes par défaut (plafond 240), Favoris → jour (7 jours) → mois ; réglages persistants :
+  « Gallery pictures » et « Group by date ».
 
 ### Mode `--review` (`5d43bd8`, durci par `f945d19`)
 - `run\tp-stable.exe --review` : aucun worker BLE / IPC / MCP / update, chaque `Cmd` refusé, aucune écriture de
-  réglages ou de preset, bandeau « REVIEW MODE - printing disabled » clair (une vraie erreur reste rouge), clic refusé
-  honnête, ni « Scanning… » ni « Connecting… » bloqués. Porte de sûreté du clic cua-driver, vue par agents, pas par l'utilisateur.
+  réglages ou de preset, bandeau « REVIEW MODE - printing disabled » clair (une vraie erreur reste rouge),
+  clic refusé honnête, ni « Scanning… » ni « Connecting… » bloqués. Porte de sûreté du clic cua-driver,
+  vue par agents, pas par l'utilisateur.
 
 ### Cibles tactiles (`9afc601`)
 - Overlays de 36 pt sur les contrôles isolés ; exceptions à 28 pt de pas dans les grilles picker/palette et les
-  bandes d'une ligne ; `stage-fav` laissé à 28 pt car Reset partage sa ligne. Captures lues : `run\tp173-*.png`.
+  bandes d'une ligne ; `stage-fav` laissé à 28 pt. Captures lues : `run\tp173-*.png`.
 
 ## Performance (`b4d6fa5`, 26 nov.)
-- `TP_PROFILE` (toute valeur, ex. `TP_PROFILE=1`) imprime sur stderr `tp-profile: <phase>: <ms> ms`, une ligne par
-  phase (`art`, `themes`, `thumbs`, `settings`, `palette`, `tray`, `setup-done`, `first-poll`) ; sans la variable,
-  silence total. Le format est couvert par un test pur, sans stderr.
-- Mesures : setup d'une vraie fenêtre `--review` **79–84 ms**, premier poll **1165 ms** depuis le départ du processus ;
-  release headless : vignettes 539–618 ms (tête seulement), init gpu 1079–1115 ms, première image 267–269 ms,
-  534 instances.
-- Exe release **32 900 096 → 30 251 008 octets (−8,1 %)**, build release 180 → 263 s ; pixels identiques, seul le
-  tampon de build (horodatage) change. `strip` : 2 Ko gagnés, retiré ; `panic=abort` refusé.
-- Conclusion : notre setup est déjà rapide ; le coût est dans wgpu/Rune. Pas de micro-optimisation à courir après.
-- Candidat du prochain lot : mutualiser les deux scans du dossier de polices (`src/render/text.rs:157` `font_index`,
-  `src/render/svg.rs:343` `fonts()`) — **l'ordre des polices doit rester identique**, sinon le texte SVG change.
+- `TP_PROFILE` (ex. `TP_PROFILE=1`) imprime `tp-profile: <phase>: <ms> ms` sur stderr, une ligne par phase
+  (`art`, `themes`, `thumbs`, `settings`, `palette`, `tray`, `setup-done`, `first-poll`) ; silence sans la variable.
+- Mesures : setup vraie fenêtre `--review` 79–84 ms, premier poll 1165 ms ; release headless : vignettes
+  539–618 ms, init gpu 1079–1115 ms, première image 267–269 ms.
+- Exe release **32 900 096 → 30 251 008 octets (−8,1 %)** ; `strip` (2 Ko) retiré, `panic=abort` refusé.
+- Conclusion : le coût est dans wgpu/Rune, pas dans notre setup. Candidat : mutualiser les deux scans du
+  dossier de polices (`src/render/text.rs:157`, `src/render/svg.rs:343`) **sans changer leur ordre**.
 
 ## Structure (plans Mistral Large 4 + GLM 5.3, exécution DeepSeek Flash)
 - Lots 1 et 2 : tests de `app.rs` → `src/app/tests.rs`, de `ui/mod.rs` → `src/ui/tests.rs` (`6fe8eef`, `c03f7dd`),
-  déplacements **mot pour mot**, aucune logique changée ; 521 tests après ces deux lots, 522 avec le profiler.
-- Lot 3 (scènes) **abandonné** : aucune autre découpe décidée pour l'instant.
+  déplacements **mot pour mot**, aucune logique changée ; 531 tests aujourd'hui.
+- Lot 3 (scènes) **abandonné** : aucune autre découpe décidée.
 
 ## Revue UI : trois avis + clic réel cua-driver (21 nov.)
-- Mistral Large 4 a **vu** dix captures `run\crit-*.png` ; DeepSeek Pro et GLM 5.3, sans entrée image, ont fait une
-  revue statique du code. Points notables : « Gallery pictures » en dim, double « FX », tagline du reçu coupée,
-  pastilles Font 4+1, barre « Write on » trop claire, rayon carte 14, cibles 12–20 pt, ~19 boutons sans hover/pressed.
-- Clic-through sur la vraie fenêtre `--review` : Nemotron VL en **pixels** (5 captures, 8 clics), GLM 5.3 en arbre
-  **UIA textuel** (5 snapshots, 4 clics). Mistral indisponible (solde insuffisant / erreur de prefix) — pas insisté
-  sans accord de recharge.
-- Vrais défauts corrigés (`f945d19`) et faux positifs rejetés (clic pill, « SCROLL FOR MORE », panneau PRINTERS, touche
-  Print absente de l'UIA) : détails dans les commits et `run\QA.md`. Aucun correctif de scène lancé : taille de
-  l'imprimante et aurora FX demandent l'accord de l'utilisateur.
+- Mistral Large 4 a **vu** dix captures `run\crit-*.png` ; DeepSeek Pro et GLM 5.3, sans image, revue statique
+  du code. Points notables : « Gallery pictures » en dim, double « FX », tagline du reçu coupée, cibles 12–20 pt.
+- Clic-through sur la vraie fenêtre `--review` : Nemotron VL en **pixels**, GLM 5.3 en arbre **UIA textuel**.
+  Vrais défauts corrigés (`f945d19`) et faux positifs rejetés. Aucun correctif de scène lancé (accord requis).
 
 ### Tests
-- `.\tools\build.ps1 test` : **522 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`). Tests UI avec le vrai
-  hit-test `Runtime::element_at` et les `pointer_*` réels ; profiler testé comme fonction pure. Limites : pas de pixels
-  ni d'impression physique — pictogrammes et bitmap composé vérifiés comme données, pas sur papier.
+- `.\tools\build.ps1 test` : **531 passés, 9 ignorés** (+ 32 `tronic-mcp`, 8 `tronic-print`). Tests UI avec le
+  vrai hit-test `Runtime::element_at` et les `pointer_*` réels. Limites : pas de pixels ni d'impression physique.
 
 ## Ce qui reste
-- **Rien n'a été vu à l'écran par l'utilisateur** : tout ce qui précède vient de snapshots et de clics d'agents.
-- Impression physique — **non faite** (aucune impression lancée depuis ces changements).
-- Glisser réel de la fenêtre après le correctif d'invalidation (`e6fcd25`) — **non fait**.
-- Clic de l'utilisateur lui-même — **non fait** (les clics live ont été pilotés par des agents).
-- Démarrage tel que l'utilisateur le perçoit — **non vérifié** (mesures headless et `--review` seulement).
-- Lot hover / pressed sur ~19 boutons custom.
-- Corrections de scène en attente d'accord : taille de l'imprimante, aurora FX.
+- **Rien n'a été vu à l'écran par l'utilisateur** : tout vient de snapshots et de clics d'agents.
+- Machines à états / duplications à trancher : `review_mode` (App + global `settings::REVIEW_MODE` + texte) et
+  palette (`PaletteId` + `AtomicU8` + `App.palette`) — cohérentes mais redondantes ; `jobs.rs` a encore sa
+  propre garde Label.
+- BLE : aucune vérification matérielle ; erreur générique « Printer not found » quand seul un Label est visible ;
+  détection d'une fin de lecteur pendant un print différée.
+- Impression physique — **non faite** ; glisser réel de la fenêtre (`e6fcd25`) — **non fait** ; clic de
+  l'utilisateur lui-même — **non fait** ; deux imprimantes connectées — **non vérifié** ; ressenti au
+  démarrage — **non vérifié** (mesures headless et `--review` seulement).
+- Lot hover / pressed sur ~19 boutons custom ; corrections de scène en attente d'accord (taille de
+  l'imprimante, aurora FX).
 - `DESIGN.md` dit LABEL 11 pt alors que le Rune épinglé fait 12 pt — doc à corriger.
 - Le test `no_hex_literals_are_left_in_the_views` ne couvre pas `src/ui/ghost.rs` — son nom promet trop.
 - Enregistrer un preset depuis les réglages courants : décidé, pas construit.
