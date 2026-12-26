@@ -21,7 +21,7 @@ pub const fn colorref(rgb: u32) -> u32 {
 }
 
 #[cfg(windows)]
-pub use win::{animations_enabled, dress_when_ready, repaint, show_window};
+pub use win::{animations_enabled, dress_when_ready, repaint, show_window, window_moving};
 
 /// There is no "Show animations" setting to read here: effects start on.
 #[cfg(not(windows))]
@@ -36,6 +36,12 @@ pub fn dress_when_ready(_title: &'static str) {}
 /// The desktop draws the frame; there is nothing to repaint either.
 #[cfg(not(windows))]
 pub fn repaint() {}
+
+/// The desktop has no enter/exit size-move pair to track: the window is never mid-drag here.
+#[cfg(not(windows))]
+pub fn window_moving() -> bool {
+    false
+}
 
 #[cfg(windows)]
 mod win {
@@ -102,8 +108,30 @@ mod win {
 
     /// Whether the window is inside a move/size drag (enter .. exit size-move). Only then is the
     /// throttle applied: a plain programmatic move has no exit message to lean on for a final
-    /// paint, so it keeps painting immediately (position dedupe still applies).
+    /// paint, so it keeps painting immediately (position dedupe still applies). Perf 317c reads
+    /// the same flag through `window_moving` to draw a cheap plain frame for the duration of the
+    /// drag: this static is the single source of truth for both decisions.
     static IN_DRAG: AtomicBool = AtomicBool::new(false);
+
+    /// Whether the window is being dragged by its frame right now: between the enter and exit
+    /// size-move messages. Read from the UI thread (poll and the compositor), written only by
+    /// the subclass on the window's own thread, so a relaxed atomic is enough.
+    pub fn window_moving() -> bool {
+        IN_DRAG.load(Ordering::Relaxed)
+    }
+
+    /// The drag state after one subclass message, kept pure so the transition can be tested
+    /// without a window: entering a size-move starts a drag, leaving one ends it, and every
+    /// other message leaves the state alone.
+    pub(super) fn drag_after(msg: u32, current: bool) -> bool {
+        if msg == WM_ENTERSIZEMOVE {
+            true
+        } else if msg == WM_EXITSIZEMOVE {
+            false
+        } else {
+            current
+        }
+    }
 
     /// The outer position last seen on a move message, packed by pack_pos.
     static LAST_SEEN_POS: AtomicU64 = AtomicU64::new(0);
@@ -259,9 +287,7 @@ mod win {
             let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
             return LRESULT(0);
         }
-        if msg == WM_ENTERSIZEMOVE {
-            IN_DRAG.store(true, Ordering::Relaxed);
-        }
+        IN_DRAG.store(drag_after(msg, IN_DRAG.load(Ordering::Relaxed)), Ordering::Relaxed);
         if needs_move_repaint(msg) {
             // A null rect means the whole client area; no erase, the GPU frame paints it all.
             if let Some(pos) = move_position(hwnd) {
@@ -546,5 +572,23 @@ mod tests {
         let recorded = exit_paint_position(None, None, Some((0, 0)));
         assert_eq!(recorded, Some((0, 0)));
         assert!(!should_invalidate_move(recorded, (0, 0), Some(100), 200, false, false));
+    }
+
+    /// Perf 317c: the drag state the cheap-move decisions read. Entering a size-move starts the
+    /// drag, leaving one ends it, and messages in between (moves included) keep whatever state
+    /// they found — so a repeated enter or a stray exit cannot flip it the wrong way.
+    #[cfg(windows)]
+    #[test]
+    fn entering_a_size_move_starts_a_drag_and_leaving_it_ends_one() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVE};
+        let started = super::win::drag_after(WM_ENTERSIZEMOVE, false);
+        assert!(started);
+        assert!(super::win::drag_after(WM_ENTERSIZEMOVE, true));
+        assert!(super::win::drag_after(WM_MOVE, started));
+        assert!(super::win::drag_after(WM_CLOSE, started));
+        let ended = super::win::drag_after(WM_EXITSIZEMOVE, started);
+        assert!(!ended);
+        assert!(!super::win::drag_after(WM_EXITSIZEMOVE, false));
+        assert!(!super::win::drag_after(WM_MOVE, ended));
     }
 }
