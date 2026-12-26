@@ -1554,6 +1554,13 @@ impl App {
             self.print();
             return true;
         }
+        // Escape dismisses the open popover first, whatever has the focus (a text field's
+        // handler ends up here too, via print_key): the popover is the topmost thing, and
+        // the drawer Escape below must not swallow its dismissal.
+        if matches!(e.key, rune::Key::Escape) && self.active_popover.is_some() {
+            self.close_popover();
+            return true;
+        }
         // Escape puts the drawer away, wherever the focus is: the stage gets the window back.
         if matches!(e.key, rune::Key::Escape) && self.drawer_open {
             self.close_drawer();

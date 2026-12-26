@@ -33,7 +33,7 @@ use std::time::Instant;
 
 use rune::{AppSpec, ImageCache, KeyEvent, Tx, Waker};
 
-use crate::app::{App, RightSection};
+use crate::app::{App, Popover};
 
 const TITLE: &str = "Tronic Printer";
 
@@ -349,20 +349,20 @@ fn scene_text(s: &mut App) {
     s.text = rune::TextEdit::new("Hello from Windows!\nGroceries:\n- bread\n- coffee\n- more coffee");
 }
 
-/// Same Text state, but the right column is open on App settings so the gallery controls can be
+/// Same Text state, but the App settings popover is open so the gallery controls can be
 /// checked in a snapshot. `scene_text` already folds the left drawer.
 fn scene_app_settings(s: &mut App) {
     scene_text(s);
-    s.right_open = Some(RightSection::App);
+    s.active_popover = Some(Popover::App);
 }
 
-/// Two pictograms on a composed Plain ticket, with the Theme settings card beside it. The right
-/// panel is always built in Text mode and starts open on Theme, so the pictogram chips — with the
-/// chosen one lit coral — are already on screen; the left drawer only folds the gallery rail.
+/// Two pictograms on a composed Plain ticket, with the Pictograms popover open so the pictogram
+/// chips - with the chosen ones lit coral - are on screen.
 fn scene_icon(s: &mut App) {
     scene_online(s);
     s.set_theme(render::Theme::Plain);
     s.text = rune::TextEdit::new("Bonjour, la maison.");
+    s.active_popover = Some(Popover::Pictograms);
     s.add_icon("heart-fill");
     s.add_icon("star-fill");
     s.move_icon(1, 200, 0);
@@ -518,18 +518,16 @@ fn scene_label_opened(s: &mut App) {
     s.refresh();
 }
 
-/// The drawer's printer space: which device will print, next to the label printer's ticket.
+/// The Printers popover: which device will print, over the label printer's ticket.
 fn scene_printers(s: &mut App) {
     scene_label_online(s);
-    s.drawer_open = true;
-    s.drawer_space = app::DrawerSpace::Printer;
+    s.active_popover = Some(Popover::Printers);
 }
 
-/// The drawer's print space: density, copies and paper, with the label printer connected.
+/// The Print options popover: density, copies and paper, with the label printer connected.
 fn scene_print(s: &mut App) {
     scene_label_online(s);
-    s.drawer_open = true;
-    s.drawer_space = app::DrawerSpace::Print;
+    s.active_popover = Some(Popover::PrintOpts);
 }
 
 /// An image preview on the label printer (Mode Image, link label): photos print, text does not.

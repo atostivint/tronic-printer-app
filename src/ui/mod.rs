@@ -1,5 +1,6 @@
-//! The window: a top bar, the stage (the printer and its ticket), and the gallery — a panel of
-//! themes when it is open, a slim rail of modes down the left edge when it is shut.
+//! The window (Atelier): the Atelier top bar, the contextual editor toolbar, then a body row
+//! holding the optional library drawer and the stage (the printer and its ticket). The active
+//! popover rides above the scene and TK, below the picture being dragged.
 
 mod codes;
 mod common;
@@ -23,68 +24,34 @@ pub(crate) use toolbar::*;
 pub(crate) use top_bar::*;
 pub(crate) use write::*;
 
-use rune::{Cx, El, col, row, text};
-use rune_kit::Switch;
-use crate::app::{App, RightSection};
+use rune::{Cx, El, Tx, col, row, text};
+use crate::app::{App, Popover};
 use crate::fx;
-use crate::style::{self, ink};
+use crate::style;
 use crate::version;
 
-/// The right zone of the scene: the mode's settings, then the printers to choose from, then
-/// density, copies and paper, one under the other. Always built — the settings belong to the
-/// page, not to the drawer of galleries — so the stage keeps its counterpart on the right
-/// whether the drawer is open or not. No scroll: the column is short enough at the smallest
-/// window, and a scrolling child of a full-height column settles at its foot instead of its top.
-fn section(s: &App, title: &str, which: RightSection, body: El) -> El {
-    let open = s.right_open == Some(which);
-    let key = match which {
-        RightSection::Theme => "right-caret-theme",
-        RightSection::Print => "right-caret-print",
-        RightSection::App => "right-caret-app",
-    };
-    card(
-        col()
-            .w_full()
-            .gap(ROW_GAP)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .child(caption(title).grow(1.0).min_w(0.0))
-                    .child(caret(open, key, move |s: &mut App| s.toggle_right(which))),
-            )
-            .child(if open { body } else { col() }),
-    )
+/// Escape dismisses the open Atelier popover. Attached with `El::on_key` to the window body
+/// and to the popover layer itself, so it runs while a control in the scene or inside the
+/// popover has focus — before the window's own key handler, the same pattern the text fields
+/// use with `print_key`. Keys typed into a focused text field stay that field's.
+fn escape_closes_popover(s: &mut App, e: &rune::KeyEvent, _: &mut Tx) -> bool {
+    if matches!(e.key, rune::Key::Escape) && s.active_popover.is_some() {
+        s.close_popover();
+        return true;
+    }
+    false
 }
 
-fn right_panels(s: &App) -> El {
-    col()
-        .key("right-panels")
-        .w(SETTINGS_PANEL_W)
-        .h_full()
-        .padding(PAD)
-        .gap(SECTION_GAP)
-        .justify_start()
-        .child(section(s, "Theme settings", RightSection::Theme, settings_strip(s)).key("settings-card"))
-        .child(section(s, "Print settings", RightSection::Print, print_options(s)))
-        .child(
-            section(s, "App settings", RightSection::App, col().w_full().gap(ROW_GAP)
-                .child(field("Colour", palette_chips(s)))
-                // The row's left label names the section; the switch keeps "FX" only as its
-                // accessible name (hide_label leaves that in place) so it is not written twice.
-                .child(row_label("FX", ink(), Switch::new(s.fx_on).label("FX").hide_label().on_toggle(|s: &mut App| s.set_effects(!s.fx_on)).build(kit()), false))
-                .child(strip_item(
-                    "Gallery pictures",
-                    choice_fit(&["48", "96", "240"], [48usize, 96, 240].iter().position(|&n| n == s.gallery.limit), |s, i| {
-                        s.set_gallery_limit([48, 96, 240][i]);
-                    })
-                    .key("gallery-limit"),
-                    false,
-                ))
-                .child(strip_switch("Group by date", s.group_by_date, |s: &mut App| s.set_group_by_date(!s.group_by_date))))
-                .key("app-settings-card"),
-        )
+/// The active popover in its click-outside backdrop, or nothing when none is open. The toolbar
+/// popovers already carry their own scrim shell; wrapping them in the same backdrop keeps one
+/// layer above the scene for every kind.
+fn active_popover_layer(s: &App) -> Option<El> {
+    let panel = match s.active_popover? {
+        Popover::Printers => printers_popover(s),
+        Popover::App => app_settings_popover(s),
+        _ => toolbar_popover(s)?,
+    };
+    Some(popover_backdrop(panel).on_key(escape_closes_popover))
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -116,8 +83,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         (Some((fx, fy)), Some((px, py))) => (((px - fx) / 220.0).clamp(-1.0, 1.0), ((py - fy) / 160.0).clamp(-1.0, 1.0)),
         _ => (0.0, 0.0),
     };
-    // One bar on top, then the three zones of the open scene — galleries, the stage, printer and
-    // print settings — or the stage alone when the panels are shut.
+    // The Atelier stack: top bar, an optional update banner, the editor toolbar, then the body
+    // row — the library drawer when it is open, and the stage taking whatever width is left.
     let mut body = col()
         .key("window")
         .w_full()
@@ -130,38 +97,34 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.fx_on {
         body = body.child(fx::ambient(s.palette, ticket_family(s)).absolute(0.0, 0.0).w_full().h_full());
     }
-    body = body.child(top_bar(s, drop_h, stage_w));
+    body = body.child(atelier_top_bar(s));
     if let Some(update) = &s.update {
         body = body.child(update_banner(update));
     }
-    let mut middle = row().w_full().grow(1.0).min_h(0.0).gap(16.0);
-    // The settings column is always on the right. When the gallery is shut the rail stands on the
-    // left instead, so the stage is no longer force-centred: it keeps the middle of the window.
+    body = body.child(editor_toolbar(s));
+    let mut middle = row().w_full().grow(1.0).min_h(0.0).gap(12.0);
+    // The library only stands while the drawer is open; shut, the stage takes the whole row.
+    // The paper builder makes the one action dock inside the stage (key 'stage-footer').
     if s.drawer_open {
-        middle = middle.child(themes_panel(s));
-    } else {
-        middle = middle.child(mode_rail(s));
+        middle = middle.child(atelier_library(s));
     }
-    // The galleries column is 60 pt wider than the settings one, so the stage gets that 60 pt back
-    // on its right: the printer and its ticket stay centred in the window instead of sitting 30 pt
-    // off, towards the settings. That room is a child of the row, not a margin on the stage: a
-    // margin sits outside the row's layout box, so the row kept asking for the stage's whole width
-    // plus its 60 pt and the settings column was pushed past the right edge (the Scan key was cut).
     let (stage, tk) = paper(s, drop_h, stage_w, gaze, tk_room);
     middle = middle.child(stage);
-    if s.drawer_open {
-        middle = middle.child(row().w(SCENE_SPACER_W));
-    }
-    middle = middle.child(right_panels(s));
     body = body
         .child(middle)
         // Pictures dropped on the window from another app: shown here, ready to print.
         .on_drop_files(|s: &mut App, files, _| s.drop_files(files))
-        .on_pointer_move(|s: &mut App, p| s.pointer_at = Some((p.x, p.y)));
+        .on_pointer_move(|s: &mut App, p| s.pointer_at = Some((p.x, p.y)))
+        // Escape dismisses the open popover (see escape_closes_popover).
+        .on_key(escape_closes_popover);
     // TK over the whole room below the top bar — over the panels and the stage alike, so his
     // layer is added after the scene; the picture being dragged rides above him, as ever.
     if let Some(tk) = tk {
         body = body.child(tk);
+    }
+    // The open popover rides above the scene and TK, but below the picture being dragged.
+    if let Some(layer) = active_popover_layer(s) {
+        body = body.child(layer);
     }
     if let Some(ghost) = drag_ghost(s) {
         body = body.child(ghost);
@@ -171,6 +134,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // press handler, so clicks go through to whatever is under it.
     body = body.child(
         text(version::short())
+            .key("version-stamp")
             .font(STAMP_FONT)
             .color(style::dim_soft())
             .pin(None, None, Some(18.0), Some(10.0))
