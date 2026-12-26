@@ -54,8 +54,8 @@ const GHOST_LIFT: f32 = 48.0;
 
 /// The ghost's face: a torn scrap of receipt paper, with ink-dot eyes that follow the pointer.
 fn ghost_face(mood: voice::Mood, gaze: (f32, f32)) -> El {
-    let paper = style::rgb(0xfaf6ec);
-    let ink = style::rgb(0x241d16);
+    let paper = style::paper();
+    let ink = style::ghost_face_ink();
     let dot = |w: f32, h: f32| el().size(w, h).radius(h / 2.0).fill(ink);
     // An outlined eye with a pupil that slides toward the pointer, never past the rim.
     let eye = |size: f32| {
@@ -159,7 +159,7 @@ fn ghost_bubble(s: &App, gaze: (f32, f32), width: f32) -> El {
             col()
                 .min_h(44.0)
                 .center()
-                .child(text(line).font(type_::BODY).color(if alarm { style::rgb(0xffe6c4).alpha(0.92) } else { style::rgb(0xfaf6ec).alpha(0.85) }).wrap().max_w(width - 50.0)),
+                .child(text(line).font(type_::BODY).color(if alarm { style::ghost_alarm_text().alpha(0.92) } else { style::paper().alpha(0.85) }).wrap().max_w(width - 50.0)),
         )
         .on_press(|s: &mut App| bubble_press(s))
 }
@@ -262,8 +262,8 @@ fn ghost_fit(line: &str, max_w: f32, room_h: f32) -> String {
 /// lean and a tail that grows out of the card's bottom edge at the face. With an error up, the paper
 /// goes a shade warmer and the ink warmer with it: the same card, a quieter alarm.
 fn ghost_comic(talk: &Talk, alarm: bool) -> El {
-    let paper = if alarm { style::rgb(0xfbf0dd) } else { style::rgb(0xfaf6ec) };
-    let ink = if alarm { style::rgb(0x3a2a1c) } else { style::rgb(0x1a1228) };
+    let paper = if alarm { style::ghost_alarm_paper() } else { style::paper() };
+    let ink = if alarm { style::ghost_alarm_ink() } else { style::ghost_ink() };
     let (w, h) = (talk.w, talk.h);
     // The tail goes down first, so the card's fill hides the half it overlaps; the mask then rubs
     // out the stretch of outline the tail opens, and the join reads as one shape rather than a

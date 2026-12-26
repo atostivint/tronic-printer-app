@@ -1727,9 +1727,8 @@ fn no_hex_literals_are_left_in_the_views() {
     // colour out. Build the needle at runtime so this test's own source cannot match it.
     let needle: String = ['0', 'x'].iter().collect();
     // Every view file in this directory is checked, so a new one cannot slip past the guard
-    // by never being added to a list. tests.rs is this file, not a view. ghost.rs is skipped
-    // for now: it still spells colours out in production code (TP-263, to be tokenised in
-    // style.rs) — re-include it the moment it is clean, do not grow the skip list.
+    // by never being added to a list. tests.rs is this file, not a view. No view is skipped
+    // because ghost.rs colours were tokenised in style.rs (#300).
     let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
     let mut paths: Vec<_> = std::fs::read_dir(&ui_dir)
         .unwrap_or_else(|e| panic!("cannot list {}: {e}", ui_dir.display()))
@@ -1740,7 +1739,7 @@ fn no_hex_literals_are_left_in_the_views() {
     let mut checked = 0;
     for path in paths {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name == "tests.rs" || name == "ghost.rs" {
+        if name == "tests.rs" {
             continue;
         }
         let src = std::fs::read_to_string(&path)

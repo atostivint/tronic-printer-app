@@ -228,6 +228,25 @@ pub fn paper_brown() -> Color {
     rgb(0x6b6258)
 }
 
+/// The ghost's fixed inks and alarm tints, the same in every palette like the paper they are
+/// printed on: the torn face's warm ink, the comic bubble's ink, and while an error is up the
+/// bubble's warmer paper and ink and its talk in cream — so `ghost.rs` never spells a colour out.
+pub fn ghost_face_ink() -> Color {
+    rgb(0x241d16)
+}
+pub fn ghost_ink() -> Color {
+    rgb(0x1a1228)
+}
+pub fn ghost_alarm_paper() -> Color {
+    rgb(0xfbf0dd)
+}
+pub fn ghost_alarm_ink() -> Color {
+    rgb(0x3a2a1c)
+}
+pub fn ghost_alarm_text() -> Color {
+    rgb(0xffe6c4)
+}
+
 pub fn mint() -> Color {
     rgb(pal().ok)
 }
