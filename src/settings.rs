@@ -45,6 +45,11 @@ pub struct Settings {
     pub gallery_limit: usize,
     /// Group gallery thumbnails by day and month (false: one plain "Newest" list).
     pub group_by_date: bool,
+    /// Whether the Atelier library drawer was left open; `None` when never chosen, so the
+    /// app keeps its own starting state.
+    pub drawer_open: Option<bool>,
+    /// Slugs of the theme families left collapsed in the library, in the order they were folded.
+    pub collapsed_families: Vec<String>,
 }
 
 impl Default for Settings {
@@ -60,6 +65,8 @@ impl Default for Settings {
             palette: String::new(),
             gallery_limit: DEFAULT_GALLERY_LIMIT,
             group_by_date: true,
+            drawer_open: None,
+            collapsed_families: Vec::new(),
         }
     }
 }
@@ -137,6 +144,12 @@ pub fn parse(text: &str) -> Settings {
                 "off" => Some(false),
                 _ => None,
             };
+        } else if let Some(v) = line.strip_prefix("drawer=") {
+            s.drawer_open = match v.trim() {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            };
         } else if let Some(v) = line.strip_prefix("gallery=") {
             // The path may contain '=' itself, so take everything after the first one.
             if !v.trim().is_empty() {
@@ -162,6 +175,11 @@ pub fn parse(text: &str) -> Settings {
                 // A garbled line keeps the default, like every other setting.
                 _ => true,
             };
+        } else if let Some(v) = line.strip_prefix("collapsed-family=") {
+            let slug = v.trim();
+            if !slug.is_empty() && !s.collapsed_families.iter().any(|f| f == slug) {
+                s.collapsed_families.push(slug.to_string());
+            }
         } else if let Some(v) = line.strip_prefix("fav-theme=") {
             let id = v.trim();
             if !id.is_empty() && !s.fav_themes.iter().any(|t| t == id) {
@@ -182,6 +200,11 @@ pub fn render(s: &Settings) -> String {
     match s.effects {
         Some(true) => out.push_str("effects=on\n"),
         Some(false) => out.push_str("effects=off\n"),
+        None => {}
+    }
+    match s.drawer_open {
+        Some(true) => out.push_str("drawer=on\n"),
+        Some(false) => out.push_str("drawer=off\n"),
         None => {}
     }
     if let Some(dir) = &s.gallery {
@@ -210,6 +233,9 @@ pub fn render(s: &Settings) -> String {
     }
     for p in &s.fav_pictures {
         out.push_str(&format!("fav-picture={}\n", p.display()));
+    }
+    for slug in &s.collapsed_families {
+        out.push_str(&format!("collapsed-family={slug}\n"));
     }
     out
 }
@@ -558,6 +584,8 @@ mod tests {
                         palette: "night".into(),
                         gallery_limit: 120,
                         group_by_date: false,
+                        drawer_open: Some(true),
+                        collapsed_families: vec!["shops".into(), "travel".into()],
                     };
                     assert_eq!(parse(&render(&s)), s);
                 }
@@ -574,7 +602,7 @@ mod tests {
     fn saving_creates_the_folder_and_loading_reads_it_back() {
         let dir = std::env::temp_dir().join(format!("tronic-settings-test-{}", std::process::id()));
         let file = dir.join("nested").join("settings.txt");
-        let s = Settings { effects: Some(false), gallery: Some(PathBuf::from("memes")), auto_print: true, space_after: 5, port: Some(9000), fav_themes: vec!["fortune".into()], fav_pictures: vec![], palette: "matrix".into(), gallery_limit: 64, group_by_date: false };
+        let s = Settings { effects: Some(false), gallery: Some(PathBuf::from("memes")), auto_print: true, space_after: 5, port: Some(9000), fav_themes: vec!["fortune".into()], fav_pictures: vec![], palette: "matrix".into(), gallery_limit: 64, group_by_date: false, drawer_open: Some(false), collapsed_families: vec!["retro".into()] };
         save_to(&file, &s);
         assert_eq!(load_from(&file), s);
         let _ = std::fs::remove_dir_all(&dir);
@@ -665,6 +693,42 @@ mod tests {
         assert_eq!(parse("group_by_date=off").group_by_date, false);
         assert_eq!(parse("group_by_date=maybe").group_by_date, true, "garbled keeps the default");
         assert_eq!(parse("gallery_limit=12\ngroup_by_date=off").group_by_date, false, "both lines at once");
+    }
+
+    #[test]
+    fn drawer_open_round_trips_and_garbled_values_mean_none() {
+        assert_eq!(Settings::default().drawer_open, None, "never chosen");
+        assert!(!render(&Settings::default()).contains("drawer="), "nothing chosen, nothing written");
+        for (value, expected) in [(Some(true), "drawer=on\n"), (Some(false), "drawer=off\n")] {
+            let s = Settings { drawer_open: value, ..Settings::default() };
+            assert!(render(&s).contains(expected), "rendered as {expected:?}");
+            assert_eq!(parse(&render(&s)), s, "the drawer flag comes back");
+        }
+        assert_eq!(parse("drawer=on").drawer_open, Some(true));
+        assert_eq!(parse("drawer=off").drawer_open, Some(false));
+        assert_eq!(parse("drawer=maybe").drawer_open, None, "a garbled value is not a choice");
+        assert_eq!(parse("drawer=").drawer_open, None);
+    }
+
+    #[test]
+    fn collapsed_families_round_trip_deduplicated_in_first_seen_order() {
+        assert!(Settings::default().collapsed_families.is_empty());
+        assert!(!render(&Settings::default()).contains("collapsed-family="), "none folded, nothing written");
+        let s = Settings { collapsed_families: vec!["shops".into(), "old-world".into()], ..Settings::default() };
+        let text = render(&s);
+        assert!(text.contains("collapsed-family=shops\n"));
+        assert!(text.contains("collapsed-family=old-world\n"));
+        assert_eq!(parse(&text), s, "the folded families come back in order");
+        // Repeated lines keep the first occurrence; blank slugs are skipped and values trimmed.
+        let parsed = parse("collapsed-family=shops\ncollapsed-family=travel\ncollapsed-family=shops\ncollapsed-family=\ncollapsed-family=  \ncollapsed-family= retro \ncollapsed-family=travel\n");
+        assert_eq!(parsed.collapsed_families, ["shops", "travel", "retro"]);
+    }
+
+    #[test]
+    fn a_legacy_settings_file_has_no_drawer_flag_or_folded_families() {
+        let parsed = parse("effects=on\ngallery_limit=120\ngroup_by_date=off\nfav-theme=receipt\n");
+        assert_eq!(parsed.drawer_open, None, "no drawer line in an old file means never chosen");
+        assert!(parsed.collapsed_families.is_empty(), "and no family was left folded");
     }
 
     #[test]
