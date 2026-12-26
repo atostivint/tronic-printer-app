@@ -2355,6 +2355,32 @@ and another one"));
     }
 
     #[test]
+    fn a_picture_already_in_a_sub_folder_never_prints_but_a_new_nested_one_does() {
+        let (mut app, mut rx, dir) = gallery_app("nested-auto", true, true);
+        let sub = dir.join("holidays");
+        std::fs::create_dir_all(&sub).unwrap();
+        write_png(&sub.join("old.png"));
+        let t0 = Instant::now();
+        app.tick_gallery(t0);
+        assert!(app.gallery.entries.iter().any(|e| e.path == sub.join("old.png")), "the nested picture already there is listed");
+        assert!(rx.try_recv().is_err(), "and is not printed: the first look only takes note");
+        write_png(&sub.join("new.png"));
+        app.tick_gallery(t0 + gallery::SCAN_EVERY);
+        assert!(rx.try_recv().is_err(), "first sight of the new nested picture: it may still be copying");
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
+        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("the new nested picture was not printed") };
+        assert!(job.len() > 4);
+        assert_eq!(app.gallery.auto_printed, 1);
+        assert_eq!(app.source.as_ref().map(|s| s.name.as_str()), Some("new.png"));
+        assert!(rx.try_recv().is_err(), "and the old nested one never printed");
+        // A nested picture picked by hand previews like a top-level one.
+        app.pick_from_gallery(sub.join("old.png"));
+        assert_eq!(app.gallery.selected.as_deref(), Some(sub.join("old.png").as_path()));
+        assert_eq!(app.source.as_ref().map(|s| s.name.as_str()), Some("old.png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn arrivals_wait_for_a_free_connected_printer_and_never_print_with_the_watcher_off() {
         let (mut app, mut rx, dir) = gallery_app("wait", true, false);
         let t0 = Instant::now();
