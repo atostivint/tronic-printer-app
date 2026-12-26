@@ -1,6 +1,6 @@
 //! The top bar: the brand, the update banner and the gallery's four mode tabs.
 
-use rune::tok::{motion, type_};
+use rune::tok::type_;
 use rune::{Color, El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, glyphs};
 use crate::app::{App, Link, Mode, Popover};
@@ -8,7 +8,7 @@ use crate::style::{self, amber, coral, dim, ink, mint, panel, pink};
 use crate::update::{self, Update};
 
 use super::popovers::{battery_gauge, device_line, label_online, signal};
-use super::{TABS_W, kit};
+use super::{kit, segmented_press_over};
 
 /// "Version 0.2.0 is out": open the release page to get the installer, or dismiss.
 pub(crate) fn update_banner(update: &Update) -> El {
@@ -26,11 +26,10 @@ pub(crate) fn update_banner(update: &Update) -> El {
         .child(Button::new("Later").variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.update = None).build(kit()))
 }
 
-/// The taglines are capped at 40 characters (`voice`), about 280 pt at LABEL size: the brand keeps
-/// that much, plus the mark, so the line under the wordmark is never cut by its neighbours.
-pub(crate) const BRAND_MIN: f32 = 300.0;
-
-/// The mark and the wordmark, with what the printer is doing under it.
+/// The mark and the wordmark, with what the printer is doing under it. The box is capped at
+/// 240 pt (and never under 180 pt): at the 960 pt minimum window width the brand, the mode tabs,
+/// the printer pill and the gear must all fit on one row, so the tagline truncates instead of
+/// pushing its neighbours off the edge.
 pub(crate) fn brand(s: &App) -> El {
     let mark = match &s.logo {
         Some(image) => el().key("logo").size(40.0, 40.0).radius(10.0).pixels(image.pixels()),
@@ -54,62 +53,13 @@ pub(crate) fn brand(s: &App) -> El {
             .justify_end()
             .child(text(line).font(type_::LABEL).color(dim()).truncate()),
     );
-    row().grow(1.0).min_w(BRAND_MIN).gap(10.0).center_y().child(mark).child(
+    row().key("brand").grow(1.0).min_w(180.0).max_w(240.0).gap(10.0).center_y().child(mark).child(
         col()
             .grow(1.0)
             .min_w(0.0)
             .child(text("TRONIC".to_string()).font(type_::TITLE).color(coral()))
             .child(slot),
     )
-}
-
-/// One tab. The lit pill is drawn separately and slides between tabs, so this only colours text.
-pub(crate) fn tab(label: &'static str, selected: bool, mode: Mode) -> El {
-    row()
-        .key(format!("tab-{label}"))
-        .role("tab")
-        .label(label)
-        .focusable(true)
-        .grow(1.0)
-        .h(32.0)
-        .center()
-        .radius(16.0)
-        .border(if selected { 2.0 } else { 0.0 }, coral())
-        .on_press(move |s: &mut App| s.switch_mode(mode))
-        .child(text(label.to_string()).font(if selected { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL }).color(if selected { style::on_accent() } else { dim() }))
-}
-
-pub(crate) fn tabs(s: &App) -> El {
-    const GAP: f32 = 4.0;
-    let each = (TABS_W - 2.0 * GAP - (Mode::ALL.len() as f32 - 1.0) * GAP) / Mode::ALL.len() as f32;
-    let at = Mode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0) as f32;
-    // The lit pill springs from tab to tab.
-    let pill = el()
-        .key("tab-pill")
-        .absolute(GAP + at * (each + GAP), GAP)
-        .size(each, 32.0)
-        .radius(16.0)
-        .gradient(style::grad_a(), style::grad_b())
-        .shadow(4.0, 16.0, pink().alpha(if style::pal().glow { 0.35 } else { 0.0 }))
-        .motion(motion::SNAPPY);
-    let mut r = row().w(TABS_W).gap(GAP).padding(GAP).radius(20.0).fill(panel()).border(1.0, Color::WHITE.alpha(0.06)).child(pill);
-    for m in Mode::ALL {
-        r = r.child(tab(m.label(), m == s.mode, m));
-    }
-    r
-}
-
-/// The one row above the stage: the brand alone. The printer is chosen in the printer panel
-/// under the scene — the Offline pill opens it and scans. The four modes live in the gallery's
-/// head now; the connection pill and Print live on the case, and the palettes in the drawer,
-/// so the bar stays a bar.
-pub(crate) fn top_bar(s: &App, _drop_h: Option<f32>, _stage_w: Option<f32>) -> El {
-    row()
-        .key("top-bar")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(brand(s))
 }
 
 // ---- Atelier top bar (lot 1) ------------------------------------------------
@@ -149,20 +99,26 @@ fn atelier_mode_tabs(s: &App) -> El {
         .border(1.0, style::control_border());
     for m in Mode::ALL {
         let on = m == s.mode;
+        let mut tab = row()
+            .key(format!("atelier-tab-{}", m.label()))
+            .role("tab")
+            .label(m.label())
+            .focusable(true)
+            .focus_selected(on)
+            .h(32.0)
+            .px(10.0)
+            .gap(6.0)
+            .center_y()
+            .radius(16.0)
+            .fill(if on { coral() } else { Color::TRANSPARENT });
+        // Only an unselected tab wears the kit hover/press overlays: on the selected one they
+        // would paint over the accent fill. The press overlay goes through segmented_press_over
+        // (the repo convention, common.rs) so press-over-hover lands exactly on c.pressed.
+        if !on {
+            tab = tab.hover(kit().c.hover).press(segmented_press_over(kit().c.hover, kit().c.pressed));
+        }
         r = r.child(
-            row()
-                .key(format!("atelier-tab-{}", m.label()))
-                .role("tab")
-                .label(m.label())
-                .focusable(true)
-                .focus_selected(on)
-                .h(32.0)
-                .px(10.0)
-                .gap(6.0)
-                .center_y()
-                .radius(16.0)
-                .fill(if on { coral() } else { Color::TRANSPARENT })
-                .on_press(move |s: &mut App| s.switch_mode(m))
+            tab.on_press(move |s: &mut App| s.switch_mode(m))
                 .child(icon(mode_glyph(m), 14.0).key(format!("atelier-tab-icon-{}", m.label())).color(if on { style::on_accent() } else { dim() }).a11y_hidden())
                 .child(
                     text(m.label().to_string())
@@ -208,6 +164,8 @@ pub(super) fn top_printer_pill(s: &App) -> El {
         .center_y()
         .radius(18.0)
         .fill(panel())
+        .hover(kit().c.hover)
+        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
         .border(
             if s.active_popover == Some(Popover::Printers) { 2.0 } else { 1.0 },
             if s.active_popover == Some(Popover::Printers) { coral() } else { style::control_border() },
@@ -262,6 +220,8 @@ pub(super) fn atelier_gear_button(s: &App) -> El {
         .center()
         .radius(10.0)
         .fill(panel())
+        .hover(kit().c.hover)
+        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
         .border(if open { 2.0 } else { 1.0 }, if open { coral() } else { style::control_border() })
         .on_press(|s: &mut App| s.toggle_popover(Popover::App))
         .child(icon(&ATELIER_GEAR, 18.0).color(if open { coral() } else { ink() }).a11y_hidden())
@@ -339,12 +299,16 @@ mod tests {
     }
 
     fn scene(setup: impl FnOnce(&mut App)) -> rune::Runtime<App> {
+        scene_at((1280.0, 940.0), setup)
+    }
+
+    fn scene_at(size: (f32, f32), setup: impl FnOnce(&mut App)) -> rune::Runtime<App> {
         let mut app = App::default();
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         app.images = Some(rune::ImageCache::new(waker));
         app.drawer_open = false;
         setup(&mut app);
-        let mut rt = rune::Runtime::new(app, atelier_view, (1280.0, 940.0), rune::Env::new(false, 1.0));
+        let mut rt = rune::Runtime::new(app, atelier_view, size, rune::Env::new(false, 1.0));
         for _ in 0..4 {
             rt.invalidate();
             rt.frame(1.0 / 60.0);
@@ -432,6 +396,68 @@ mod tests {
         let tabs = rect_of(&rt, "atelier-mode-tabs");
         assert!(tabs[0] + tabs[2] <= pill[0] + 0.5, "the mode tabs overlap the printer pill");
         assert!(pill[0] + pill[2] <= gear.rect[0] + 0.5, "the pill overlaps the settings gear");
+    }
+
+    #[test]
+    fn atelier_top_bar_fits_960pt_window_without_overlap() {
+        let _guard = SettingsGuard::new();
+        let rt = scene_at((960.0, 720.0), |_| {});
+        // Left to right, the four blocks of the bar: none may overlap its neighbour and every
+        // one must sit inside the 960 pt window (the test view pads 24 pt, so 936 is the edge).
+        let blocks: [(&str, [f32; 4]); 4] = [
+            ("brand", rect_of(&rt, "brand")),
+            ("atelier-mode-tabs", rect_of(&rt, "atelier-mode-tabs")),
+            ("top-printer-pill", rect_of(&rt, "top-printer-pill")),
+            ("app-settings-gear", rect_of(&rt, "app-settings-gear")),
+        ];
+        for (name, r) in &blocks {
+            assert!(r[0] >= 0.0, "{name} starts left of the window: {r:?}");
+            assert!(r[0] + r[2] <= 960.0 + 0.5, "{name} runs past the 960 pt window: {r:?}");
+        }
+        for w in blocks.windows(2) {
+            let (prev_name, prev_rect) = w[0];
+            let (next_name, next_rect) = &w[1];
+            assert!(
+                prev_rect[0] + prev_rect[2] <= next_rect[0] + 0.5,
+                "{prev_name} {prev_rect:?} overlaps {next_name} {next_rect:?} at 960 pt"
+            );
+        }
+        assert!(blocks[0].1[2] <= 240.0 + 0.5, "the brand box is wider than its 240 pt cap: {:?}", blocks[0].1);
+        assert!(blocks[0].1[2] >= 180.0 - 0.5, "the brand box shrank under its 180 pt floor: {:?}", blocks[0].1);
+    }
+
+    #[test]
+    fn unselected_tab_pill_and_gear_show_hover_and_press_states() {
+        let _guard = SettingsGuard::new();
+        let mut rt = scene(|_| {});
+        // The Text tab is selected at rest: it must not wear the hover overlay, but every
+        // unselected control must answer the pointer on hover and on press (ElementInfo's
+        // hover/press are the live state amounts).
+        let selected = center_of(&rt, "atelier-tab-Text");
+        rt.pointer_move(selected.0, selected.1);
+        settle(&mut rt);
+        assert_eq!(element_with(&rt, "atelier-tab-Text").hover, 0.0, "the selected tab wears a hover overlay");
+
+        for key in ["atelier-tab-Image", "top-printer-pill", "app-settings-gear"] {
+            let at = center_of(&rt, key);
+            rt.pointer_move(at.0, at.1);
+            settle(&mut rt);
+            let hovered = element_with(&rt, key);
+            assert!(hovered.hover > 0.0, "{key} does not answer hover: hover={}", hovered.hover);
+            rt.pointer_down(at.0, at.1);
+            rt.frame(1.0 / 60.0);
+            settle(&mut rt);
+            let pressed = element_with(&rt, key);
+            assert!(pressed.press > 0.0, "{key} does not answer press: press={}", pressed.press);
+            rt.pointer_up(at.0, at.1);
+            rt.frame(1.0 / 60.0);
+            settle(&mut rt);
+            // The press above activated the control (mode switch / popover); reset for the next.
+            rt.state.active_popover = None;
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            settle(&mut rt);
+        }
     }
 
     #[test]

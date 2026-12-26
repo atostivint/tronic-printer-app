@@ -39,8 +39,6 @@ pub(crate) const PRINT_W: f32 = 140.0;
 
 pub(crate) const PRINT_H: f32 = 42.0;
 
-pub(crate) const TABS_W: f32 = 252.0;
-
 /// The fold caret's box: 40 pt across, so the panel's head (308 pt of inner width, 252 of it the
 /// tabs) still holds it with room to spare, and 32 pt tall — the tabs' own buttons. In the rail the
 /// caret takes the tile's width instead (`fold_button`), so the rail reads as one column.
