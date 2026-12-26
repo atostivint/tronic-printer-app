@@ -2,12 +2,12 @@
 
 use rune::tok::type_;
 use rune::{Color, Drag, El, FileDialogOptions, Key, KeyEvent, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ScrollBar, TextInput, glyphs};
+use rune_kit::{Button, ButtonVariant, ScrollBar, glyphs};
 use crate::app::{App, Mode};
-use crate::render::{self, CodeKind, EcLevel, Family, Theme};
+use crate::render::{self, Family, Theme};
 use crate::style::{self, amber, coral, dim, ink, panel};
 
-use super::{SIDE_PANEL_W, RAIL_W, RAIL_PAD, FOLD_W, PAD, SECTION_GAP, ROW_GAP, SCROLL_FOOT, HIT, kit, caption, card, choice_fit, hit_area, print_key, row_label, strip_item, switch_row, fold_button, tabs, terminal_info};
+use super::{SIDE_PANEL_W, RAIL_W, RAIL_PAD, FOLD_W, PAD, SECTION_GAP, ROW_GAP, SCROLL_FOOT, HIT, kit, caption, card, hit_area, row_label, strip_item, switch_row, fold_button, tabs, terminal_info};
 
 /// The width of the left column: the gallery's panel when it is open, the rail when it is shut.
 pub(crate) fn left_column_w(open: bool) -> f32 {
@@ -796,233 +796,6 @@ fn atelier_picture_library(s: &App) -> El {
     col().key("atelier-pictures-library").w_full().gap(8.0).child(gallery_section(s))
 }
 
-/// The Code Type selector: a 2x2 grid of content-sized radio chips instead of four equal columns.
-/// At 248 pt drawer content width two 121 pt cells fit "Code 128" whole with room to spare, where
-/// a 4-column choice_fit gave each only 62 pt and clipped the longer labels.
-fn atelier_code_kind_selector(selected: usize) -> El {
-    let mut grid = col().key("atelier-code-kind").w_full().gap(6.0);
-    let mut next = 0usize;
-    for pair in CodeKind::ALL.chunks(2) {
-        let mut line = row().w_full().gap(6.0);
-        for &kind in pair {
-            let i = next;
-            next += 1;
-            let on = i == selected;
-            line = line.child(
-                row()
-                    .key(format!("atelier-code-kind-{i}"))
-                    .role("radio")
-                    .label(kind.label().to_string())
-                    .focusable(true)
-                    .focus_selected(on)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h(32.0)
-                    .px(8.0)
-                    .center()
-                    .radius(6.0)
-                    .fill(if on { coral() } else { kit().c.layer_01 })
-                    .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { style::control_border() })
-                    .on_press(move |s: &mut App| {
-                        s.code_opts.kind = CodeKind::ALL[i];
-                        s.touch();
-                    })
-                    .child(
-                        text(kind.label().to_string())
-                            .key("label")
-                            .font(if on { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL })
-                            .color(if on { style::on_accent() } else { ink() }),
-                    ),
-            );
-        }
-        grid = grid.child(line);
-    }
-    grid
-}
-
-/// The Codes-mode sidebar: compact inline controls mirroring code_settings (Type, Correction on
-/// QR only, Text underneath) with the same state fields and setters.
-fn atelier_codes_library(s: &App) -> El {
-    let o = s.code_opts;
-    let kind_ix = CodeKind::ALL.iter().position(|k| *k == o.kind).unwrap_or(0);
-    let ec_ix = EcLevel::ALL.iter().position(|e| *e == o.ec).unwrap_or(1);
-    let mut out = col()
-        .key("atelier-codes-library")
-        .w_full()
-        .gap(12.0)
-        .child(
-            strip_item(
-                "Type",
-                atelier_code_kind_selector(kind_ix),
-                true,
-            )
-            .key("atelier-code-type"),
-        );
-    if o.kind == CodeKind::Qr {
-        out = out.child(
-            strip_item(
-                "Correction",
-                choice_fit(&EcLevel::ALL.map(EcLevel::label), Some(ec_ix), |s, i| {
-                    s.code_opts.ec = EcLevel::ALL[i];
-                    s.touch();
-                })
-                .key("atelier-code-ec"),
-                true,
-            )
-            .key("atelier-code-correction"),
-        );
-    }
-    out.child(
-        switch_row("Text underneath", o.caption, |s: &mut App| {
-            s.code_opts.caption = !s.code_opts.caption;
-            s.touch();
-        })
-        .key("atelier-code-caption"),
-    )
-    .child(text("The code is typed on its sheet.".to_string()).font(type_::LABEL).color(dim()).wrap())
-}
-
-/// The Terminal-mode sidebar: compact inline terminal settings (Text size, Print live output),
-/// the command-line usage hints, a compact MCP block and the live session status with Clear.
-fn atelier_terminal_library(s: &App) -> El {
-    let usage = |line: &str| {
-        row()
-            .px(10.0)
-            .h(30.0)
-            .center_y()
-            .radius(8.0)
-            .fill(Color::BLACK.alpha(0.35))
-            .child(text(line.to_string()).font(type_::BODY).color(coral()))
-    };
-    let state = if s.term.live { "Live session connected" } else { "No live session" };
-    let listening = crate::mcp_http::LISTENING.load(std::sync::atomic::Ordering::Relaxed);
-    let (mcp_state, mcp_color) = if listening { ("Listening", dim()) } else { ("Port busy: pick another", coral()) };
-    let (http_url, http_cmd, http_json) = (crate::mcp_setup::http_url(), crate::mcp_setup::claude_code_http_command(), crate::mcp_setup::json_http_config());
-    let exe = crate::mcp_setup::mcp_exe();
-    let (code_cmd, json) = (crate::mcp_setup::claude_code_command(&exe), crate::mcp_setup::json_config(&exe));
-    let copy = |label: &'static str, what: String, note: &'static str| {
-        Button::new(label)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                tx.copy(what.clone());
-                s.status = note.into();
-                s.touch();
-            })
-            .build(kit())
-    };
-    col()
-        .key("atelier-terminal-library")
-        .w_full()
-        .gap(12.0)
-        .child(
-            strip_item(
-                "Text size",
-                choice_fit(&["Small", "Medium", "Large"], Some(s.term.size), |s, i| {
-                    s.term.size = i;
-                    s.touch();
-                })
-                .key("atelier-term-size"),
-                true,
-            )
-            .key("atelier-term-size-block"),
-        )
-        .child(
-            switch_row("Print live output", s.term.auto, |s: &mut App| {
-                s.term.auto = !s.term.auto;
-                s.touch();
-            })
-            .key("atelier-term-live"),
-        )
-        .child(
-            strip_item(
-                "From a terminal",
-                col()
-                    .w_full()
-                    .gap(4.0)
-                    .child(usage("dir | tronic-print"))
-                    .child(usage("tronic-print -- git log --oneline -5"))
-                    .child(usage("tronic-print --live -- cargo build"))
-                    .child(text("Keep the app open and connected.".to_string()).font(type_::LABEL).color(dim())),
-                true,
-            )
-            .key("atelier-term-cli"),
-        )
-        .child(
-            strip_item(
-                "From an AI assistant (MCP)",
-                col()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    text(format!("While the app is open it is an MCP server at {http_url} (this computer only)."))
-                        .font(type_::LABEL)
-                        .color(dim())
-                        .wrap(),
-                )
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .flex_wrap()
-                        .child(text("Port".to_string()).font(type_::LABEL).color(dim()))
-                        .child(
-                            TextInput::new(&s.mcp_port)
-                                .placeholder("7391")
-                                .width(Some(90.0))
-                                .on_key(print_key)
-                                .on_edit(|s: &mut App| &mut s.mcp_port)
-                                .build(kit()),
-                        )
-                        .child(Button::new("Apply").on_press(|s: &mut App| s.apply_mcp_port()).build(kit())),
-                )
-                .child(text(mcp_state.to_string()).font(type_::LABEL).color(mcp_color))
-                .child(
-                    row()
-                        .gap(6.0)
-                        .flex_wrap()
-                        .child(copy("Copy URL", http_url, "MCP URL copied: paste it in any app that takes an MCP server URL"))
-                        .child(copy("Copy command", http_cmd, "Claude Code command copied: paste it in a terminal"))
-                        .child(copy("Copy JSON", http_json, "JSON config copied: paste it in your assistant's MCP settings")),
-                )
-                .child(
-                    text("Or run it through the helper program (stdio):".to_string())
-                        .key("atelier-term-mcp-stdio-note")
-                        .font(type_::LABEL)
-                        .color(dim())
-                        .wrap(),
-                )
-                .child(
-                    row()
-                        .key("atelier-term-mcp-stdio")
-                        .gap(6.0)
-                        .flex_wrap()
-                        .child(copy("Copy stdio command", code_cmd, "Claude Code command copied: paste it in a terminal"))
-                        .child(copy("Copy stdio JSON", json, "JSON config copied: paste it in your assistant's MCP settings")),
-                )
-                .child(
-                    text("Claude Desktop, Cursor and others take the JSON. Run tronic-mcp --config for the full steps.".to_string())
-                        .key("atelier-term-mcp-help")
-                        .font(type_::LABEL)
-                        .color(dim())
-                        .wrap(),
-                ),
-                true,
-            )
-            .key("atelier-term-mcp"),
-        )
-        .child(row_label(
-            &format!("{state}  ·  {} lines, {} not printed", s.term.total(), s.term.unprinted()),
-            dim(),
-            Button::new("Clear")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut App| {
-                    s.term.clear();
-                    s.touch();
-                })
-                .build(kit()),
-            false,
-        ))
-}
-
 /// The Atelier Library drawer: a 280 pt full-height panel card with a compact mode-specific
 /// header and collapse button, and a scrolling body per mode. No duplicate mode tabs live here.
 #[allow(dead_code)]
@@ -1031,8 +804,8 @@ pub(super) fn atelier_library(s: &App) -> El {
     let body = match s.mode {
         Mode::Text => atelier_theme_library(s),
         Mode::Image => atelier_picture_library(s),
-        Mode::Codes => atelier_codes_library(s),
-        Mode::Terminal => atelier_terminal_library(s),
+        Mode::Codes => super::codes::library_panel(s),
+        Mode::Terminal => super::terminal::library_panel(s),
     };
     let k = kit();
     let content = col().w_full().gap(12.0).child(body).pb(SCROLL_FOOT);
@@ -1090,6 +863,7 @@ pub(super) fn atelier_library(s: &App) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::CodeKind;
     use rune::{El, col};
 
     fn atelier_view(s: &App, _cx: &mut rune::Cx<App>) -> El {
@@ -1174,20 +948,6 @@ mod tests {
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("no element keyed {key}"))
-    }
-
-    fn center_of_role_label(rt: &rune::Runtime<App>, role: &str, label: &str) -> (f32, f32) {
-        let e = rt
-            .elements()
-            .into_iter()
-            .find(|e| !e.exiting && e.role == role && e.label.as_deref() == Some(label))
-            .unwrap_or_else(|| panic!("no element role {role} labelled {label:?}"));
-        (e.rect[0] + e.rect[2] * 0.5, e.rect[1] + e.rect[3] * 0.5)
-    }
-
-    fn click_role_label(rt: &mut rune::Runtime<App>, role: &str, label: &str) {
-        let at = center_of_role_label(rt, role, label);
-        click_at(rt, at);
     }
 
     #[test]
@@ -1360,49 +1120,26 @@ mod tests {
         let mut rt = scene(|s| {
             s.mode = Mode::Codes;
         });
-        assert!(has_key(&rt, "atelier-codes-library"));
-        assert!(has_key(&rt, "atelier-code-kind"));
-        assert!(has_text(&rt, "Type"));
-        assert!(has_text(&rt, "Correction"), "Correction should appear for the default QR kind");
-        assert!(has_text(&rt, "Text underneath"));
-        for label in CodeKind::ALL.map(CodeKind::label) {
-            assert!(has_text(&rt, label), "code kind {label:?} is missing");
+        let panel = rect_of(&rt, "atelier-library");
+        assert!((panel[2] - ATELIER_LIBRARY_W).abs() <= 1.0, "library is {} pt wide, expected 280", panel[2]);
+        assert!(has_text(&rt, "Code templates"));
+        assert!(has_text(&rt, "Pick one to fill the sheet with a ready-made payload."));
+        for name in ["Wi-Fi network", "Website URL", "Contact card", "Product barcode", "Inventory tag"] {
+            assert!(has_text(&rt, name), "code template {name:?} is missing");
         }
-        // The longest label must fit its 2x2 cell whole, not just exist in the tree.
-        let longest = "Code 128";
-        let (needed, _) = rune::text::measure(longest, &[], type_::LABEL, None);
-        let option = element_with(&rt, "atelier-code-kind-1");
-        assert_eq!(option.label.as_deref(), Some(longest));
-        assert_eq!(option.role, "radio");
-        assert!(
-            option.rect[2] + 0.5 >= needed + 16.0,
-            "{longest:?} cell is {:.1} pt wide, needs {:.1} pt of text + 16 pt padding",
-            option.rect[2],
-            needed
-        );
-        let option_label = rt
-            .elements()
-            .into_iter()
-            .find(|e| !e.exiting && e.text.as_deref() == Some(longest))
-            .expect("Code 128 label element missing");
-        assert!(
-            option_label.rect[2] + 0.5 >= needed,
-            "Code 128 label box is {:.1} pt, text needs {:.1} pt (truncated)",
-            option_label.rect[2],
-            needed
-        );
-        assert!(has_text(&rt, "The code is typed on its sheet."));
-        click_role_label(&mut rt, "radio", "Code 128");
-        assert_eq!(rt.state.code_opts.kind, CodeKind::Code128);
-        assert!(!has_key(&rt, "atelier-code-ec"), "Correction must hide for non-QR codes");
-        click_role_label(&mut rt, "radio", "QR");
+        for key in ["code-template-wifi", "code-template-url", "code-template-contact", "code-template-product", "code-template-inventory"] {
+            assert!(has_key(&rt, key), "code template key {key} is missing");
+        }
+        assert!(has_text_containing(&rt, "Format hint"), "the format hint card is missing");
+        // Delegated to codes::library_panel: a template click fills kind and payload, and the
+        // hint follows the chosen kind. The same clicks are covered directly in codes.rs.
+        click_key(&mut rt, "code-template-product");
+        assert_eq!(rt.state.code_opts.kind, CodeKind::Ean13);
+        assert_eq!(rt.state.code_text.display().0, "3017620422003");
+        assert!(has_text_containing(&rt, "12 or 13 digits"), "the EAN-13 hint is missing after picking the product template");
+        click_key(&mut rt, "code-template-wifi");
         assert_eq!(rt.state.code_opts.kind, CodeKind::Qr);
-        assert!(has_key(&rt, "atelier-code-ec"));
-        click_role_label(&mut rt, "radio", "H");
-        assert_eq!(rt.state.code_opts.ec, EcLevel::High);
-        assert!(rt.state.code_opts.caption);
-        click_role_label(&mut rt, "switch", "Text underneath");
-        assert!(!rt.state.code_opts.caption);
+        assert_eq!(rt.state.code_text.display().0, "WIFI:T:WPA;S:MyNetwork;P:password;;");
     }
 
     #[test]
@@ -1410,37 +1147,40 @@ mod tests {
         let mut rt = scene(|s| {
             s.mode = Mode::Terminal;
         });
-        assert!(has_key(&rt, "atelier-terminal-library"));
-        assert!(has_key(&rt, "atelier-term-size"));
-        assert!(has_key(&rt, "atelier-term-live"));
-        assert!(has_text(&rt, "Text size"));
-        for label in ["Small", "Medium", "Large"] {
-            assert!(has_text(&rt, label), "terminal text size {label:?} is missing");
+        let panel = rect_of(&rt, "atelier-library");
+        assert!((panel[2] - ATELIER_LIBRARY_W).abs() <= 1.0, "library is {} pt wide, expected 280", panel[2]);
+        assert!(has_text(&rt, "CLI & MCP"), "the drawer header title is missing");
+        assert!(has_text(&rt, "CLI quick commands"));
+        assert!(has_text_containing(&rt, "Keep the app open and connected"), "the CLI intro line is missing");
+        assert!(has_text_containing(&rt, "git log --oneline -5"), "the git quick command is missing");
+        assert!(has_text_containing(&rt, "cargo build"), "the build quick command is missing");
+        for key in ["term-copy-dir", "term-copy-git", "term-copy-build"] {
+            assert!(has_key(&rt, key), "quick command copy key {key} is missing");
         }
-        assert!(has_text(&rt, "Print live output"));
-        assert!(has_text(&rt, "From a terminal"));
-        assert!(has_text(&rt, "From an AI assistant (MCP)"));
+        assert!(has_text(&rt, "AI Assistant (MCP)"));
+        let listening = crate::mcp_http::LISTENING.load(std::sync::atomic::Ordering::Relaxed);
+        let state = if listening { "Listening" } else { "Port busy: pick another" };
+        assert!(has_text(&rt, state), "the real MCP status badge is missing: {state}");
+        assert!(has_key(&rt, "mcp-status"));
+        assert!(has_key(&rt, "mcp-port-input"));
+        assert!(has_key(&rt, "mcp-apply-port"));
         assert!(has_text(&rt, "Port"));
         assert!(has_text(&rt, "Apply"));
-        assert!(has_text(&rt, "dir | tronic-print"));
-        // Both MCP transports stay reachable from the Atelier sidebar: HTTP and stdio.
-        assert!(has_text(&rt, "Copy URL"));
-        assert!(has_text(&rt, "Copy command"));
-        assert!(has_text(&rt, "Copy JSON"));
-        assert!(has_text(&rt, "Or run it through the helper program (stdio):"));
-        assert!(has_key(&rt, "atelier-term-mcp-stdio"));
-        assert!(has_text(&rt, "Copy stdio command"), "the stdio Claude Code command copy button is missing");
-        assert!(has_text(&rt, "Copy stdio JSON"), "the stdio JSON copy button is missing");
-        assert!(
-            has_text(&rt, "Claude Desktop, Cursor and others take the JSON. Run tronic-mcp --config for the full steps."),
-            "the stdio helper note is missing"
-        );
-        assert!(has_text_containing(&rt, "No live session"), "live session status is missing");
-        click_role_label(&mut rt, "radio", "Large");
-        assert_eq!(rt.state.term.size, 2, "clicking Large did not set the terminal text size");
-        assert!(rt.state.term.auto, "Print live output starts on");
-        click_role_label(&mut rt, "switch", "Print live output");
-        assert!(!rt.state.term.auto, "Print live output did not toggle off");
+        for (label, key) in [
+            ("Copy URL", "mcp-copy-url"),
+            ("Copy Claude cmd", "mcp-copy-cmd"),
+            ("Copy JSON", "mcp-copy-json"),
+            ("Copy stdio command", "mcp-copy-stdio-cmd"),
+            ("Copy stdio JSON", "mcp-copy-stdio-json"),
+        ] {
+            assert!(has_text(&rt, label), "MCP copy button {label:?} is missing");
+            assert!(has_key(&rt, key), "MCP copy key {key} is missing");
+        }
+        assert!(has_text_containing(&rt, "take the JSON"), "the stdio helper note is missing");
+        // Delegated to terminal::library_panel: one copy click copies for real and says so.
+        // The full copy/fit behaviour is covered directly in terminal.rs.
+        click_key(&mut rt, "mcp-copy-url");
+        assert!(rt.state.status.contains("copied"), "Copy URL set the status: {}", rt.state.status);
     }
 
     #[test]
