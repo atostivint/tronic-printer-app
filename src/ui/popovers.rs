@@ -49,7 +49,7 @@ pub(crate) fn signal_bars(rssi: Option<i16>) -> u8 {
 }
 
 /// Four bars of reception, growing to the right; the one not earned stay drawn, dimmed, so the
-/// gauge always has its scale. The dBm itself stays in the pill's tooltip.
+/// gauge always has its scale. The dBm itself is spelled out on the printer device cards.
 pub(crate) fn signal(rssi: Option<i16>) -> El {
     let lit = signal_bars(rssi);
     let hue = match lit {
@@ -225,12 +225,16 @@ fn connected_card(s: &App, name: &str, kind: Option<protocol::Kind>, rssi: Optio
         .grow(1.0)
         .min_w(0.0)
         .child(text(name.to_string()).font(type_::BODY).color(ink()).wrap());
+    // The meta pieces wrap inside the name column: beside Disconnect there is room for only
+    // two or three of them per line in the fully-reported state, and a single nowrap row ran
+    // under the button instead of giving the card another line.
     let mut meta_row = row()
         .gap(6.0)
         .center_y()
+        .flex_wrap()
         .child(text("Connected".to_string()).font(type_::LABEL).color(style::linked()));
     for piece in connected_meta(s, kind, rssi) {
-        meta_row = meta_row.child(text(piece).font(type_::LABEL).color(dim()));
+        meta_row = meta_row.child(text(piece).font(type_::LABEL).color(dim()).truncate().min_w(0.0));
     }
     names = names.child(meta_row);
     row()
@@ -257,18 +261,22 @@ fn connected_card(s: &App, name: &str, kind: Option<protocol::Kind>, rssi: Optio
 fn device_card(index: usize, d: &crate::ble::PrinterInfo) -> El {
     let name = d.name.clone();
     let kind = d.kind;
-    let mut meta = row().gap(6.0).center_y().child(
+    let mut meta = row().gap(6.0).center_y().flex_wrap().child(
         text(kind_display(d.kind).to_string())
             .key(format!("printers-popover-kind-{index}"))
             .font(type_::LABEL)
-            .color(dim()),
+            .color(dim())
+            .truncate()
+            .min_w(0.0),
     );
     if let Some(rssi) = d.rssi {
         meta = meta.child(
             text(format!("{rssi} dBm"))
                 .key(format!("printers-popover-rssi-{index}"))
                 .font(type_::LABEL)
-                .color(dim()),
+                .color(dim())
+                .truncate()
+                .min_w(0.0),
         );
     }
     row()
@@ -719,6 +727,27 @@ mod tests {
         assert!(meta.iter().all(|piece| has_text(&rt, piece)), "a meta piece is not drawn: {meta:?}");
         assert!(has_text(&rt, "Connected"), "the connected card lost its Connected marker");
         assert!(has_text(&rt, "Pocket 58mm") && has_text(&rt, "-51 dBm") && has_text(&rt, "A2Y") && has_text(&rt, "80%"));
+        // In the fully-reported state every meta piece stays inside the card, whole, and
+        // clear of Disconnect: the row wraps within the name column instead of overflowing.
+        let card = info(&rt, "printers-popover-connected-card").rect;
+        let disconnect = info(&rt, "printers-popover-disconnect").rect;
+        let pieces: Vec<String> = std::iter::once("Connected".to_string()).chain(meta.iter().cloned()).collect();
+        for piece in &pieces {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(piece.as_str()))
+                .unwrap_or_else(|| panic!("no meta text {piece:?}"));
+            assert!(el.rect[0] >= card[0] - 0.75
+                && el.rect[1] >= card[1] - 0.75
+                && el.rect[0] + el.rect[2] <= card[0] + card[2] + 0.75
+                && el.rect[1] + el.rect[3] <= card[1] + card[3] + 0.75,
+                "meta piece {piece:?} {:?} leaves the card {:?}", el.rect, card);
+            assert!(el.visible[2] >= el.rect[2] - 0.75 && el.visible[3] >= el.rect[3] - 0.75,
+                "meta piece {piece:?} is clipped: rect {:?} visible {:?}", el.rect, el.visible);
+            assert!(el.rect[0] + el.rect[2] <= disconnect[0] + 0.75,
+                "meta piece {piece:?} {:?} runs under Disconnect {:?}", el.rect, disconnect);
+        }
         assert_eq!(count_key(&rt, "printers-popover-use-0"), 0, "the connected device also got a Use button");
         let at = center(&rt, "printers-popover-disconnect");
         click(&mut rt, at);
