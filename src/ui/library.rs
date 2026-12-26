@@ -7,7 +7,7 @@ use crate::app::{App, Mode};
 use crate::render::{self, Family, Theme};
 use crate::style::{self, amber, coral, dim, ink, panel};
 
-use super::{SIDE_PANEL_W, RAIL_W, RAIL_PAD, FOLD_W, PAD, SECTION_GAP, ROW_GAP, SCROLL_FOOT, HIT, kit, caption, card, hit_area, row_label, strip_item, switch_row, fold_button, tabs, terminal_info};
+use super::{SIDE_PANEL_W, RAIL_W, RAIL_PAD, FOLD_W, PAD, SECTION_GAP, ROW_GAP, SCROLL_FOOT, HIT, kit, caption, card, hit_area, row_label, strip_item, switch_row, fold_button, terminal_info};
 
 /// The width of the left column: the gallery's panel when it is open, the rail when it is shut.
 pub(crate) fn left_column_w(open: bool) -> f32 {
@@ -491,7 +491,7 @@ pub(crate) fn themes_panel(s: &App) -> El {
         .radius(12.0)
         .fill(style::bg_top())
         .border(1.0, Color::WHITE.alpha(0.08))
-        .child(row().w_full().gap(8.0).center_y().justify_between().child(tabs(s)).child(fold_button(true, FOLD_W)))
+        .child(row().w_full().gap(8.0).center_y().justify_between().child(fold_button(true, FOLD_W)))
         .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(content).scroll_bar(k))
 }
 
