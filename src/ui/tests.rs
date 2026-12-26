@@ -1736,6 +1736,7 @@ fn no_hex_literals_are_left_in_the_views() {
         ("ui/popovers.rs", include_str!("popovers.rs")),
         ("ui/codes.rs", include_str!("codes.rs")),
         ("ui/terminal.rs", include_str!("terminal.rs")),
+        ("ui/ghost.rs", include_str!("ghost.rs")),
     ] {
         let production = src.split("mod tests {").next().unwrap();
         assert!(!production.contains(&needle), "{name}: a colour is still hard-coded in a view");
