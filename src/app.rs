@@ -120,6 +120,7 @@ pub enum Popover {
     Pictograms,
     Presets,
     PrintOpts,
+    ImageMore,
 }
 
 // `Family` (src/render/theme.rs) does not derive `Ord`, but the Atelier gallery keeps its folded
@@ -393,6 +394,9 @@ pub struct App {
     /// Atelier: theme families the gallery has folded shut.
     #[allow(dead_code)]
     pub collapsed_families: BTreeSet<Family>,
+    /// Atelier+: the preview is shown at its actual size (one paper dot per point).
+    #[allow(dead_code)]
+    pub zoom_actual: bool,
 }
 
 impl Default for App {
@@ -510,6 +514,7 @@ impl Default for App {
             active_popover: None,
             theme_search: String::new(),
             collapsed_families: BTreeSet::new(),
+            zoom_actual: false,
         }
     }
 }
@@ -646,6 +651,62 @@ impl App {
             self.collapsed_families.insert(f);
         }
         self.touch();
+    }
+
+    /// Atelier+: show the preview at its actual size (one paper dot per point), or back to fit.
+    #[allow(dead_code)]
+    pub fn toggle_zoom_actual(&mut self) {
+        self.zoom_actual = !self.zoom_actual;
+        self.touch();
+    }
+
+    /// Atelier+: fold every theme family in the gallery, and ask for the redraw.
+    #[allow(dead_code)]
+    pub fn collapse_all_families(&mut self) {
+        self.collapsed_families = Family::ALL.into_iter().collect();
+        self.touch();
+    }
+
+    /// Atelier+: unfold every theme family in the gallery, and ask for the redraw.
+    #[allow(dead_code)]
+    pub fn expand_all_families(&mut self) {
+        self.collapsed_families.clear();
+        self.touch();
+    }
+
+    /// Atelier+: encode the composed ticket as a PNG (the on-screen preview picture, teeth and
+    /// paper included), for a copy or share action wired up later. An error carries the reason
+    /// composing failed, or the encoder's own message.
+    #[allow(dead_code)]
+    pub fn encode_preview_png(&self) -> Result<Vec<u8>, String> {
+        use image::ImageEncoder as _;
+
+        let bitmap = self.composed.as_ref().map_err(|e| e.clone())?;
+        let (w, h, rgba) = render::preview_rgba(bitmap);
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(std::io::Cursor::new(&mut out))
+            .write_image(&rgba, w, h, image::ExtendedColorType::Rgba8)
+            .map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+
+    /// Atelier+: go to the Text tab with the drawer open on the themes, on the first label theme
+    /// when label is true or on Plain when it is false. The theme pick goes through set_theme,
+    /// so each theme keeps the body written on it and the redraw is asked for as on a gallery click.
+    #[allow(dead_code)]
+    pub fn switch_to_target_themes(&mut self, label: bool) {
+        self.mode = Mode::Text;
+        self.drawer_open = true;
+        self.active_popover = None;
+        let theme = if label {
+            Theme::BUILTIN
+                .into_iter()
+                .find(|t| t.target() == render::Target::Label)
+                .unwrap_or(Theme::Plain)
+        } else {
+            Theme::Plain
+        };
+        self.set_theme(theme);
     }
 
     /// Put the drawer away (Escape, and the "×" in its header), and ask for the redraw.
@@ -2529,6 +2590,7 @@ impl App {
     pub fn switch_mode(&mut self, mode: Mode) {
         if self.mode != mode {
             self.mode = mode;
+            self.active_popover = None;
             self.mode_at = self.clock as f32;
             self.ghost_said_at = Some(self.clock);
         }
