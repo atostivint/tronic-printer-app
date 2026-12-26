@@ -397,15 +397,19 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
-    /// Source-over of a translucent fill onto an opaque surface, channel by channel in linear
-    /// light, which is the composite the renderer paints.
+    /// Source-over of a translucent fill onto an opaque surface, the way Rune actually paints it.
+    /// Rune defaults to `srgb_blend` on (the app never turns it off), which composites in
+    /// sRGB-encoded space: each colour is encoded, premultiplied by its alpha, composited, then
+    /// here decoded back to linear so `contrast_ratio` measures WCAG luminance. Blending in
+    /// linear light instead would be a different (slightly optimistic) guard.
     fn over(fill: Color, surface: Color) -> Color {
-        Color {
-            r: fill.r * fill.a + surface.r * (1.0 - fill.a),
-            g: fill.g * fill.a + surface.g * (1.0 - fill.a),
-            b: fill.b * fill.a + surface.b * (1.0 - fill.a),
-            a: 1.0,
+        let out = rune::color::over(fill.premul_srgb(1.0), surface.premul_srgb(1.0));
+        let a = out[3];
+        if a <= 0.0 {
+            return Color::TRANSPARENT;
         }
+        let straight = |c: f32| rune::color::srgb_decode((c / a).clamp(0.0, 1.0));
+        Color { r: straight(out[0]), g: straight(out[1]), b: straight(out[2]), a }
     }
 
     #[test]
@@ -428,7 +432,8 @@ mod tests {
         for id in style::PaletteId::ALL {
             style::set_palette(id);
             // The chip fill is translucent white over the cream paper, not plain white: measure
-            // the label against that composite, exactly as it is painted.
+            // the label against the composite Rune paints (sRGB-encoded premultiplied
+            // source-over, its `srgb_blend` default), decoded back to linear for luminance.
             let chip_bg = over(Color::WHITE.alpha(0.92), style::paper());
             let ratio = contrast_ratio(paper_label_ink(), chip_bg);
             assert!(
