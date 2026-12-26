@@ -1725,21 +1725,30 @@ fn no_hex_literals_are_left_in_the_views() {
     // style.rs is the token home and keeps the palette table; the views must not spell a
     // colour out. Build the needle at runtime so this test's own source cannot match it.
     let needle: String = ['0', 'x'].iter().collect();
-    for (name, src) in [
-        ("ui/mod.rs", include_str!("mod.rs")),
-        ("ui/write.rs", include_str!("write.rs")),
-        ("ui/common.rs", include_str!("common.rs")),
-        ("ui/top_bar.rs", include_str!("top_bar.rs")),
-        ("ui/library.rs", include_str!("library.rs")),
-        ("ui/toolbar.rs", include_str!("toolbar.rs")),
-        ("ui/stage.rs", include_str!("stage.rs")),
-        ("ui/popovers.rs", include_str!("popovers.rs")),
-        ("ui/codes.rs", include_str!("codes.rs")),
-        ("ui/terminal.rs", include_str!("terminal.rs")),
-    ] {
+    // Every view file in this directory is checked, so a new one cannot slip past the guard
+    // by never being added to a list. tests.rs is this file, not a view. ghost.rs is skipped
+    // for now: it still spells colours out in production code (TP-263, to be tokenised in
+    // style.rs) — re-include it the moment it is clean, do not grow the skip list.
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let mut paths: Vec<_> = std::fs::read_dir(&ui_dir)
+        .unwrap_or_else(|e| panic!("cannot list {}: {e}", ui_dir.display()))
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+        .collect();
+    paths.sort();
+    let mut checked = 0;
+    for path in paths {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "tests.rs" || name == "ghost.rs" {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read ui/{name}: {e}"));
         let production = src.split("mod tests {").next().unwrap();
-        assert!(!production.contains(&needle), "{name}: a colour is still hard-coded in a view");
+        assert!(!production.contains(&needle), "ui/{name}: a colour is still hard-coded in a view");
+        checked += 1;
     }
+    assert!(checked >= 10, "the hex guard covered only {checked} view files");
 }
 
 #[test]
