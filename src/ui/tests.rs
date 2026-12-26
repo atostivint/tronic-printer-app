@@ -2319,3 +2319,52 @@ fn escape_closes_the_open_popover_and_leaves_a_closed_scene_alone() {
     assert_eq!(rt.state.active_popover, None, "Escape opened a popover");
     assert!(!rt.state.drawer_open, "Escape opened the library");
 }
+
+#[test]
+fn escape_closes_presets_popover_when_its_name_field_is_focused() {
+    let mut rt = picked_scene(scene_text);
+    settle(&mut rt);
+    let at = center_of(&rt, "toolbar-presets-trigger");
+    click_at(&mut rt, at);
+    assert_eq!(rt.state.active_popover, Some(Popover::Presets), "the trigger did not open Presets");
+    settle(&mut rt);
+    // Focus the name field and type into it: typing must keep working.
+    let at = center_of(&rt, "toolbar-preset-name");
+    assert!(rt.contains("toolbar-preset-name", at.0, at.1), "the name field's centre is not inside it");
+    click_at(&mut rt, at);
+    settle(&mut rt);
+    rt.key(rune::KeyEvent { key: rune::Key::Text("recu".to_string()), mods: rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt);
+    assert!(rt.state.preset_name.display().0.contains("recu"), "typing into the focused name field broke: {:?}", rt.state.preset_name.display().0);
+    assert_eq!(rt.state.active_popover, Some(Popover::Presets), "typing closed the popover");
+    // Escape from inside the focused field dismisses the popover through the central
+    // key path, and does not touch the drawer.
+    let drawer_before = rt.state.drawer_open;
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt);
+    assert_eq!(rt.state.active_popover, None, "Escape in the focused name field did not close Presets");
+    assert!(!has_key(&rt, "toolbar-popover"), "the Presets popover stayed rendered");
+    assert_eq!(rt.state.drawer_open, drawer_before, "Escape toggled the drawer instead of closing the popover");
+    assert!(rt.state.preset_name.display().0.contains("recu"), "Escape cleared the typed name");
+}
+
+#[test]
+fn escape_closes_popover_in_the_central_key_handler_before_the_drawer() {
+    // The nothing-focused path: the window key handler reaches only key_shortcut, so the
+    // popover dismissal lives there — ahead of the drawer Escape it must not swallow.
+    let mut app = App::default();
+    app.drawer_open = true;
+    app.toggle_popover(Popover::Presets);
+    app.dirty = false;
+    let escape = rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
+    assert!(app.key_shortcut(&escape), "Escape with a popover open was not handled");
+    assert_eq!(app.active_popover, None, "the popover stayed open");
+    assert!(app.drawer_open, "Escape closed the drawer instead of the popover");
+    assert!(app.dirty, "closing the popover asks for a redraw");
+    // With no popover open, Escape still puts the drawer away as before.
+    assert!(app.key_shortcut(&escape), "drawer Escape was not handled");
+    assert!(!app.drawer_open, "the drawer stayed open");
+    assert!(!app.key_shortcut(&escape), "Escape with nothing open was handled");
+}
