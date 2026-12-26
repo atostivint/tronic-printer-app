@@ -633,21 +633,19 @@ fn theme_matches_query(theme: Theme, query: &str) -> bool {
 
 /// One collapsible family header: a 36 pt full-width press target with a caret, the family name
 /// and its theme count. Pressing it folds or unfolds that family through App::toggle_family_collapse.
-fn atelier_family_header(family: Family, count: usize, open: bool) -> El {
+fn atelier_family_header(family: Family, count: usize, open: bool, can_toggle: bool) -> El {
     let slug = family_slug(family);
     let label = family.label();
-    row()
+    let mut header = row()
         .key(format!("atelier-family-header-{slug}"))
-        .role("button")
         .label(format!("{label}, {count} themes, {}", if open { "expanded" } else { "collapsed" }))
-        .focusable(true)
+        .focusable(can_toggle)
         .focus_selected(open)
         .w_full()
         .h(36.0)
         .gap(8.0)
         .center_y()
         .radius(8.0)
-        .on_press(move |s: &mut App| s.toggle_family_collapse(family))
         .child(
             icon(&glyphs::CHEVRON_DOWN, 14.0)
                 .key(format!("atelier-family-caret-{slug}"))
@@ -657,7 +655,15 @@ fn atelier_family_header(family: Family, count: usize, open: bool) -> El {
         )
         .child(text(label.to_string()).key(format!("atelier-family-label-{slug}")).font(type_::LABEL).color(ink()))
         .child(row().grow(1.0))
-        .child(text(count.to_string()).key(format!("atelier-family-count-{slug}")).font(type_::LABEL).color(dim()))
+        .child(text(count.to_string()).key(format!("atelier-family-count-{slug}")).font(type_::LABEL).color(dim()));
+    if can_toggle {
+        // Only an unfiltered list honours the collapse set; while searching the family is forced
+        // open and its header must not silently mutate collapsed_families.
+        header = header.role("button").on_press(move |s: &mut App| s.toggle_family_collapse(family));
+    } else {
+        header = header.role("none");
+    }
+    header
 }
 
 /// The Text-mode library content: live search, Favourites deduplicated by id, collapsible
@@ -731,8 +737,9 @@ fn atelier_theme_library(s: &App) -> El {
                 continue;
             }
             // A non-empty search auto-expands families even if they were folded before.
-            let collapsed = query.is_empty() && s.collapsed_families.contains(&family);
-            content = content.child(atelier_family_header(family, themes.len(), !collapsed));
+            let searching = !query.is_empty();
+            let collapsed = !searching && s.collapsed_families.contains(&family);
+            content = content.child(atelier_family_header(family, themes.len(), !collapsed, !searching));
             if collapsed {
                 continue;
             }
@@ -789,6 +796,50 @@ fn atelier_picture_library(s: &App) -> El {
     col().key("atelier-pictures-library").w_full().gap(8.0).child(gallery_section(s))
 }
 
+/// The Code Type selector: a 2x2 grid of content-sized radio chips instead of four equal columns.
+/// At 248 pt drawer content width two 121 pt cells fit "Code 128" whole with room to spare, where
+/// a 4-column choice_fit gave each only 62 pt and clipped the longer labels.
+fn atelier_code_kind_selector(selected: usize) -> El {
+    let mut grid = col().key("atelier-code-kind").w_full().gap(6.0);
+    let mut next = 0usize;
+    for pair in CodeKind::ALL.chunks(2) {
+        let mut line = row().w_full().gap(6.0);
+        for &kind in pair {
+            let i = next;
+            next += 1;
+            let on = i == selected;
+            line = line.child(
+                row()
+                    .key(format!("atelier-code-kind-{i}"))
+                    .role("radio")
+                    .label(kind.label().to_string())
+                    .focusable(true)
+                    .focus_selected(on)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h(32.0)
+                    .px(8.0)
+                    .center()
+                    .radius(6.0)
+                    .fill(if on { coral() } else { kit().c.layer_01 })
+                    .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { style::control_border() })
+                    .on_press(move |s: &mut App| {
+                        s.code_opts.kind = CodeKind::ALL[i];
+                        s.touch();
+                    })
+                    .child(
+                        text(kind.label().to_string())
+                            .key("label")
+                            .font(if on { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL })
+                            .color(if on { style::on_accent() } else { ink() }),
+                    ),
+            );
+        }
+        grid = grid.child(line);
+    }
+    grid
+}
+
 /// The Codes-mode sidebar: compact inline controls mirroring code_settings (Type, Correction on
 /// QR only, Text underneath) with the same state fields and setters.
 fn atelier_codes_library(s: &App) -> El {
@@ -802,11 +853,7 @@ fn atelier_codes_library(s: &App) -> El {
         .child(
             strip_item(
                 "Type",
-                choice_fit(&CodeKind::ALL.map(CodeKind::label), Some(kind_ix), |s, i| {
-                    s.code_opts.kind = CodeKind::ALL[i];
-                    s.touch();
-                })
-                .key("atelier-code-kind"),
+                atelier_code_kind_selector(kind_ix),
                 true,
             )
             .key("atelier-code-type"),
@@ -851,6 +898,8 @@ fn atelier_terminal_library(s: &App) -> El {
     let listening = crate::mcp_http::LISTENING.load(std::sync::atomic::Ordering::Relaxed);
     let (mcp_state, mcp_color) = if listening { ("Listening", dim()) } else { ("Port busy: pick another", coral()) };
     let (http_url, http_cmd, http_json) = (crate::mcp_setup::http_url(), crate::mcp_setup::claude_code_http_command(), crate::mcp_setup::json_http_config());
+    let exe = crate::mcp_setup::mcp_exe();
+    let (code_cmd, json) = (crate::mcp_setup::claude_code_command(&exe), crate::mcp_setup::json_config(&exe));
     let copy = |label: &'static str, what: String, note: &'static str| {
         Button::new(label)
             .on_press_tx(move |s: &mut App, tx: &mut Tx| {
@@ -933,6 +982,28 @@ fn atelier_terminal_library(s: &App) -> El {
                         .child(copy("Copy URL", http_url, "MCP URL copied: paste it in any app that takes an MCP server URL"))
                         .child(copy("Copy command", http_cmd, "Claude Code command copied: paste it in a terminal"))
                         .child(copy("Copy JSON", http_json, "JSON config copied: paste it in your assistant's MCP settings")),
+                )
+                .child(
+                    text("Or run it through the helper program (stdio):".to_string())
+                        .key("atelier-term-mcp-stdio-note")
+                        .font(type_::LABEL)
+                        .color(dim())
+                        .wrap(),
+                )
+                .child(
+                    row()
+                        .key("atelier-term-mcp-stdio")
+                        .gap(6.0)
+                        .flex_wrap()
+                        .child(copy("Copy stdio command", code_cmd, "Claude Code command copied: paste it in a terminal"))
+                        .child(copy("Copy stdio JSON", json, "JSON config copied: paste it in your assistant's MCP settings")),
+                )
+                .child(
+                    text("Claude Desktop, Cursor and others take the JSON. Run tronic-mcp --config for the full steps.".to_string())
+                        .key("atelier-term-mcp-help")
+                        .font(type_::LABEL)
+                        .color(dim())
+                        .wrap(),
                 ),
                 true,
             )
@@ -1244,6 +1315,21 @@ mod tests {
             s.theme_search = "receipt".into();
         });
         assert!(has_key(&searched, "theme-receipt"), "search did not auto-expand the collapsed Shops family");
+
+        // While searching the header is inert: clicking it must not silently mutate collapsed_families.
+        let mut searching = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme_search = "travel".into();
+        });
+        assert!(has_key(&searching, "theme-boarding"));
+        assert!(!searching.state.collapsed_families.contains(&Family::Travel));
+        assert_eq!(element_with(&searching, "atelier-family-header-travel").role, "none");
+        click_key(&mut searching, "atelier-family-header-travel");
+        assert!(
+            searching.state.collapsed_families.is_empty(),
+            "clicking a family header during search mutated collapsed_families"
+        );
+        assert!(has_key(&searching, "theme-boarding"), "search results vanished after clicking the inert header");
     }
 
     #[test]
@@ -1282,6 +1368,29 @@ mod tests {
         for label in CodeKind::ALL.map(CodeKind::label) {
             assert!(has_text(&rt, label), "code kind {label:?} is missing");
         }
+        // The longest label must fit its 2x2 cell whole, not just exist in the tree.
+        let longest = "Code 128";
+        let (needed, _) = rune::text::measure(longest, &[], type_::LABEL, None);
+        let option = element_with(&rt, "atelier-code-kind-1");
+        assert_eq!(option.label.as_deref(), Some(longest));
+        assert_eq!(option.role, "radio");
+        assert!(
+            option.rect[2] + 0.5 >= needed + 16.0,
+            "{longest:?} cell is {:.1} pt wide, needs {:.1} pt of text + 16 pt padding",
+            option.rect[2],
+            needed
+        );
+        let option_label = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some(longest))
+            .expect("Code 128 label element missing");
+        assert!(
+            option_label.rect[2] + 0.5 >= needed,
+            "Code 128 label box is {:.1} pt, text needs {:.1} pt (truncated)",
+            option_label.rect[2],
+            needed
+        );
         assert!(has_text(&rt, "The code is typed on its sheet."));
         click_role_label(&mut rt, "radio", "Code 128");
         assert_eq!(rt.state.code_opts.kind, CodeKind::Code128);
@@ -1314,6 +1423,18 @@ mod tests {
         assert!(has_text(&rt, "Port"));
         assert!(has_text(&rt, "Apply"));
         assert!(has_text(&rt, "dir | tronic-print"));
+        // Both MCP transports stay reachable from the Atelier sidebar: HTTP and stdio.
+        assert!(has_text(&rt, "Copy URL"));
+        assert!(has_text(&rt, "Copy command"));
+        assert!(has_text(&rt, "Copy JSON"));
+        assert!(has_text(&rt, "Or run it through the helper program (stdio):"));
+        assert!(has_key(&rt, "atelier-term-mcp-stdio"));
+        assert!(has_text(&rt, "Copy stdio command"), "the stdio Claude Code command copy button is missing");
+        assert!(has_text(&rt, "Copy stdio JSON"), "the stdio JSON copy button is missing");
+        assert!(
+            has_text(&rt, "Claude Desktop, Cursor and others take the JSON. Run tronic-mcp --config for the full steps."),
+            "the stdio helper note is missing"
+        );
         assert!(has_text_containing(&rt, "No live session"), "live session status is missing");
         click_role_label(&mut rt, "radio", "Large");
         assert_eq!(rt.state.term.size, 2, "clicking Large did not set the terminal text size");
