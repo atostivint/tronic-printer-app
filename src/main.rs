@@ -242,6 +242,16 @@ fn schedule(s: &mut App, clock: f64, tx: &mut Tx, every: std::time::Duration) {
     tx.wake_after(every);
 }
 
+/// Whether an animation tick (`tick_interval`: the ghost's bob, flames fading) may ask Rune to
+/// commit a fresh frame. Perf 317c: while the user drags the window by its frame, the answer is
+/// no — each commit rebuilds the whole view tree, and the move repaints the throttled chrome is
+/// already asking for must not grow a commit apiece. The tick's wake-up timer is kept either
+/// way, so polls keep arriving during the drag and the first poll after it ends commits and
+/// repaints the animated effects again; real events and `dirty` still commit at any time.
+fn tick_commits(moving: bool, every: Option<std::time::Duration>) -> bool {
+    every.is_some() && !moving
+}
+
 /// What the notification-area icon says: the window title's words, with the app's name kept apart
 /// by a dash. Offline is stated plainly, since from the tray that is the one thing worth a glance.
 fn tray_status(s: &App) -> String {
@@ -283,9 +293,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         schedule(s, clock, tx, again);
     }
     changed |= s.printing.is_busy() != was_busy || s.link != was_link;
-    // Flames fading, an error shaking: the view moves with the clock for now.
+    // Flames fading, an error shaking: the view moves with the clock for now. While the window
+    // itself is being dragged the tick keeps its wake-up timer but stops committing frames
+    // (Perf 317c, see tick_commits); real events and dirty above still commit during the drag.
     if let Some(every) = s.tick_interval() {
-        changed = true;
+        changed |= tick_commits(chrome::window_moving(), Some(every));
         schedule(s, clock, tx, every);
     }
     // The line under the wordmark changes every minute, and types itself out only then.
@@ -675,7 +687,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{profile_line, scene_label_online, tray_status};
+    use super::{profile_line, scene_label_online, tick_commits, tray_status};
     use crate::app::{App, Link};
 
     #[test]
@@ -720,5 +732,18 @@ mod tests {
         assert_eq!(s.preferred_kind, Some(crate::protocol::Kind::Label));
         assert_eq!(s.rssi, Some(-51));
         assert_eq!(s.status, crate::voice::label_unprintable());
+    }
+
+    /// Perf 317c: an animation tick commits a frame only outside a window drag. Mid-drag the
+    /// tick still exists (the wake-up timer is what `poll` schedules from it), it just must not
+    /// ask Rune to rebuild the view tree for every move repaint; with no tick at all there is
+    /// nothing to commit either way.
+    #[test]
+    fn an_animation_tick_commits_only_outside_a_window_drag() {
+        let tick = Some(std::time::Duration::from_millis(16));
+        assert!(tick_commits(false, tick));
+        assert!(!tick_commits(true, tick));
+        assert!(!tick_commits(false, None));
+        assert!(!tick_commits(true, None));
     }
 }

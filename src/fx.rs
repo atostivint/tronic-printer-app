@@ -60,6 +60,15 @@ pub fn slot(kind: u32, data: [f32; 4]) -> El {
     rune::effect(kind).effect_data(data)
 }
 
+/// Whether this frame is drawn plain, with no effect slot painted at all. Perf 317c: while the
+/// user drags the window by its frame, the fullscreen aurora (and every other slot, backdrop
+/// blur included) is skipped — preparing and presenting those layers per move message is what
+/// made the drag follow the pointer in steps. The base UI still draws every frame, frozen
+/// exactly as last committed; the first frame after the drag ends paints the effects again.
+fn plain_frame(moving: bool) -> bool {
+    moving
+}
+
 /// Whether a slot changes by itself from frame to frame. A window with no such slot can rest.
 fn moves(kind: u32, d: [f32; 4]) -> bool {
     match kind {
@@ -356,6 +365,18 @@ impl Compositor<App> for Gfx {
             f.rt.state.over_stage = over;
         }
         let (device, queue, size) = (f.device, f.queue, f.size);
+        if plain_frame(crate::chrome::window_moving()) {
+            // Perf 317c: mid-drag, draw the committed UI plain — no slot layers prepared, no
+            // backdrop blur, no fire simulation — and report not animating, so Rune stops its
+            // continuous redraw loop and only presents when chrome's throttled move repaints
+            // ask. The exit paint after WM_EXITSIZEMOVE lands here with the flag already
+            // cleared, so the landing frame below runs the full effect path again.
+            self.live = false;
+            let clear = f.rt.clear_color();
+            f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, size);
+            f.ui.draw(f.encoder, f.target, clear);
+            return;
+        }
         let t = f.rt.t as f32;
         let marks = &f.rt.marks;
         let mut at: Vec<u32> = Vec::new();
@@ -420,6 +441,15 @@ mod tests {
         assert!(!moves(GLOW, [1.0, PINK, 0.5, 20.0]), "a neon glow is still");
         assert!(moves(GLOW, [2.0, PINK, 0.5, 20.0]), "an aura breathes");
         assert!(moves(FIRE, [100.0, 1.0, 0.0, 0.5]) && moves(ELECTRIC, [1.0, 0.0, 1.0, PINK]));
+    }
+
+    /// Perf 317c: a frame is plain exactly while the window is being dragged, and runs the full
+    /// effect path again the moment the drag is over — the landing frame after the exit message
+    /// must never stay plain.
+    #[test]
+    fn a_drag_draws_plain_and_the_frame_after_it_paints_effects_again() {
+        assert!(plain_frame(true));
+        assert!(!plain_frame(false));
     }
 
     #[test]
