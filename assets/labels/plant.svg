@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="112" viewBox="0 0 240 112">
+  <!-- A plant tag read from a pot at arm's length: the name, how to care for it, a leaf. -->
+  <rect width="240" height="112" fill="#ffffff"/>
+  <defs><clipPath id="inside"><rect x="8" y="8" width="224" height="96"/></clipPath></defs>
+  <g clip-path="url(#inside)">
+    <text data-fit="8,8,232,104" x="112" y="58" text-anchor="middle" font-family="Arial" font-size="42" font-weight="bold" fill="#000000">{{name}}</text>
+    <text x="112" y="94" text-anchor="middle" font-family="Arial" font-size="20" fill="#000000">{{note}}</text>
+  </g>
+  <g transform="translate(204,26)">
+    <path d="M0 16 C 3 -4, 18 -9, 22 -6 C 20 8, 9 16, 0 16 Z" fill="#000000"/>
+    <path d="M2 15 C 7 9, 13 4, 19 -3" stroke="#ffffff" stroke-width="3" fill="none"/>
+  </g>
+</svg>

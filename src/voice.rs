@@ -40,6 +40,12 @@ pub fn label_pictures_only() -> &'static str {
     "Labels print pictures: open Image and choose one."
 }
 
+/// Why the Print key is greyed out, and where the fix lives: press the connection pill in the
+/// footer, which opens the printer panel and scans.
+pub fn no_printer() -> &'static str {
+    "No printer connected — press the pill to find one."
+}
+
 /// What kind of Tronic device the name says we are on, for the tooltip.
 pub fn device_kind(kind: protocol::Kind) -> &'static str {
     match kind {
@@ -187,8 +193,10 @@ pub fn error_talk(error: &str) -> &'static str {
 /// never a shrug; the banner has the detail.
 const ERROR_TALK_FALLBACK: &str = "Something broke. It wasn't me.";
 
-const ERROR_TALK: [(&str, &str); 22] = [
+const ERROR_TALK: [(&str, &str); 23] = [
     // The link: the scan, the worker, the handful of ways Bluetooth says no.
+    // A refused radio in `--review`: the real reason names the mode, so say it honestly here too.
+    ("review mode", "Review mode keeps my paws off Bluetooth."),
     ("not found", "The printer ghosted me. Again."),
     ("not available", "Bluetooth took the day off again."),
     ("not running", "Bluetooth took the day off again."),
@@ -304,6 +312,7 @@ mod tests {
     fn every_reason_the_app_produces_gets_its_own_line_from_tk() {
         // The real strings, as they are set in `app.rs`, `main.rs` and the workers.
         let reasons = [
+            "Review mode: printing and Bluetooth are disabled.",
             "Printer not found. Switch it on, close the phone app, turn the phone's Bluetooth off and keep the printer close to the PC.",
             "Bluetooth is not available: no adapter",
             "no Bluetooth adapter found",
@@ -340,6 +349,13 @@ mod tests {
         // The one-liners differ where the reason differs, except where they share a whole sentence.
         assert_ne!(error_talk("nothing to print"), error_talk("Choose a picture."));
         assert_eq!(error_talk("Bluetooth is not available"), error_talk("no Bluetooth adapter found"), "one Bluetooth moment, one line");
+    }
+
+    #[test]
+    fn the_review_reason_gets_an_honest_line_from_tk() {
+        let reason = "Review mode: printing and Bluetooth are disabled.";
+        assert_ne!(error_talk(reason), ERROR_TALK_FALLBACK, "a refusal in --review is not a mystery");
+        assert_eq!(error_talk(reason), "Review mode keeps my paws off Bluetooth.");
     }
 
     #[test]
@@ -401,5 +417,13 @@ mod tests {
         assert!(!line.is_empty());
         assert!(line.chars().count() <= 60, "short enough: {line}");
         assert!(line.contains("picture"), "it says what to print: {line}");
+    }
+
+    #[test]
+    fn no_printer_names_the_reason_and_the_fix() {
+        let line = no_printer();
+        assert!(line.starts_with("No printer connected"), "it says why the key is greyed out: {line}");
+        assert!(line.contains("pill"), "it points at the connection pill: {line}");
+        assert!(!line.contains('!'), "no shouting: {line}");
     }
 }

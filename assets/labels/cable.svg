@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="112" viewBox="0 0 240 112">
+  <!-- A cable flag: a lightning bolt on the left, the device big, the voltage or port under it. -->
+  <rect width="240" height="112" fill="#ffffff"/>
+  <polygon points="32,16 14,58 28,58 22,96 48,48 32,48 40,16" fill="#000000"/>
+  <defs><clipPath id="inside"><rect x="56" y="8" width="176" height="96"/></clipPath></defs>
+  <g clip-path="url(#inside)">
+    <text data-fit="56,8,232,104" x="60" y="60" font-family="Arial" font-size="44" font-weight="bold" fill="#000000">{{name}}</text>
+    <text x="60" y="92" font-family="Arial" font-size="20" fill="#000000">{{note}}</text>
+  </g>
+</svg>

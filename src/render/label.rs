@@ -17,27 +17,47 @@ use crate::protocol::Bitmap;
 pub const LABEL_PAGE_W: usize = 240;
 pub const LABEL_PAGE_H: usize = 112;
 
-/// Blank dots kept each side of a label's text on the design page.
-const MARGIN: f32 = 6.0;
-/// The rule's own margin: narrower, so a line reads as the full width of the label.
-const RULE_MARGIN: usize = 6;
+/// The blank dots every decoration keeps from the edge of the tag. The rounded mask and the head's
+/// own margin eat the outermost dots, so a frame drawn at the edge is cut in half and lost.
+pub const SAFETY_MARGIN: usize = 6;
+/// Blank dots kept each side of a label's text on the design page. A frame sits [`SAFETY_MARGIN`]
+/// dots in and is [`FRAME_THICK`] thick, so the text has to start that far in or the frame is drawn
+/// over it.
+const MARGIN: f32 = 8.0;
+/// The rule's own margin: as far in as the text, so it never touches the frame.
+const RULE_MARGIN: usize = 8;
 /// A rule is 2 dots thick: one dot is faint once the thermal head bleeds.
 const RULE_THICK: usize = 2;
 /// The sizes a big line tries, largest first. A word that does not fit is set smaller, never cut
 /// in two (`KITCHEN` as `KITC` / `HEN` is unreadable from a shelf).
 const BIG_SIZES: [f32; 5] = [40.0, 34.0, 28.0, 22.0, 18.0];
+/// The sizes a hero word tries, largest first. A tag is read for one word, so that word takes as
+/// much of the 112 design rows as the paper allows: 56 px sets about 76 rows, the rest is for the
+/// small line under it.
+const HERO_SIZES: [f32; 8] = [56.0, 50.0, 44.0, 40.0, 34.0, 28.0, 22.0, 18.0];
+/// The largest hero a tag that also carries a [`ICON_BIG`] and a [`Label::sub`] can take: those two
+/// parts cost 28 + 19 of the 112 rows, which leaves 65, and 44 px sets about 60 of them, so the
+/// three parts still have air around them instead of touching the cut edge.
+pub const HERO_SHARED_MAX: f32 = 44.0;
+/// A sub-line's face, in dots: the date or the sender under the hero, a third of its height.
+const SUB_PX: f32 = 14.0;
 /// The square an icon is drawn in, in dots.
 pub const ICON_BOX: usize = 24;
+/// The square a big icon is drawn in: an icon that is the second thing read on the tag.
+pub const ICON_BIG: usize = 28;
 /// A frame's pen: two dots, like a rule, because one dot is faint once the head bleeds.
 const FRAME_THICK: usize = 2;
-/// The gap between the page edge and a frame; close enough that the frame reads as the tag's edge.
-const FRAME_INSET: usize = 3;
+/// Half a dot, in the dots a pen is measured in: a dot of the head covers its own square but a
+/// curve does not land on a dot's centre, so a pen is read as inked wherever it falls this close.
+const HALF_DOT: f32 = 0.5;
+/// A frame sits at the safety margin, so neither the rounded mask nor the head can cut it.
+const FRAME_INSET: usize = SAFETY_MARGIN;
 /// A dashed frame's dash: four dots of ink. The paper between two dashes is one dot longer: at
 /// four and four the frame inked as much as a solid one (the four corners are inked twice there),
 /// and the head bleeds a dot into each gap, so a gap has to outlast its dash to read as one.
 const FRAME_DASH: usize = 4;
-/// Corner marks sit just inside the rounded cut, so the mask does not eat them.
-const MARK_INSET: usize = 3;
+/// Corner marks sit at the safety margin, so the mask does not eat them.
+const MARK_INSET: usize = SAFETY_MARGIN;
 /// The arm of a corner mark.
 const MARK_LEN: usize = 10;
 /// The dots of a tear line: three inked, three blank. The head bleeds a dot into a gap, so an even
@@ -56,6 +76,14 @@ const ORN_GAP: usize = 4;
 /// An ornament's pen: one dot. Two pens of two dots with four dots between them would read as one
 /// thick line once the head bleeds; a hairline pair is what a bookplate's corners are printed with.
 const ORN_PEN: usize = 1;
+/// An arrow's shaft is two dots thick, like a rule, and its head reaches this many dots back from
+/// the tip. The tag is turned for the head, so the head runs across the paper: shorter than its
+/// own height it would read as a blob, not as a point.
+const ARROW_THICK: usize = 2;
+const ARROW_HEAD: usize = 12;
+/// Half the height of an arrow's head, in dots: the head spans 13 design rows, which is a third of
+/// the tag and leaves the two lines of a tag clear of it.
+const ARROW_HALF: usize = 6;
 
 /// A small drawing that says what the tag is for, without words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +92,19 @@ pub enum Icon {
     Heart,
     Leaf,
     Snowflake,
+    Flame,
+    Drop,
+    Bottle,
+    Box,
+    Thermometer,
+    Tag,
 }
+
+impl Icon {
+    /// Every icon, for the tests that check each one inks.
+    pub const ALL: [Icon; 10] = [Icon::Star, Icon::Heart, Icon::Leaf, Icon::Snowflake, Icon::Flame, Icon::Drop, Icon::Bottle, Icon::Box, Icon::Thermometer, Icon::Tag];
+}
+
 
 /// Something drawn on the design page itself rather than stacked with the text: a frame has to
 /// sit at the edge of the tag whatever the text does, so it cannot be a part.
@@ -76,8 +116,10 @@ enum Decor {
     Perforated { inset: usize, step: usize },
     TearLine { y: usize },
     Hole { r: i32 },
-    Hazard { thickness: usize },
+    Hazard { inset: usize, thickness: usize },
     CornerOrnaments { inset: usize, len: usize },
+    Oval { inset: usize },
+    Arrow { y: usize },
 }
 
 /// A label page, built from the top down on its design page.
@@ -121,7 +163,7 @@ impl Label {
 
     /// A line of detail, set against the left margin like a listing.
     pub fn line(self, s: &str) -> Label {
-        self.put(s, Self::opts(18.0, FontChoice::Sans, Align::Left, 4.0))
+        self.put(s, Self::opts(18.0, FontChoice::Sans, Align::Left, MARGIN))
     }
 
     /// The one thing the label is about.
@@ -129,18 +171,53 @@ impl Label {
         self.put(s, Self::opts(Self::big_px(s), FontChoice::Sans, Align::Center, MARGIN))
     }
 
+    /// The hero word of a tag: the whole tag is read for this one word, so it is set at the
+    /// largest face (up to [`HERO_SIZES`]'s 56 dots) at which it still stands on one line. Bold,
+    /// because it is the only thing on the paper that has to be read from far off.
+    pub fn hero(self, s: &str) -> Label {
+        self.hero_within(HERO_SIZES[0], s)
+    }
+
+    /// [`Label::hero`] at most `max_px` tall. A tag that also stacks an [`Label::icon_big`] and a
+    /// [`Label::sub`] asks for [`HERO_SHARED_MAX`]: the three parts share the 112 design rows, and
+    /// a hero that took all of them would push the small line off the cut edge.
+    pub fn hero_within(self, max_px: f32, s: &str) -> Label {
+        self.put(s, Self::opts(Self::hero_px(s, max_px), FontChoice::Bold, Align::Center, MARGIN))
+    }
+
+    /// The small line under the hero: a date, who a present is from. 14 px, one line, centred.
+    pub fn sub(self, s: &str) -> Label {
+        self.put(s, Self::opts(SUB_PX, FontChoice::Sans, Align::Center, MARGIN))
+    }
+
     /// The largest size of [`BIG_SIZES`] at which `s` still sets on one line across the design
     /// page, or the smallest of them when even that is too wide (the word is then cut by
     /// [`finish`]).
     fn big_px(s: &str) -> f32 {
-        BIG_SIZES.into_iter().find(|px| Self::one_line(s, *px)).unwrap_or(BIG_SIZES[BIG_SIZES.len() - 1])
+        Self::fit_px(s, &BIG_SIZES, FontChoice::Sans)
+    }
+
+    /// The largest of [`HERO_SIZES`] no bigger than `max_px` at which `s` still sets on one line.
+    fn hero_px(s: &str, max_px: f32) -> f32 {
+        let sizes: Vec<f32> = HERO_SIZES.into_iter().filter(|px| *px <= max_px).collect();
+        Self::fit_px(s, &sizes, FontChoice::Bold)
+    }
+
+    /// The first size of `sizes` (largest first) at which `s` stands on one line, else the
+    /// smallest: shrinking stops somewhere rather than looping.
+    fn fit_px(s: &str, sizes: &[f32], font: FontChoice) -> f32 {
+        sizes.iter().copied().find(|px| Self::one_line_in(s, *px, font)).unwrap_or_else(|| sizes.last().copied().unwrap_or(SUB_PX))
     }
 
     /// True when `s` stands on one line at `px`: the same number of rows it would take on paper
     /// wide enough never to wrap. The heights are compared instead of measuring the glyphs, so
     /// this holds whatever face the machine actually has.
     fn one_line(s: &str, px: f32) -> bool {
-        let opts = Self::opts(px, FontChoice::Sans, Align::Center, MARGIN);
+        Self::one_line_in(s, px, FontChoice::Sans)
+    }
+
+    fn one_line_in(s: &str, px: f32, font: FontChoice) -> bool {
+        let opts = Self::opts(px, font, Align::Center, MARGIN);
         match (text::text_at(LABEL_PAGE_W, s, opts), text::text_at(LABEL_PAGE_W * 64, s, opts)) {
             (Ok(fitted), Ok(unbounded)) => fitted.height == unbounded.height,
             _ => false,
@@ -218,35 +295,71 @@ impl Label {
         self
     }
 
-    /// A border of diagonal stripes, `thickness` dots deep, along all four edges: the hazard tape
-    /// of a shipping tag. The stripes run at 45°, so the border reads as tape at a glance while
-    /// still leaving paper between the stripes — a solid border of the same depth would just be a
-    /// frame, and a frame does not say "careful".
-    pub fn hazard(mut self, thickness: usize) -> Label {
-        self.decor.push(Decor::Hazard { thickness: thickness.max(1) });
+    /// A border of diagonal stripes, `thickness` dots deep, `inset` dots in from the edges: the
+    /// hazard tape of a shipping tag. The stripes run at 45°, so the border reads as tape at a
+    /// glance while still leaving paper between the stripes — a solid border of the same depth
+    /// would just be a frame, and a frame does not say "careful".
+    pub fn hazard(mut self, inset: usize, thickness: usize) -> Label {
+        self.decor.push(Decor::Hazard { inset, thickness: thickness.max(1) });
         self
     }
 
     /// Two brackets in each corner, the second `ORN_GAP` dots inside the first and as much
     /// shorter: the printed ornament of a bookplate. Drawn with a hairline pen, unlike
     /// [`Label::corner_marks`], because two pens have to be told apart once the head bleeds.
-    pub fn corner_ornaments(mut self, len: usize) -> Label {
-        self.decor.push(Decor::CornerOrnaments { inset: MARK_INSET, len: len.max(1) });
+    /// `inset` pulls the whole ornament in from the edge, so the mask cannot eat it.
+    pub fn corner_ornaments(mut self, inset: usize, len: usize) -> Label {
+        self.decor.push(Decor::CornerOrnaments { inset, len: len.max(1) });
         self
     }
 
-    /// White text knocked out of a black band across the whole width: loud, and legible from far
-    /// off (`FRAGILE`, a shelf's name). The band is a part, so it takes the room a line takes.
-    pub fn band(mut self, s: &str) -> Label {
+    /// An oval frame `inset` dots in from the edge, with a frame's pen: an ellipse of the page's
+    /// own shape, so a tag with one reads as a cut-out (a jar's lid, a name plaque) where a
+    /// rectangle reads as a card. Drawn as the perimeter line of the ellipse, eroded by the pen,
+    /// so the ring closes all the way round instead of stepping in two dots at a time.
+    pub fn oval(mut self, inset: usize) -> Label {
+        self.decor.push(Decor::Oval { inset });
+        self
+    }
+
+    /// A horizontal arrow pointing right, its shaft on design row `y`: the "and then" of a tag
+    /// that reads in one direction. Like every decoration it is drawn over the text, so the theme
+    /// has to leave it blank rows of its own; it keeps the safety margin at both ends.
+    pub fn arrow(mut self, y: usize) -> Label {
+        self.decor.push(Decor::Arrow { y });
+        self
+    }
+
+    /// White text knocked out of a black band across the tag, `inset` dots in from each edge:
+    /// loud, and legible from far off (`FRAGILE`, a shelf's name). The band is a part, so it takes
+    /// the room a line takes.
+    pub fn band(mut self, s: &str, inset: usize) -> Label {
         // `invert` flips the whole bitmap, margins included, so the part is a black band with
         // the glyphs punched white — no second pass needed.
         let opts = TextOpts { px: 20.0, font: FontChoice::Bold, align: Align::Center, invert: true, break_anywhere: false, line_gap: 0.0, margin_y: 2.0, margin_x: MARGIN };
-        self.put(s, opts)
+        let mut b = match text::text_at(LABEL_PAGE_W, s, opts) {
+            Ok(b) => b,
+            Err(_) => Bitmap::blank_at(LABEL_PAGE_W, (opts.px * 0.6) as usize),
+        };
+        // The band is a full-width part; clearing the outer columns pulls it off the edge.
+        if inset > 0 {
+            let h = b.height - 1;
+            draw::clear_rect(&mut b, 0, 0, inset - 1, h);
+            draw::clear_rect(&mut b, LABEL_PAGE_W - inset, 0, LABEL_PAGE_W - 1, h);
+        }
+        self.parts.push(b);
+        self
     }
 
     /// A small drawing on its own row, centred across the tag.
     pub fn icon(mut self, kind: Icon) -> Label {
-        self.parts.push(icon_part(kind));
+        self.parts.push(icon_part(kind, ICON_BOX));
+        self
+    }
+
+    /// The same drawing, a size up: the second thing a tag is read for after the hero word.
+    pub fn icon_big(mut self, kind: Icon) -> Label {
+        self.parts.push(icon_part(kind, ICON_BIG));
         self
     }
 
@@ -366,20 +479,24 @@ impl Decor {
                 draw::punch(page, cx, cy, r - 1);
             }
             Decor::CornerMarks { inset, len } => corner_brackets(page, inset, len, FRAME_THICK),
-            Decor::Hazard { thickness } => {
+            Decor::Hazard { inset, thickness } => {
                 // A stripe is a diagonal: `x + y` is constant along one, so the border inks three
                 // dots of every six in each direction. The band is only `thickness` dots deep, so
                 // the two rows (or columns) of an edge are a dot out of phase and the stripes step
-                // down the edge instead of stacking into a solid border.
+                // down the edge instead of stacking into a solid border. The whole band sits
+                // `inset` dots in, so the mask and the head cannot cut it.
                 let t = thickness.max(1);
-                if w <= 2 * t || h <= 2 * t {
+                if w <= 2 * (inset + t) || h <= 2 * (inset + t) {
                     return;
                 }
                 let (on, off) = HAZARD_STRIPE;
                 let period = on + off;
                 for y in 0..h {
                     for x in 0..w {
-                        let on_edge = x < t || x + t >= w || y < t || y + t >= h;
+                        let on_edge = x < inset + t
+                            || x + t >= w.saturating_sub(inset)
+                            || y < inset + t
+                            || y + t >= h.saturating_sub(inset);
                         if on_edge && (x + y) % period < on {
                             page.set(x, y);
                         }
@@ -392,7 +509,68 @@ impl Decor {
                 corner_brackets(page, inset, len, ORN_PEN);
                 corner_brackets(page, inset + ORN_GAP, len.saturating_sub(ORN_GAP), ORN_PEN);
             }
+            Decor::Oval { inset } => {
+                // The ring is the band between the ellipse and the same ellipse pulled in by the
+                // pen, and a dot inks it when its centre falls within half a dot of that band.
+                // Scanning rows alone cannot draw it: the flat top and bottom of a wide ellipse
+                // meet a row in a single dot that sits right on the boundary, so the two long
+                // sides of the ring come out open. A distance in dots is the same measure in
+                // every direction, so the four sides ink alike. `inset` is measured from the page
+                // edge on both axes, so the ring sits the same distance in all round.
+                let t = FRAME_THICK as f32;
+                if w <= 2 * inset + FRAME_THICK || h <= 2 * inset + FRAME_THICK {
+                    return;
+                }
+                let (cx, cy) = ((w - 1) as f32 / 2.0, (h - 1) as f32 / 2.0);
+                let (rx, ry) = (cx - inset as f32, cy - inset as f32);
+                // The inner pen path, kept off zero so a fat pen on a thin page divides nothing.
+                let (ix, iy) = ((rx - t).max(0.5), (ry - t).max(0.5));
+                for y in 0..h {
+                    let dy = y as f32 - cy;
+                    for x in 0..w {
+                        let dx = x as f32 - cx;
+                        let out = ellipse_distance(dx, dy, rx, ry);
+                        let inn = ellipse_distance(dx, dy, ix, iy);
+                        if out <= HALF_DOT && inn >= -HALF_DOT {
+                            page.set(x, y);
+                        }
+                    }
+                }
+            }
+            Decor::Arrow { y } => {
+                // A shaft across the tag, then a filled triangle for the head: the head is what
+                // says which way, so it is solid where the shaft is a rule. The whole arrow sits
+                // the safety margin in, like a frame, so the mask cannot cut its point off.
+                let (x0, x1) = (SAFETY_MARGIN, w.saturating_sub(1 + SAFETY_MARGIN));
+                let mid = y + ARROW_THICK / 2;
+                if x1 <= x0 + ARROW_HEAD + 1 || mid < ARROW_HALF || mid + ARROW_HALF >= h {
+                    return;
+                }
+                let base = x1 - ARROW_HEAD;
+                draw::hline(page, y, x0, base, ARROW_THICK, (0, 0));
+                for x in base..=x1 {
+                    // The head narrows to a single dot at the tip, so the point still inks.
+                    let half = (x1 - x) * ARROW_HALF / (x1 - base).max(1);
+                    draw::vline(page, x, mid - half, mid + half, 1, (0, 0));
+                }
+            }
         }
+    }
+}
+
+/// The distance, in dots, between an ellipse and a point given as an offset from its centre:
+/// negative inside, zero on the curve. It is the algebraic form divided by the length of its
+/// gradient, which is exact on the boundary and stays a fair pen measure next to it — where the
+/// raw form would call a dot on a flat side twice as far out as the same dot at an end. A point
+/// at the centre is at infinity inside, so a pen never inks it.
+fn ellipse_distance(dx: f32, dy: f32, rx: f32, ry: f32) -> f32 {
+    let f = (dx / rx) * (dx / rx) + (dy / ry) * (dy / ry) - 1.0;
+    let (gx, gy) = (dx / (rx * rx), dy / (ry * ry));
+    let g = 2.0 * (gx * gx + gy * gy).sqrt();
+    if g < 1e-6 {
+        -f32::INFINITY
+    } else {
+        f / g
     }
 }
 
@@ -421,33 +599,41 @@ fn corner_brackets(page: &mut Bitmap, inset: usize, len: usize, t: usize) {
     }
 }
 
-/// One icon as a part: a [`ICON_BOX`]-tall band of paper, the drawing centred across the page.
-/// Every shape is built from lines and discs, so it stays crisp at one bit.
-fn icon_part(kind: Icon) -> Bitmap {
-    let mut b = Bitmap::blank_at(LABEL_PAGE_W, ICON_BOX);
-    let (cx, cy) = ((LABEL_PAGE_W / 2) as i32, (ICON_BOX / 2) as i32);
+/// One icon as a part: a band `size` dots tall of paper, the drawing centred across the page.
+/// Every shape is built from lines and discs, so it stays crisp at one bit. The coordinates below
+/// are the ones of the [`ICON_BOX`] box; `k` scales them to the box actually asked for, so `icon`
+/// and `icon_big` share one set of shapes.
+fn icon_part(kind: Icon, size: usize) -> Bitmap {
+    let mut b = Bitmap::blank_at(LABEL_PAGE_W, size);
+    let (cx, cy) = ((LABEL_PAGE_W / 2) as i32, (size / 2) as i32);
+    let k = size as f32 / ICON_BOX as f32;
+    // A nominal offset in the 24-dot box, in dots of this one. A pen never goes below one dot:
+    // a half-dot line inks nothing at all.
+    let r = |v: f32| (v * k).round() as i32;
+    let pen = r(2.0).max(1);
     let pi = std::f32::consts::PI;
     match kind {
         Icon::Star => {
             // Five points, alternating long and short radii, joined by a 2-dot pen.
             let mut pts = [(0i32, 0i32); 10];
             for (i, p) in pts.iter_mut().enumerate() {
-                let r = if i % 2 == 0 { 11.0 } else { 4.4 };
+                let rad = if i % 2 == 0 { 11.0 * k } else { 4.4 * k };
                 let a = -pi / 2.0 + i as f32 * pi / 5.0;
-                *p = (cx + (r * a.cos()).round() as i32, cy + (r * a.sin()).round() as i32);
+                *p = (cx + (rad * a.cos()).round() as i32, cy + (rad * a.sin()).round() as i32);
             }
             for i in 0..10 {
                 let (a, z) = (pts[i], pts[(i + 1) % 10]);
-                draw::line(&mut b, a.0, a.1, z.0, z.1, 2);
+                draw::line(&mut b, a.0, a.1, z.0, z.1, pen);
             }
-            draw::disc(&mut b, cx, cy, 2, None);
+            draw::disc(&mut b, cx, cy, r(2.0).max(1), None);
         }
         Icon::Heart => {
             // The classic implicit heart, scaled to the box: filled, so it reads at arm's length.
-            for yy in -11i32..=11 {
-                for xx in -11i32..=11 {
-                    let x = xx as f32 / 10.0 * 1.2;
-                    let y = -(yy as f32) / 10.0 * 1.2 + 0.3;
+            let n = r(11.0);
+            for yy in -n..=n {
+                for xx in -n..=n {
+                    let x = xx as f32 / (10.0 * k) * 1.2;
+                    let y = -(yy as f32) / (10.0 * k) * 1.2 + 0.3;
                     let t = x * x + y * y - 1.0;
                     if t * t * t - x * x * y * y * y <= 0.0 {
                         draw::put(&mut b, cx + xx, cy + yy, true);
@@ -457,33 +643,111 @@ fn icon_part(kind: Icon) -> Bitmap {
         }
         Icon::Leaf => {
             // An almond: rows narrow towards the tip, with a slanted midrib cleared out of it.
-            for dyy in -10i32..=10 {
-                let t = dyy as f32 / 10.0;
-                let half = (6.0 * (1.0 - t * t).max(0.0).sqrt()).round() as i32;
+            let n = r(10.0).max(1);
+            for dyy in -n..=n {
+                let t = dyy as f32 / n as f32;
+                let half = (6.0 * k * (1.0 - t * t).max(0.0).sqrt()).round() as i32;
+                if half < 1 {
+                    continue;
+                }
                 draw::hline(&mut b, (cy + dyy) as usize, (cx - half) as usize, (cx + half) as usize, 1, (0, 0));
             }
-            for dyy in -8i32..=8 {
+            for dyy in -(n - 2)..=(n - 2) {
                 let off = (dyy as f32 * 0.35).round() as i32;
                 draw::clear(&mut b, (cx + off) as usize, (cy + dyy) as usize);
             }
             // A stem below the leaf, and one diagonal vein to show which way it grows.
-            draw::line(&mut b, cx, cy + 9, cx + 2, cy + 11, 1);
+            draw::line(&mut b, cx, cy + r(9.0), cx + r(2.0), cy + r(11.0), 1);
         }
         Icon::Snowflake => {
             // Three axes at 60°, each with a pair of branches near its ends.
-            for k in 0..3 {
-                let a = k as f32 * pi / 3.0;
-                let (dx, dy) = ((a.cos() * 10.0).round() as i32, (a.sin() * 10.0).round() as i32);
-                draw::line(&mut b, cx - dx, cy - dy, cx + dx, cy + dy, 2);
+            for k3 in 0..3 {
+                let a = k3 as f32 * pi / 3.0;
+                let (dx, dy) = ((a.cos() * 10.0 * k).round() as i32, (a.sin() * 10.0 * k).round() as i32);
+                draw::line(&mut b, cx - dx, cy - dy, cx + dx, cy + dy, pen);
             }
-            for k in 0..6 {
-                let a = k as f32 * pi / 3.0;
-                let (ex, ey) = (cx + (a.cos() * 7.0).round() as i32, cy + (a.sin() * 7.0).round() as i32);
+            for k3 in 0..6 {
+                let a = k3 as f32 * pi / 3.0;
+                let (ex, ey) = (cx + (a.cos() * 7.0 * k).round() as i32, cy + (a.sin() * 7.0 * k).round() as i32);
                 for s in [-1.0f32, 1.0] {
                     let ba = a + s * 0.9;
-                    draw::line(&mut b, ex, ey, ex + (ba.cos() * 4.0).round() as i32, ey + (ba.sin() * 4.0).round() as i32, 2);
+                    draw::line(&mut b, ex, ey, ex + (ba.cos() * 4.0 * k).round() as i32, ey + (ba.sin() * 4.0 * k).round() as i32, pen);
                 }
             }
+        }
+        Icon::Flame => {
+            // A flame: a cone that widens from a point to a round belly, with the tip leaning a
+            // dot so it reads as fire rather than as a drop. The belly is a filled disc, and a
+            // cleared tongue of paper inside keeps the two halves from welding into one blob.
+            let (tip, base) = (cy - r(11.0), cy + r(3.0));
+            let hw = r(6.0).max(1);
+            for y in tip.max(0)..=base {
+                let t = (y - tip) as f32 / (base - tip).max(1) as f32;
+                let half = (hw as f32 * t).round() as i32;
+                let x = cx + (1.0 - t).round() as i32;
+                draw::hline(&mut b, y as usize, (x - half) as usize, (x + half) as usize, 1, (0, 0));
+            }
+            draw::disc(&mut b, cx, base, hw, None);
+            draw::clear(&mut b, (cx + r(1.0)) as usize, (cy + r(1.0)) as usize);
+            draw::clear(&mut b, (cx + r(1.0)) as usize, (cy + r(2.0)) as usize);
+        }
+        Icon::Drop => {
+            // The same belly, but drawn hollow with a straight point above it: the outline is what
+            // tells a drop from the flame at this size, where a fill would look the same.
+            let (tip, base) = (cy - r(11.0), cy + r(3.0));
+            let hw = r(6.0).max(1);
+            draw::disc(&mut b, cx, base, hw, Some(pen));
+            for y in tip.max(0)..base {
+                let t = (y - tip) as f32 / (base - tip).max(1) as f32;
+                let half = (hw as f32 * t).round() as i32;
+                draw::put(&mut b, cx - half, y, true);
+                draw::put(&mut b, cx + half, y, true);
+            }
+            // One dot of paper where the light falls, so the inside is not a hole.
+            draw::clear(&mut b, (cx - r(2.0)) as usize, (cy + r(2.0)) as usize);
+        }
+        Icon::Bottle => {
+            // A bottle in silhouette: body, shoulder, neck and cap, all filled — at one bit an
+            // outline of this shape fills in once the head bleeds.
+            let (x0, x1) = (cx - r(5.0), cx + r(5.0));
+            draw::fill_rect(&mut b, x0 as usize, (cy - r(1.0)) as usize, x1 as usize, (cy + r(10.0)) as usize);
+            draw::fill_rect(&mut b, (cx - r(2.0)) as usize, (cy - r(7.0)) as usize, (cx + r(2.0)) as usize, (cy - r(1.0)) as usize);
+            draw::fill_rect(&mut b, (cx - r(3.0)) as usize, (cy - r(10.0)) as usize, (cx + r(3.0)) as usize, (cy - r(7.0)) as usize);
+            // The label band, cleared, so the body is not one black rectangle.
+            draw::clear_rect(&mut b, (x0 + 1).max(0) as usize, (cy + r(2.0)) as usize, (x1 - 1).max(0) as usize, (cy + r(6.0)) as usize);
+        }
+        Icon::Box => {
+            // A parcel: a box outline with the tape down the middle and across, which is what
+            // makes a square read as something wrapped rather than as a frame.
+            let (x0, y0, x1, y1) = ((cx - r(9.0)).max(0) as usize, (cy - r(8.0)).max(0) as usize, (cx + r(9.0)) as usize, (cy + r(8.0)) as usize);
+            draw::rect(&mut b, x0, y0, x1, y1, pen as usize);
+            draw::vline(&mut b, (cx - pen / 2) as usize, y0, y1, pen as usize, (0, 0));
+            let mid = (cy - r(2.0)) as usize;
+            draw::hline(&mut b, mid, x0, x1, pen as usize, (0, 0));
+        }
+        Icon::Thermometer => {
+            // A tube with a bulb at its foot, and three ticks up the right: the ticks are what
+            // say "thermometer" rather than "pin".
+            let (top, foot) = (cy - r(9.0), cy + r(4.0));
+            draw::vline(&mut b, (cx - r(1.0)) as usize, top.max(0) as usize, foot as usize, pen as usize, (0, 0));
+            draw::disc(&mut b, cx, cy + r(7.0), r(4.0).max(1), Some(pen));
+            for dy in [-5.0f32, -1.0, 3.0] {
+                let y = (cy + r(dy)) as usize;
+                draw::hline(&mut b, y, (cx + r(3.0)) as usize, (cx + r(6.0)) as usize, 1, (0, 0));
+            }
+        }
+        Icon::Tag => {
+            // A luggage tag: a pointed body with a hole on the point, drawn in outline so the
+            // paper inside it stays white.
+            let (x0, x1) = (cx - r(4.0), cx + r(10.0));
+            let (y0, y1, tip) = (cy - r(7.0), cy + r(7.0), cx - r(10.0));
+            let t = pen;
+            draw::hline(&mut b, y0.max(0) as usize, x0 as usize, x1 as usize, t as usize, (0, 0));
+            draw::hline(&mut b, y1.max(0) as usize, x0 as usize, x1 as usize, t as usize, (0, 0));
+            draw::vline(&mut b, x1 as usize, y0.max(0) as usize, y1.max(0) as usize, t as usize, (0, 0));
+            draw::line(&mut b, x0, y0, tip, cy, t);
+            draw::line(&mut b, x0, y1, tip, cy, t);
+            draw::punch(&mut b, cx - r(1.0), cy, r(1.5).max(1));
         }
     }
     b
@@ -509,8 +773,9 @@ pub(super) fn rotate_cw(bitmap: &Bitmap) -> Bitmap {
 /// Clear the dots outside the rounded rectangle the paper is cut to.
 ///
 /// `picture::mask_label_corners` draws the same shape but is private to its module; the two must
-/// stay in step (both read [`LABEL_CORNER`]).
-fn mask_corners(bitmap: &mut Bitmap) {
+/// stay in step (both read [`LABEL_CORNER`]). [`super::svg::label_svg`] masks the page it rasterised
+/// with this too, so a design drawn in SVG is cut exactly like one stacked by hand.
+pub(super) fn mask_corners(bitmap: &mut Bitmap) {
     let (w, h, r) = (bitmap.width, bitmap.height, LABEL_CORNER);
     let wb = bitmap.width_bytes();
     for y in 0..h {
@@ -583,18 +848,21 @@ mod tests {
     #[test]
     #[ignore]
     fn print_label_heights() {
+        // The stacks the label themes are built from, drawn with their hints, so the 112-row page
+        // can be checked without looking at a picture. The test that fails when one of them grows
+        // past the page is `every_label_theme_fits_on_its_tag`, in `theme.rs`.
         let stacks: [(&str, Label); 8] = [
-            ("address", Label::new().line("TO").line("A. Person").line("12 Rue du Pain").line("75001 Paris").rule()),
-            ("gift", Label::new().line("TO").big("Alex").line("FROM").line("Me").icon(Icon::Heart)),
-            ("gift-title", Label::new().title("TO").big("Alex").line("FROM").line("Me").icon(Icon::Heart)),
-            ("shelf", Label::new().band("MILK").line("2026-11").icon(Icon::Star)),
-            ("name", Label::new().line("HELLO, MY NAME IS").big("Alex").line("Say hello").icon(Icon::Star)),
-            ("parcel", Label::new().line("TO").line("A. Person").line("12 Rue du Pain").band("FRAGILE")),
-            ("freezer", Label::new().icon(Icon::Snowflake).big("CHILI").line("2026-11")),
-            ("plant", Label::new().icon(Icon::Leaf).big("BASIL").line("Water weekly")),
+            ("address", Label::new().dashed().line("A. Person").line("12 Rue du Pain").line("75001 Paris")),
+            ("gift", Label::new().hero_within(HERO_SHARED_MAX, "Alex").icon_big(Icon::Heart).sub("from Me")),
+            ("shelf", Label::new().hero("MILK").sub("2026-01-01")),
+            ("name", Label::new().hero_within(HERO_SHARED_MAX, "Alex").sub("Say hello").icon_big(Icon::Star)),
+            ("parcel", Label::new().double_frame(SAFETY_MARGIN, 2, 1).hero("FRAGILE").sub("A. Person")),
+            ("freezer", Label::new().hero_within(HERO_SHARED_MAX, "CHILI").sub("2026-01-01").icon_big(Icon::Snowflake)),
+            ("plant", Label::new().hero_within(HERO_SHARED_MAX, "BASIL").sub("Water weekly").icon_big(Icon::Leaf)),
+            ("stamp", Label::new().perforated(SAFETY_MARGIN, 3).hero("1.20").sub("TRONIC POST")),
         ];
         for (name, l) in stacks {
-            println!("{name}: {}", l.stack_height());
+            println!("{name}: {} of {LABEL_PAGE_H}", l.stack_height());
         }
     }
 
@@ -680,6 +948,73 @@ mod tests {
     }
 
     #[test]
+    fn the_hero_word_fills_the_tag() {
+        // The hero is the whole tag: the largest face of `HERO_SIZES` at which the word still
+        // stands on one line, and no smaller. `MILK` fits at the top size, so it is set there.
+        assert_eq!(Label::hero_px("MILK", HERO_SIZES[0]), HERO_SIZES[0], "a short word is set smaller than the tag allows");
+        let part = Label::new().hero("MILK").parts.remove(0);
+        let top = text::text_at(LABEL_PAGE_W, "MILK", Label::opts(HERO_SIZES[0], FontChoice::Bold, Align::Center, MARGIN)).unwrap();
+        assert_eq!(part.height, top.height, "the hero is not drawn at the size it chose");
+        // And it is the biggest thing a tag can set: well above `big`, whose top size is 40.
+        assert!(HERO_SIZES[0] > BIG_SIZES[0], "the hero is no bigger than the big line");
+        // A word too wide for the paper shrinks instead of breaking, and then it does fill it:
+        // `SOURDOUGH` is set at the size whose line is the widest that still fits between the
+        // margins, so its ink runs most of the way across the tag.
+        assert!(Label::hero_px("SOURDOUGH", HERO_SIZES[0]) < HERO_SIZES[0], "the word fits at the top size: nothing to fill");
+        let part = Label::new().hero("SOURDOUGH").parts.remove(0);
+        let (x0, _, x1, _) = draw::ink_box(&part).expect("the hero drew nothing");
+        assert!(x1 - x0 + 1 >= 190, "the hero covers {} dots of {LABEL_PAGE_W}", x1 - x0 + 1);
+        // A tag that also carries an icon and a sub-line asks for a smaller cap, and gets it.
+        let shared = Label::new().hero_within(HERO_SHARED_MAX, "MILK").parts.remove(0);
+        assert!(shared.height < part.height.max(top.height), "the capped hero is as tall as the free one");
+        assert!(shared.height > 0);
+    }
+
+    #[test]
+    fn a_sub_line_is_one_small_line() {
+        // The sub-line is the second thing read on a tag: 14 dots, one line, centred. A date or
+        // "from Alex" has to come out as a single line of small print, not as a second heading.
+        assert_eq!(SUB_PX, 14.0, "the sub-line is 14 px");
+        assert!(SUB_PX * 2.0 < HERO_SIZES[0], "the sub-line is not a third of the hero's face");
+        for s in ["2026-11-13", "from Alex", "Water weekly", "Best before November"] {
+            assert!(Label::one_line_in(s, SUB_PX, FontChoice::Sans), "{s:?} wraps at {SUB_PX} px");
+            let part = Label::new().sub(s).parts.remove(0);
+            let one = text::text_at(LABEL_PAGE_W, s, Label::opts(SUB_PX, FontChoice::Sans, Align::Center, MARGIN)).unwrap();
+            assert_eq!(part.height, one.height, "{s:?} is not drawn on one line");
+        }
+    }
+
+    #[test]
+    fn every_icon_inks_a_shape_of_its_own() {
+        // Every icon, at both sizes: a shape of its own (no two the same), inside the box it was
+        // given, and enough ink to survive the head bleeding a dot.
+        let sizes = [(ICON_BOX, false), (ICON_BIG, true)];
+        let mut seen: Vec<(Icon, Bitmap)> = Vec::new();
+        for kind in Icon::ALL {
+            for (box_size, big) in sizes {
+                let part = icon_part(kind, box_size);
+                assert_eq!(part.height, box_size, "{kind:?}: not the box it was asked for");
+                let (x0, y0, x1, y1) = draw::ink_box(&part).unwrap_or_else(|| panic!("{kind:?} ({box_size}): drew nothing"));
+                assert!(y1 - y0 + 1 <= box_size && x1 - x0 + 1 <= box_size, "{kind:?} ({box_size}): {x0},{y0}..{x1},{y1} leaves its box");
+                let ink: u32 = part.data.iter().map(|b| b.count_ones()).sum();
+                assert!(ink > 20, "{kind:?} ({box_size}): {ink} dots of ink is not a shape");
+                // Centred across the tag, like every other part.
+                let mid = LABEL_PAGE_W / 2;
+                assert!(x0 < mid && x1 > mid, "{kind:?} ({box_size}): {x0}..{x1} is off centre");
+                if !big {
+                    assert!(seen.iter().all(|(k, b)| *k == kind || b.data != part.data), "{kind:?}: looks exactly like an earlier icon");
+                    seen.push((kind, part));
+                }
+                // And it really lands on the printed tag, at the size it asked for.
+                let page = if big { Label::new().icon_big(kind) } else { Label::new().icon(kind) }.finish();
+                assert_ne!(page.data, Label::new().finish().data, "{kind:?}: drew nothing on the page");
+                assert!(ink_in(&page, 0, 0, LABEL_WIDTH - 1, LABEL_HEIGHT - 1) > 20, "{kind:?}: barely any ink on the page");
+            }
+        }
+        assert_eq!(seen.len(), Icon::ALL.len(), "one shape per icon");
+    }
+
+    #[test]
     fn the_page_is_centred_across_the_label() {
         // A bar of ink sits in the middle of the 112 design rows with the same blank band on each
         // side (the odd row goes on the right of the print), so a tag with a rule and two lines
@@ -730,9 +1065,11 @@ mod tests {
             ("tear line", Label::new().tear_line(70)),
             ("hole", Label::new().hole(3)),
             ("corner marks", Label::new().corner_marks(10)),
-            ("hazard", Label::new().hazard(2)),
-            ("corner ornaments", Label::new().corner_ornaments(10)),
-            ("band", Label::new().band("FRAGILE")),
+            ("hazard", Label::new().hazard(0, 2)),
+            ("corner ornaments", Label::new().corner_ornaments(0, 10)),
+            ("oval", Label::new().oval(6)),
+            ("arrow", Label::new().arrow(56)),
+            ("band", Label::new().band("FRAGILE", 0)),
             ("star", Label::new().icon(Icon::Star)),
             ("heart", Label::new().icon(Icon::Heart)),
             ("leaf", Label::new().icon(Icon::Leaf)),
@@ -857,7 +1194,7 @@ mod tests {
         // A band is a black strip with its text knocked out: it has to cover the tag's full width
         // and leave white dots where the glyphs are. On the print it runs down the paper, because
         // the whole design is turned a quarter turn.
-        let page = Label::new().band("FRAGILE").finish();
+        let page = Label::new().band("FRAGILE", 0).finish();
         // Its height is 20 px + 2 dots of margin on each side, so ~24 design rows, centred: print
         // columns 44..67. Check the middle of that strip over the paper's length.
         let strip = ink_in(&page, 50, 30, 61, LABEL_HEIGHT - 31);
@@ -871,8 +1208,17 @@ mod tests {
     #[test]
     fn the_corner_marks_sit_in_the_four_corners() {
         let page = Label::new().corner_marks(10).finish();
-        for (x0, y0) in [(0, 0), (LABEL_WIDTH - 10, 0), (0, LABEL_HEIGHT - 10), (LABEL_WIDTH - 10, LABEL_HEIGHT - 10)] {
-            assert!(ink_in(&page, x0, y0, x0 + 9, y0 + 9) > 20, "no mark at ({x0}, {y0})");
+        // A bracket sits `MARK_INSET` dots in from each corner of the design page, so the rounded
+        // cut cannot eat it: read back through the quarter turn, that is a corner of the print.
+        for (dx, dy) in [
+            (MARK_INSET, MARK_INSET),
+            (LABEL_PAGE_W - 1 - MARK_INSET, MARK_INSET),
+            (MARK_INSET, LABEL_PAGE_H - 1 - MARK_INSET),
+            (LABEL_PAGE_W - 1 - MARK_INSET, LABEL_PAGE_H - 1 - MARK_INSET),
+        ] {
+            let (x, y) = printed(dx, dy);
+            let (x0, y0) = (x.saturating_sub(MARK_LEN), y.saturating_sub(MARK_LEN));
+            assert!(ink_in(&page, x0, y0, x + MARK_LEN, y + MARK_LEN) > 20, "no mark near ({x}, {y})");
         }
         // They are brackets, not a frame: the middle of each edge stays blank.
         assert_eq!(ink_in(&page, 40, 0, LABEL_WIDTH - 41, 3), 0);
@@ -881,7 +1227,7 @@ mod tests {
 
     #[test]
     fn a_hazard_border_is_striped_all_the_way_round() {
-        let page = Label::new().hazard(2).finish();
+        let page = Label::new().hazard(0, 2).finish();
         // The band is two dots deep on each edge of the design page, i.e. on each edge of the
         // print too (a quarter turn keeps the four edges, it only swaps rows for columns). The
         // corners are rounded off, so the band is read away from them.
@@ -899,7 +1245,7 @@ mod tests {
 
     #[test]
     fn corner_ornaments_are_two_brackets_in_each_corner() {
-        let ornate = Label::new().corner_ornaments(10).finish();
+        let ornate = Label::new().corner_ornaments(0, 10).finish();
         let (w, h) = (LABEL_WIDTH, LABEL_HEIGHT);
         for (x0, y0) in [(0, 0), (w - 16, 0), (0, h - 16), (w - 16, h - 16)] {
             assert!(ink_in(&ornate, x0, y0, x0 + 15, y0 + 15) > 20, "no ornament at ({x0}, {y0})");
@@ -926,6 +1272,60 @@ mod tests {
         // They are brackets, not a frame: the middle of each edge stays blank.
         assert_eq!(ink_in(&ornate, 40, 0, w - 41, 2), 0);
         assert_eq!(ink_in(&ornate, 40, h - 3, w - 41, h - 1), 0);
+    }
+
+    #[test]
+    fn an_oval_is_a_closed_ring_a_safety_margin_in() {
+        let page = Label::new().oval(SAFETY_MARGIN).finish();
+        // The ring crosses the middle of the four sides on the design page: read back through the
+        // quarter turn, that is the four sides of the print too. The middle of the tag is paper.
+        for (dx, dy, what) in [
+            (inset_x(), LABEL_PAGE_H / 2, "left"),
+            (LABEL_PAGE_W - 1 - inset_x(), LABEL_PAGE_H / 2, "right"),
+            (LABEL_PAGE_W / 2, SAFETY_MARGIN, "top"),
+            (LABEL_PAGE_W / 2, LABEL_PAGE_H - 1 - SAFETY_MARGIN, "bottom"),
+        ] {
+            let (x, y) = printed(dx, dy);
+            assert!(page.get(x, y), "the {what} of the oval is missing at ({x}, {y})");
+        }
+        assert!(!page.get(printed(LABEL_PAGE_W / 2, LABEL_PAGE_H / 2).0, printed(LABEL_PAGE_W / 2, LABEL_PAGE_H / 2).1), "the oval is a ring, not a wash");
+        // And the ring stays off the edge: the rounded mask and the head's margin eat the
+        // outermost dots, so a frame drawn on the edge would be cut in half.
+        let (x0, y0, x1, y1) = draw::ink_box(&page).expect("the oval drew nothing");
+        assert!(x0 >= 5 && y0 >= 5 && x1 + 5 < LABEL_WIDTH && y1 + 5 < LABEL_HEIGHT, "the oval reaches the edge: {x0},{y0}..{x1},{y1}");
+    }
+
+    /// The pen of the oval crosses the horizontal middle of the design page a few dots in from
+    /// the edge: the safety margin over the first ink of the ring is not exact after the turn, so
+    /// the test only needs the middle dot of the pen.
+    fn inset_x() -> usize {
+        SAFETY_MARGIN + FRAME_THICK / 2
+    }
+
+    #[test]
+    fn an_arrow_points_right_with_a_filled_head() {
+        let y = 56;
+        let page = Label::new().arrow(y).finish();
+        // The shaft runs along the design row, so on the print it is the column that row becomes:
+        // inked from one margin to the other, kept off both ends.
+        let (col, _) = printed(0, y + ARROW_THICK / 2);
+        assert!(page.get(col, SAFETY_MARGIN + 2), "no shaft near the left end");
+        assert!(page.get(col, LABEL_HEIGHT - 1 - SAFETY_MARGIN - ARROW_HEAD - 1), "no shaft near the head");
+        // The head is solid: near the tip the arrow inks several columns at once, where the shaft
+        // inks one (two design rows).
+        let head = (LABEL_HEIGHT - 1 - SAFETY_MARGIN - ARROW_HEAD..=LABEL_HEIGHT - 1 - SAFETY_MARGIN)
+            .flat_map(|row| (0..LABEL_WIDTH).map(move |x| (x, row)))
+            .filter(|&(x, row)| page.get(x, row))
+            .count();
+        let shaft = (SAFETY_MARGIN + 2..SAFETY_MARGIN + ARROW_HEAD)
+            .flat_map(|row| (0..LABEL_WIDTH).map(move |x| (x, row)))
+            .filter(|&(x, row)| page.get(x, row))
+            .count();
+        assert!(head > shaft, "the head ({head}) is not wider than the shaft ({shaft})");
+        // Asked for a row that leaves no room for the head, it draws nothing rather than a half
+        // arrow off the page.
+        let clipped = Label::new().arrow(2).finish();
+        assert_eq!(clipped.data, Label::new().finish().data, "an impossible arrow drew something");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::jobspec::{is_reserved, Job, THEMES};
 pub const PROTOCOL: &str = "2024-11-05";
 const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Prints on a small 58 mm thermal printer (384 dots wide, black and white, paper costs money). \
+const INSTRUCTIONS: &str = "Prints on a 58 mm thermal roll: the head prints 48 mm of it (384 dots), black and white, paper costs money. \
 Prefer short tickets. print_text for text, print_code for a QR code or barcode, print_image for a picture file on this PC, \
 printer_status to check the printer is connected before printing. The Tronic Printer app must be open and connected.";
 
@@ -37,7 +37,7 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "print_text",
-            "description": "Print text on the thermal printer. Long text wraps to the 58 mm paper; about 30 characters fit on a line at the default size. space_after_mm leaves blank paper below it.",
+            "description": "Print text on the thermal printer. Long text wraps to the 48 mm printable width (the roll is 58 mm); about 30 characters fit on a line at the default size. space_after_mm leaves blank paper below it.",
             "inputSchema": { "type": "object", "required": ["text"], "properties": {
                 "text": { "type": "string", "description": "The text to print. New lines are kept." },
                 "font": { "type": "string", "enum": ["sans", "bold", "mono", "serif", "script"], "description": "Default sans. Use mono for tables or code." },

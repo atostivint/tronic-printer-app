@@ -27,6 +27,8 @@ fn date_of(c: &Ctx, t: Theme) -> String {
     if d == "today" { today() } else { d }
 }
 
+/// The dot-drawn receipt: kept until the pocket themes are migrated one at a time.
+#[allow(dead_code)]
 pub fn receipt(c: &Ctx) -> R {
     let t = Theme::Receipt;
     let mono = FontChoice::Typewriter;
@@ -152,20 +154,45 @@ pub fn pharmacy(c: &Ctx) -> R {
 pub fn coupon(c: &Ctx) -> R {
     let t = Theme::Coupon;
     let mut p = Page::new(30.0);
-    p.gap(30);
-    p.text("COUPON", FontChoice::Stencil, 38.0, Align::Center)?;
-    let offer_top = p.height();
-    p.shout(&c.field(t, "offer"), FontChoice::Impact, 150.0)?;
-    let offer_bot = p.height();
-    p.gap(6);
-    p.text(c.body.trim(), FontChoice::Bold, 26.0, Align::Center)?;
-    p.gap(10);
-    p.rule((6, 5), 2, 4);
-    p.leader("CODE", &c.field(t, "code"), FontChoice::Typewriter, 26.0)?;
-    p.leader("VALID UNTIL", &c.field(t, "expires"), FontChoice::Typewriter, 22.0)?;
-    p.gap(8);
-    p.barcode(&c.number(5, 10), 50)?;
-    p.gap(30);
+    // A slot costs the design nothing when it is empty: no pictogram, so the dashed divider comes
+    // back and the ticket is the one the theme drew before the slot existed. An unknown name is no
+    // pictogram either, and the design keeps its own decoration.
+    let pin = c.icon_slot("coupon").and_then(|name| crate::render::svg::icon_source(name));
+    let offer_top;
+    let offer_bot;
+    if let Some(name) = pin {
+        // The pictogram takes the divider's place, in the 20 dots the design gave the divider, so
+        // the ticket keeps its height and nothing on it moves.
+        p.gap(30);
+        p.text("COUPON", FontChoice::Stencil, 38.0, Align::Center)?;
+        offer_top = p.height();
+        p.shout(&c.field(t, "offer"), FontChoice::Impact, 150.0)?;
+        offer_bot = p.height();
+        p.gap(6);
+        p.text(c.body.trim(), FontChoice::Bold, 26.0, Align::Center)?;
+        p.icon(name, 20)?;
+        p.leader("CODE", &c.field(t, "code"), FontChoice::Typewriter, 26.0)?;
+        p.leader("VALID UNTIL", &c.field(t, "expires"), FontChoice::Typewriter, 22.0)?;
+        p.gap(8);
+        p.barcode(&c.number(5, 10), 50)?;
+        p.gap(30);
+    } else {
+        // No pictogram: the dashed divider the design drew before the slot existed.
+        p.gap(30);
+        p.text("COUPON", FontChoice::Stencil, 38.0, Align::Center)?;
+        offer_top = p.height();
+        p.shout(&c.field(t, "offer"), FontChoice::Impact, 150.0)?;
+        offer_bot = p.height();
+        p.gap(6);
+        p.text(c.body.trim(), FontChoice::Bold, 26.0, Align::Center)?;
+        p.gap(10);
+        p.rule((6, 5), 2, 4);
+        p.leader("CODE", &c.field(t, "code"), FontChoice::Typewriter, 26.0)?;
+        p.leader("VALID UNTIL", &c.field(t, "expires"), FontChoice::Typewriter, 22.0)?;
+        p.gap(8);
+        p.barcode(&c.number(5, 10), 50)?;
+        p.gap(30);
+    }
     let mut b = p.done();
     // A cheap screen behind the discount, so the offer reads like newsprint.
     effects::halftone_in(&mut b, 14, offer_top, WIDTH_DOTS - 15, offer_bot, 7, 2);
@@ -199,6 +226,9 @@ pub fn fine(c: &Ctx) -> R {
     p.begin("amount");
     p.gap(8);
     p.text("AMOUNT DUE", FontChoice::Sans, 18.0, Align::Center)?;
+    // Impact's digits begin at the very top of their row. Without their own gap they sit on the
+    // caption's baseline and the two lines read as one smudge.
+    p.gap(8);
     p.text(&format!("{} EUR", c.field(t, "amount")), FontChoice::Impact, 56.0, Align::Center)?;
     p.gap(8);
     p.end();
@@ -220,8 +250,6 @@ pub fn fine(c: &Ctx) -> R {
         draw::rect(&mut b, 16, top, WIDTH_DOTS - 17, bottom, 3);
         draw::rect(&mut b, 23, top + 7, WIDTH_DOTS - 24, bottom - 7, 1);
     }
-    // Unpaid, slapped on over the amount at an angle.
-    effects::stamp(&mut b, WIDTH_DOTS as i32 / 2, (amount_top + amount_h / 2) as i32 + 12, 212, 70, "UNPAID", -9.0);
     Ok(b)
 }
 

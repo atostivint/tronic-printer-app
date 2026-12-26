@@ -45,13 +45,14 @@ mod win {
 
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::InvalidateRect;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, EnumWindows, GWLP_WNDPROC, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId, IMAGE_ICON, IsIconic, IsWindow,
         IsWindowVisible, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW, WM_CLOSE,
-        WM_SETICON, WNDPROC,
+        WM_MOVE, WM_SETICON, WM_WINDOWPOSCHANGED, WNDPROC,
     };
     use windows::core::{BOOL, PCWSTR};
 
@@ -85,9 +86,21 @@ mod win {
     /// the subclass is installed. Kept so every message but the close goes where it used to.
     static OLD_PROC: AtomicIsize = AtomicIsize::new(0);
 
-    /// The one message our subclass takes: closing the window.
+    /// The one message our subclass takes for itself: closing the window.
     pub(super) fn is_close(msg: u32) -> bool {
         msg == WM_CLOSE
+    }
+
+    /// Whether a message means the window moved, so the client needs a fresh frame.
+    ///
+    /// Rune only queues a redraw for `Moved` when the DPI scale changes; winit sends `Moved` from
+    /// `WM_WINDOWPOSCHANGED` and its window class invalidates on resize (`CS_HREDRAW|CS_VREDRAW`)
+    /// but not on a plain move. During a drag the last GPU-presented pixels are left at the old
+    /// position, so the window trails the pointer — worst when the compositor rests (effects off).
+    /// Marking the client dirty makes Win32 send `WM_PAINT`, which winit turns into a
+    /// `RedrawRequested`, so the surface is presented again at the new position.
+    pub(super) fn needs_move_repaint(msg: u32) -> bool {
+        msg == WM_MOVE || msg == WM_WINDOWPOSCHANGED
     }
 
     /// Closing the window minimises it instead of destroying it, so the app (its Bluetooth link,
@@ -98,26 +111,31 @@ mod win {
     /// but a hidden one stops its turns and the app goes deaf (no MCP reply, no printer tick). A
     /// minimised window still draws nothing and still keeps the taskbar button to come back with.
     ///
+    /// A move only invalidates the client; it is still chained below, so winit sees the move.
     /// Every other message is chained to the procedure that was there before, through
     /// `CallWindowProcW`, which is what knows how to call it (a procedure cannot be called
     /// directly from Rust).
-    unsafe extern "system" fn on_close(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if is_close(msg) {
             let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
             return LRESULT(0);
+        }
+        if needs_move_repaint(msg) {
+            // A null rect means the whole client area; no erase, the GPU frame paints it all.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
         let old: WNDPROC = unsafe { std::mem::transmute(OLD_PROC.load(Ordering::Relaxed)) };
         unsafe { CallWindowProcW(old, hwnd, msg, wparam, lparam) }
     }
 
-    /// Put `on_close` in front of the window's procedure, once. Called from this module's dressing
-    /// thread, not from the window's: changing a procedure of a window of this same process is
-    /// allowed, and the chain keeps the toolkit's own behaviour for everything else.
+    /// Put `subclass_proc` in front of the window's procedure, once. Called from this module's
+    /// dressing thread, not from the window's: changing a procedure of a window of this same
+    /// process is allowed, and the chain keeps the toolkit's own behaviour for everything else.
     fn minimize_on_close(hwnd: HWND) {
         if OLD_PROC.load(Ordering::Relaxed) != 0 {
             return;
         }
-        let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = on_close;
+        let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = subclass_proc;
         // A failed call returns 0 and installs nothing; a window always had a procedure, so a 0
         // here means the subclass is not in place and must not be chained to.
         let old = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc as usize as isize) };
@@ -284,5 +302,18 @@ mod tests {
         assert!(!super::win::is_close(WM_DESTROY));
         assert!(!super::win::is_close(WM_SYSCOMMAND));
         assert!(!super::win::is_close(WM_NULL));
+    }
+
+    /// Both flavours of move invalidate; a resize still reaches Win32's own redraw, and an
+    /// unrelated message must not cost an extra frame. The real drag needs the user and a mouse.
+    #[cfg(windows)]
+    #[test]
+    fn a_move_needs_a_repaint_but_other_messages_do_not() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_MOVE, WM_PAINT, WM_SIZE, WM_WINDOWPOSCHANGED};
+        assert!(super::win::needs_move_repaint(WM_MOVE));
+        assert!(super::win::needs_move_repaint(WM_WINDOWPOSCHANGED));
+        assert!(!super::win::needs_move_repaint(WM_PAINT));
+        assert!(!super::win::needs_move_repaint(WM_SIZE));
+        assert!(!super::win::needs_move_repaint(WM_CLOSE));
     }
 }

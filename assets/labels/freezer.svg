@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="112" viewBox="0 0 240 112">
+  <!-- Freezer tag: the contents, the day they went in, and a snowflake. -->
+  <rect width="240" height="112" fill="#ffffff"/>
+  <defs><clipPath id="inside"><rect x="8" y="8" width="224" height="96"/></clipPath></defs>
+  <g clip-path="url(#inside)">
+    <text data-fit="8,8,232,104" x="112" y="64" text-anchor="middle" font-family="Arial" font-size="42" font-weight="bold" fill="#000000">{{name}}</text>
+    <text x="112" y="96" text-anchor="middle" font-family="Arial" font-size="20" fill="#000000">{{note}}</text>
+  </g>
+  <g transform="translate(206,26)" stroke="#000000" stroke-width="3" stroke-linecap="round" fill="none">
+    <path d="M0 -11 L0 11 M-9.5 -5.5 L9.5 5.5 M-9.5 5.5 L9.5 -5.5"/>
+    <path d="M0 -11 L-3 -7 M0 -11 L3 -7 M0 11 L-3 7 M0 11 L3 7"/>
+  </g>
+</svg>

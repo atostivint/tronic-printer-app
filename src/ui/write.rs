@@ -1,7 +1,7 @@
 //! Writing straight on the preview: the outlines, the boxes on the paper, and the bar under it.
 
 use rune::tok::type_;
-use rune::{Color, El, col, el, row, text};
+use rune::{Color, Drag, El, Phase, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant};
 
 use crate::app::App;
@@ -23,30 +23,100 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
     for r in &s.regions {
         let (x, y, w, h) = (ox + r.x0 as f32, oy + r.y0 as f32, (r.x1 - r.x0) as f32, (r.y1 - r.y0) as f32);
         if s.editing.as_deref() == Some(r.key.as_str()) {
+            // What this part of the ticket is called: the field's own label, "Text" for the body.
+            // A caption just above the box says it, so the writer knows which part they are typing.
+            let label = if r.key == "body" {
+                "Text"
+            } else {
+                s.theme.fields().iter().find(|f| f.key == r.key).map(|f| f.label).unwrap_or("Text")
+            };
             if turned {
                 // The ticket is shown turned a quarter, so the box is made in the size it has on
                 // screen (width and height swapped), centred on the part, and turned back upright.
                 let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+                if let Some(chip) = box_chip(cx, cy, w, h, label) {
+                    layer = layer.child(chip);
+                }
                 layer = layer.child(write_box(s, &r.key, cx - h / 2.0, cy - w / 2.0, h, w).rotate(std::f32::consts::FRAC_PI_2));
             } else {
+                if let Some(chip) = box_chip(x, y, w, h, label) {
+                    layer = layer.child(chip);
+                }
                 layer = layer.child(write_box(s, &r.key, x, y, w, h));
             }
         } else {
             let key = r.key.clone();
             // The frame sits outside the part, so it never crosses what the ticket printed there:
-            // grown past the glyphs, faint, and inert so it cannot take the press that starts writing.
+            // grown past the glyphs. It is the press target itself: press it to start writing there.
             let (bx, by, bw, bh) = outline_rect(x, y, w, h, full);
+            // The frame is the press target itself: a bigger, visible outline you press to start
+            // writing there, lit up under the pointer. No separate invisible box anymore.
             layer = layer.child(
-                el().key(format!("outline-{}", r.key)).absolute(bx, by).size(bw, bh).radius(7.0).border(1.0, coral().alpha(0.18)).inert(),
+                el().key(format!("outline-{}", r.key))
+                    .absolute(bx, by)
+                    .size(bw, bh)
+                    .radius(7.0)
+                    .border(1.5, coral().alpha(0.12))
+                    .hover(coral().alpha(0.9))
+                    .on_press_tx(move |s: &mut App, tx| {
+                        seed_box(s, &key);
+                        s.edit_region(&key);
+                        tx.scroll_into_view(format!("region-{key}"));
+                    }),
             );
-            // The click box keeps the part's own size, but draws nothing: what is written on is the
-            // part itself, not a frame around it.
-            layer = layer.child(el().key(format!("region-{}", r.key)).absolute(x, y).size(w, h).radius(4.0).on_press_tx(move |s: &mut App, tx| {
-                seed_box(s, &key);
-                s.edit_region(&key);
-                tx.scroll_into_view(format!("region-{key}"));
-            }));
         }
+    }
+    layer
+}
+
+/// Size of a pictogram's drag handle on the preview, in paper points (one dot is one point, so 40
+/// matches the 40-dot glyph drawn underneath).
+const ICON_HANDLE: f32 = 40.0;
+
+/// Where a placement's handle sits on the preview: the same paper offsets the bitmap uses, so the
+/// frame lands exactly on the drawn glyph. Pure so the geometry can be tested on its own.
+fn icon_handle_xy(x: i32, y: i32) -> (f32, f32) {
+    (render::PAPER_MARGIN as f32 + x as f32, render::TEETH as f32 + y as f32)
+}
+
+/// A faint frame round each pictogram pinned to the ticket, dragging it to a new spot. The frames
+/// are added *after* the field outlines (see `paper`), so a handle over a writable part wins the
+/// press; elsewhere clicking a field still opens its box. `fit` turns the pointer's screen delta
+/// into paper dots, because the stage the frames live in is scaled to fit the window.
+pub(crate) fn icon_layer(s: &App, full: f32, fit: f32) -> El {
+    let mut layer = col().absolute(0.0, 0.0).size(render::PREVIEW_WIDTH as f32, full);
+    for (index, p) in s.placements.iter().enumerate() {
+        let (x, y) = icon_handle_xy(p.x, p.y);
+        layer = layer.child(
+            el()
+                .key(format!("icon-handle-{index}"))
+                .role("button")
+                .label(format!("Move {}", p.name))
+                .focusable(true)
+                .absolute(x, y)
+                .size(ICON_HANDLE, ICON_HANDLE)
+                .radius(6.0)
+                .border(1.5, coral().alpha(0.18))
+                .hover(coral().alpha(0.9))
+                .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+                    if d.cancelled() {
+                        s.end_icon_drag();
+                        return;
+                    }
+                    match d.phase {
+                        Phase::Down => s.begin_icon_drag(index, d.dx, d.dy),
+                        // A still pointer fires Move every frame with a zero delta: no state change
+                        // and no repaint then, so dragging one icon does not redraw the whole ticket.
+                        Phase::Move if d.dx != 0.0 || d.dy != 0.0 => {
+                            // `dx`/`dy` are total travel since the press, not a per-frame step.
+                            s.drag_icon_to(d.dx, d.dy, fit);
+                            tx.instant();
+                        }
+                        Phase::Up => s.end_icon_drag(),
+                        _ => {}
+                    }
+                }),
+        );
     }
     layer
 }
@@ -69,20 +139,21 @@ fn seed_box(s: &mut App, key: &str) {
     let Some(f) = s.theme.fields().iter().find(|f| f.key == key) else { return };
     let empty = s.theme_edits.get(f.key).is_none_or(|e| e.display().0.trim().is_empty());
     if !empty {
-        return;
-    }
-    if let Some(value) = s.theme.drawn_value(f.key) {
+        // Field already has text: place the caret at the end so the user can continue writing
+        // instead of having the whole text selected.
+        let edit = s.edit_for(f.key);
+        edit.set_caret(edit.display().0.len());
+    } else if let Some(value) = s.theme.drawn_value(f.key) {
         s.edit_for(f.key).replace_text(value);
     }
 }
 
 /// The text box for a part of the ticket: it carries the value and takes the keys. On the paper
-/// (`on_paper`) it draws nothing at all — no glyphs, no caret, no selection — because what is read
-/// there is the ticket's own ink: the field would draw a second copy in another font, and its caret
-/// sits where *its* font breaks the line, not where the theme's does (proved on screen: the caret
-/// landed mid-message). The coral frame around it is the only thing saying "you are writing here".
-/// The bar under the ticket keeps its visible field: there is nothing else to read there. The text
-/// is `multiline`; Enter ends a one-line field.
+/// (`on_paper`) the ink is visible (the theme's ink underneath is hidden by the box's fill): the
+/// typed text appears in the input's own typeface and the caret lands on real glyphs. The coral
+/// frame around the box is the affordance saying "you are writing here". The bar under the ticket
+/// keeps its visible field: there is nothing else to read there. The text is `multiline`; Enter
+/// ends a one-line field.
 fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) -> El {
     let k = style::paper_kit();
     // The box this part writes into: its own for a field, the text itself for the body.
@@ -91,9 +162,9 @@ fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) ->
     let mut style = k.ty.ui_compact;
     style.size = size;
     style.line_height = size + 8.0;
-    // All of it transparent on the paper: the field is there for the keys alone.
-    let ink = if on_paper { Color::TRANSPARENT } else { k.c.text_base };
-    let caret = if on_paper { Color::TRANSPARENT } else { k.c.text_base };
+    // The ink is visible on the paper so the caret lands on real glyphs; hint stays transparent.
+    let ink = k.c.text_base;
+    let caret = if on_paper { coral() } else { k.c.text_base };
     let selection = if on_paper { Color::TRANSPARENT } else { k.selection() };
     let mut input = rune::text_input(edit, style)
         .on_input_key(print_key)
@@ -117,13 +188,48 @@ fn edit_input(s: &App, key: &str, size: f32, multiline: bool, on_paper: bool) ->
     input.on_edit(move |s: &mut App| s.region_edit_mut(own)).on_input_change(|s: &mut App, _| s.touch())
 }
 
-/// The frame round the part of the ticket being written on. It draws no fill: the paper keeps
-/// showing the ticket's own ink, in the theme's typeface, as it is typed. The thin coral frame is
-/// the only affordance saying "you are writing here".
-fn write_box(s: &App, key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
+/// Text size for the write box, matching the print job's `s.text_opts.px` for Plain, a fixed size
+/// for the themed body, and the field rule otherwise.
+fn box_text_size(s: &App, key: &str, h: f32) -> f32 {
     let body = key == "body";
-    let size = if body { 22.0 } else { (h * 0.62).clamp(15.0, 26.0) };
-    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).border(1.0, coral()).child(edit_input(s, key, size, body, true))
+    if body && s.theme == crate::render::Theme::Plain {
+        s.text_opts.px
+    } else if body {
+        // The region's height says nothing reliable about the theme's own type size, and a guess
+        // bigger than the printed line makes the input spill over the ticket's other ink.
+        22.0
+    } else {
+        (h * 0.62).clamp(15.0, 26.0)
+    }
+}
+
+/// The frame round the part of the ticket being written on. It fills with the paper colour so the
+/// theme's ink is hidden while writing. The thin coral frame is the affordance saying "you are
+/// writing here".
+fn write_box(s: &App, key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
+    let size = box_text_size(s, key, h);
+    el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).clip_rounded(4.0).fill(style::paper()).border(1.0, coral()).child(edit_input(s, key, size, key == "body", true))
+}
+
+/// A chip above the box right edge showing which part of the ticket it is. One line, sized to its
+/// label so it never spills past 110 pt. When there is room above the box it sits outside it;
+/// otherwise it slides just inside the top-right. Only drawn when the box is wide enough.
+fn box_chip(x: f32, y: f32, w: f32, h: f32, label: &str) -> Option<El> {
+    const CHIP_H: f32 = 14.0;
+    let chip_w = (label.chars().count() as f32 * 6.5 + 16.0).clamp(40.0, 110.0);
+    if w >= 96.0 && h >= 18.0 {
+        // When the box sits too close to the top edge for a chip above it, place it just inside.
+        let (cx, cy) = if y < CHIP_H + 6.0 {
+            (x + w - chip_w, y + 2.0)
+        } else {
+            (x + w - chip_w, y - CHIP_H - 4.0)
+        };
+        Some(el().key("box-label").absolute(cx, cy).size(chip_w, CHIP_H).radius(7.0).fill(Color::WHITE.alpha(0.92)).border(1.0, coral().alpha(0.5)).child(
+            text(label.to_string()).font(type_::LABEL).color(coral()).inert().truncate()
+        ))
+    } else {
+        None
+    }
 }
 
 /// For a part a theme draws in a way that cannot be read back (so it has no place on the paper):
@@ -137,7 +243,9 @@ pub(crate) fn write_bar(s: &App) -> Option<El> {
     }
     let k = style::paper_kit();
     let editing = s.editing.as_deref();
-    let mut chips = row().gap(6.0).center_y().child(text("Write on".to_string()).font(type_::LABEL).color(style::rgb(0x6b6258)));
+    // The part being written on right now, named in its own words ("Text" for the body).
+    let now = editing.and_then(|key| unmapped.iter().find(|(k, _)| *k == key).map(|(_, l)| *l));
+    let mut chips = row().gap(6.0).center_y().child(text(now.map_or("Write on".to_string(), |l| l.to_string())).font(type_::LABEL).color(style::paper_brown()));
     for (key, label) in &unmapped {
         let key = key.to_string();
         let on = editing == Some(key.as_str());
@@ -146,7 +254,10 @@ pub(crate) fn write_bar(s: &App) -> Option<El> {
             s.edit_region(&key);
         }).build(k));
     }
-    let mut bar = col().gap(6.0).px(12.0).py(8.0).radius(14.0).fill(style::rgb(0xfaf6ec)).border(1.0, coral().alpha(0.6)).shadow(4.0, 16.0, Color::BLACK.alpha(0.4)).child(chips);
+    let mut bar = col().gap(6.0).px(12.0).py(8.0).radius(12.0).fill(style::paper()).border(1.0, coral().alpha(0.6)).shadow(4.0, 16.0, Color::BLACK.alpha(0.4));
+    // A dim line above the chips explains what they are.
+    bar = bar.child(text("These parts are drawn where a box cannot sit on the paper.".to_string()).font(type_::LABEL).color(style::dim()));
+    bar = bar.child(chips);
     if let Some(key) = unmapped.iter().map(|(k, _)| *k).find(|k| editing == Some(*k)) {
         let body = key == "body";
         bar = bar.child(col().w_full().px(8.0).py(4.0).radius(8.0).border(1.0, Color::BLACK.alpha(0.16)).min_h(if body { 56.0 } else { 34.0 }).child(edit_input(s, key, 18.0, body, false)));
@@ -158,6 +269,14 @@ pub(crate) fn write_bar(s: &App) -> Option<El> {
 mod tests {
     use super::*;
     use crate::render::Theme;
+
+    #[test]
+    fn an_icon_handle_sits_on_the_drawn_glyph() {
+        // The handle uses the same paper offsets as the bitmap: the pictogram's top-left corner
+        // lands at (PAPER_MARGIN + x, TEETH + y), here 40 + 24 and 12 + 24.
+        assert_eq!(icon_handle_xy(24, 24), (64.0, 36.0));
+        assert_eq!(icon_handle_xy(200, 120), (240.0, 132.0));
+    }
 
     #[test]
     fn the_writable_frame_clears_its_glyphs_and_stays_on_the_paper() {
@@ -193,5 +312,51 @@ mod tests {
         app.refresh();
         seed_box(&mut app, "dept");
         assert_eq!(app.theme_edits.get("dept").map(|e| e.display().0.clone()), Some(String::new()));
+    }
+
+    #[test]
+    fn box_text_size_matches_print_on_plain_body() {
+        let app = App::default();
+        assert_eq!(box_text_size(&app, "body", 40.0), app.text_opts.px);
+    }
+
+    #[test]
+    fn box_text_size_clamps_for_themed_body() {
+        let mut app = App::default();
+        app.set_theme(Theme::Receipt);
+        // The themed body has a fixed size, whatever the region's height.
+        assert_eq!(box_text_size(&app, "body", 20.0), 22.0_f32);
+        assert_eq!(box_text_size(&app, "body", 200.0), 22.0_f32);
+    }
+
+    #[test]
+    fn box_text_size_is_field_rule_for_non_body() {
+        let mut app = App::default();
+        app.set_theme(Theme::Receipt);
+        // The field size follows the actual rule at different heights: change the formula or a
+        // constant and this fails (low clamps to the floor, high is proportional).
+        let expected = |h: f32| (h * 0.62_f32).clamp(15.0, 26.0);
+        assert_eq!(box_text_size(&app, "store", 20.0), expected(20.0));
+        assert_eq!(box_text_size(&app, "store", 80.0), expected(80.0));
+    }
+
+    #[test]
+    fn a_full_drag_gesture_on_a_handle_moves_only_the_placement() {
+        // The same state calls as the `on_drag` closure in `icon_layer`, not Rune's pointer delivery.
+        let mut app = App::default();
+        app.add_icon("star-fill");
+        assert_eq!(app.editing, None);
+        app.begin_icon_drag(0, 0.0, 0.0);
+        for travel in [10.0_f32, 20.0, 30.0] {
+            app.drag_icon_to(travel, travel, 0.87);
+        }
+        let landed = 24 + (30.0_f32 / 0.87_f32) as i32;
+        assert_eq!((app.placements[0].x, app.placements[0].y), (landed, landed));
+        // Repeating the same travel reports the same absolute position: nothing moves further.
+        app.drag_icon_to(30.0, 30.0, 0.87);
+        assert_eq!((app.placements[0].x, app.placements[0].y), (landed, landed));
+        app.end_icon_drag();
+        assert_eq!(app.editing, None);
+        assert_eq!(app.placements.len(), 1);
     }
 }

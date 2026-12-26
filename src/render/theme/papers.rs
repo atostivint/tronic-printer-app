@@ -298,7 +298,18 @@ pub fn checklist(c: &Ctx) -> R {
 pub fn fridge(c: &Ctx) -> R {
     let mut rng = c.rng(14);
     let mut p = Page::new(40.0);
-    p.gap(64);
+    // A slot costs the design nothing when it is empty: no pictogram, so the magnet that holds the
+    // note to the fridge is the pin again. A pictogram takes its place, in the top margin the design
+    // gave it, and the handwriting still starts on row 64, so nothing on the sheet moves.
+    let pin = c.icon_slot("fridge").and_then(|name| crate::render::svg::icon_source(name));
+    if let Some(name) = pin {
+        // The pictogram takes the magnet's place and pins the note just as well.
+        p.gap(24);
+        p.icon(name, 40)?;
+    } else {
+        // The magnet that holds it to the fridge.
+        p.gap(64);
+    }
     for line in c.lines() {
         let (mark, text_s) = item_of(line);
         let row = match mark {
@@ -314,12 +325,14 @@ pub fn fridge(c: &Ctx) -> R {
     }
     p.gap(26);
     let mut b = p.done();
-    // The magnet that holds it to the fridge.
-    let cx = WIDTH_DOTS as i32 / 2;
-    draw::disc(&mut b, cx, 32, 26, None);
-    draw::punch(&mut b, cx, 32, 17);
-    draw::disc(&mut b, cx, 32, 12, None);
-    draw::punch(&mut b, cx - 5, 27, 3);
+    if pin.is_none() {
+        // The magnet that holds it to the fridge.
+        let cx = WIDTH_DOTS as i32 / 2;
+        draw::disc(&mut b, cx, 32, 26, None);
+        draw::punch(&mut b, cx, 32, 17);
+        draw::disc(&mut b, cx, 32, 12, None);
+        draw::punch(&mut b, cx - 5, 27, 3);
+    }
     draw::zigzag_bottom(&mut b, 8);
     Ok(b)
 }

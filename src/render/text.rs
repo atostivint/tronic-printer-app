@@ -31,7 +31,91 @@ pub enum FontChoice {
 }
 
 impl FontChoice {
-    pub const ALL: [FontChoice; 5] = [FontChoice::Sans, FontChoice::Bold, FontChoice::Mono, FontChoice::Serif, FontChoice::Script];
+    /// Every face the chooser offers, in display order. The first entry is the default of
+    /// `TextOpts`; keep it there so a fresh install still prints the same ticket.
+    pub const ALL: [FontChoice; 15] = [
+        FontChoice::Sans,
+        FontChoice::Bold,
+        FontChoice::Mono,
+        FontChoice::Serif,
+        FontChoice::Script,
+        FontChoice::OldEnglish,
+        FontChoice::Stencil,
+        FontChoice::Impact,
+        FontChoice::Playbill,
+        FontChoice::Typewriter,
+        FontChoice::Chancery,
+        FontChoice::Papyrus,
+        FontChoice::Ocr,
+        FontChoice::Marker,
+        FontChoice::Symbols,
+    ];
+
+    /// Stable machine id. The first five are the slugs the CLI already accepts; the others keep
+    /// the same lowercase/hyphen shape. Never rename one: ids are saved and typed by people.
+    pub fn id(self) -> &'static str {
+        match self {
+            FontChoice::Sans => "sans",
+            FontChoice::Bold => "bold",
+            FontChoice::Mono => "mono",
+            FontChoice::Serif => "serif",
+            FontChoice::Script => "script",
+            FontChoice::OldEnglish => "old-english",
+            FontChoice::Stencil => "stencil",
+            FontChoice::Impact => "impact",
+            FontChoice::Playbill => "playbill",
+            FontChoice::Typewriter => "typewriter",
+            FontChoice::Chancery => "chancery",
+            FontChoice::Papyrus => "papyrus",
+            FontChoice::Ocr => "ocr",
+            FontChoice::Marker => "marker",
+            FontChoice::Symbols => "symbols",
+        }
+    }
+
+    /// Look up by id. The two aliases the CLI has always accepted stay accepted.
+    pub fn by_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "sans" => FontChoice::Sans,
+            "bold" => FontChoice::Bold,
+            "mono" | "monospace" => FontChoice::Mono,
+            "serif" => FontChoice::Serif,
+            "script" | "handwriting" => FontChoice::Script,
+            "old-english" => FontChoice::OldEnglish,
+            "stencil" => FontChoice::Stencil,
+            "impact" => FontChoice::Impact,
+            "playbill" => FontChoice::Playbill,
+            "typewriter" => FontChoice::Typewriter,
+            "chancery" => FontChoice::Chancery,
+            "papyrus" => FontChoice::Papyrus,
+            "ocr" => FontChoice::Ocr,
+            "marker" => FontChoice::Marker,
+            "symbols" => FontChoice::Symbols,
+            _ => return None,
+        })
+    }
+
+    /// The name on a chip: plain words, not enum spellings. `label()` is deliberately left alone —
+    /// it is the string presets have saved for years, so changing it would orphan them.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            FontChoice::Sans => "Sans",
+            FontChoice::Bold => "Bold",
+            FontChoice::Mono => "Monospaced",
+            FontChoice::Serif => "Serif",
+            FontChoice::Script => "Handwriting",
+            FontChoice::OldEnglish => "Old English",
+            FontChoice::Stencil => "Stencil",
+            FontChoice::Impact => "Impact",
+            FontChoice::Playbill => "Newspaper",
+            FontChoice::Typewriter => "Typewriter",
+            FontChoice::Chancery => "Chancery",
+            FontChoice::Papyrus => "Papyrus",
+            FontChoice::Ocr => "OCR",
+            FontChoice::Marker => "Marker",
+            FontChoice::Symbols => "Symbols",
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -190,8 +274,15 @@ fn collect(dir: &Path, depth: usize, map: &mut HashMap<String, PathBuf>) {
 /// sans: a name tag set in Arial is the wrong face, which is better than no ticket.
 const LAST_RESORT: &[&str] = &["arial.ttf", "segoeui.ttf", "helvetica.ttc", "dejavusans.ttf", "liberationsans-regular.ttf"];
 
-fn font(choice: FontChoice) -> Result<Arc<Font>, String> {
-    static CACHE: OnceLock<Mutex<HashMap<FontChoice, Arc<Font>>>> = OnceLock::new();
+/// A face and the file it came from. Printing needs only the face; the chooser also shows the
+/// file, so a missing "Old English" never masquerades as the real thing.
+struct LoadedFont {
+    font: Arc<Font>,
+    face: String,
+}
+
+fn load(choice: FontChoice) -> Result<Arc<LoadedFont>, String> {
+    static CACHE: OnceLock<Mutex<HashMap<FontChoice, Arc<LoadedFont>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(f) = cache.lock().unwrap().get(&choice) {
         return Ok(f.clone());
@@ -201,13 +292,86 @@ fn font(choice: FontChoice) -> Result<Arc<Font>, String> {
         let Some(path) = index.get(&name.to_ascii_lowercase()) else { continue };
         let Ok(bytes) = std::fs::read(path) else { continue };
         if let Ok(f) = Font::from_bytes(bytes, FontSettings::default()) {
-            let f = Arc::new(f);
-            cache.lock().unwrap().insert(choice, f.clone());
-            return Ok(f);
+            let face = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
+            let loaded = Arc::new(LoadedFont { font: Arc::new(f), face });
+            cache.lock().unwrap().insert(choice, loaded.clone());
+            return Ok(loaded);
         }
     }
     let dirs: Vec<String> = font_dirs().iter().map(|d| d.display().to_string()).collect();
     Err(format!("no {} font found in {}", choice.label(), dirs.join(", ")))
+}
+
+fn font(choice: FontChoice) -> Result<Arc<Font>, String> {
+    Ok(load(choice)?.font.clone())
+}
+
+/// The chip caption for the face fontdue actually opened. A stand-in is marked `(fallback)`
+/// so a machine without the advertised face never pretends it has it.
+fn face_caption(face: &str, original: bool) -> String {
+    if original { face.to_string() } else { format!("{face} (fallback)") }
+}
+
+impl FontChoice {
+    /// True only when the file fontdue opened is the face this choice advertises. The later names
+    /// in files() are replacements (Old English -> georgiab.ttf, Stencil -> impact.ttf, ...),
+    /// so matching any of them would hide a missing face instead of flagging the fallback.
+    fn is_original_face(self, loaded_face: &str) -> bool {
+        self.files().first().is_some_and(|n| n.eq_ignore_ascii_case(loaded_face))
+    }
+
+    /// The file fontdue really loaded, with a marker when it came from a fallback list instead of
+    /// the face's own files. Shown under the chips: "Arial (fallback)" tells the truth about a
+    /// machine that lacks the advertised face.
+    pub fn resolved_face(self) -> String {
+        match load(self) {
+            Ok(loaded) => face_caption(&loaded.face, self.is_original_face(&loaded.face)),
+            Err(_) => "unavailable".into(),
+        }
+    }
+
+    /// A tiny "Aa" rasterized by the very same face and threshold as a printed ticket, for the
+    /// chooser's chip. It never records drawn strings, so themed tickets keep their own field
+    /// attribution. Cached: a view rebuild asks for all fifteen on every frame.
+    pub fn sample_bitmap(self) -> Result<Bitmap, String> {
+        static CACHE: OnceLock<Mutex<HashMap<FontChoice, Bitmap>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        if let Some(b) = cache.lock().unwrap().get(&self) {
+            return Ok(b.clone());
+        }
+        let loaded = load(self)?;
+        let (w, h, margin, px) = (48usize, 30usize, 2.0f32, 22.0f32);
+        let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
+        layout.reset(&LayoutSettings {
+            max_width: Some((w as f32 - 2.0 * margin).max(8.0)),
+            horizontal_align: HorizontalAlign::Center,
+            line_height: 1.0,
+            ..LayoutSettings::default()
+        });
+        layout.append(&[&*loaded.font], &TextStyle::new("Aa", px, 0));
+        let mut gray = vec![255u8; w * h];
+        for glyph in layout.glyphs() {
+            if glyph.width == 0 || glyph.height == 0 { continue }
+            let (metrics, coverage) = loaded.font.rasterize_config(glyph.key);
+            for gy in 0..metrics.height {
+                for gx in 0..metrics.width {
+                    let x = (glyph.x + margin) as i64 + gx as i64;
+                    let y = (glyph.y + margin) as i64 + gy as i64;
+                    if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 { continue }
+                    let cell = &mut gray[y as usize * w + x as usize];
+                    *cell = (*cell).min(255 - coverage[gy * metrics.width + gx]);
+                }
+            }
+        }
+        let mut bitmap = Bitmap::blank_at(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                if gray[y * w + x] < 128 { bitmap.set(x, y); }
+            }
+        }
+        cache.lock().unwrap().insert(self, bitmap.clone());
+        Ok(bitmap)
+    }
 }
 
 /// The columns between which a bitmap has ink, or `None` when it is blank.
@@ -349,5 +513,60 @@ mod tests {
         assert_eq!(long.width, 112);
         assert!(long.height > short.height * 3);
         assert!(text_at(112, "", opts).is_err(), "an empty label line is still refused");
+    }
+
+    #[test]
+    fn every_font_has_a_stable_id_and_a_readable_name() {
+        assert_eq!(FontChoice::ALL.len(), 15);
+        let mut ids = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        for f in FontChoice::ALL {
+            assert!(ids.insert(f.id()), "{}: id repeated", f.id());
+            assert!(names.insert(f.display_name()), "{}: name repeated", f.display_name());
+            assert_eq!(FontChoice::by_id(f.id()), Some(f), "{} does not round-trip", f.id());
+            assert!(!f.label().is_empty(), "the saved preset label must stay usable");
+        }
+        // The labels presets already hold are untouched, even where the chip says something
+        // friendlier ("Handwriting", "Newspaper").
+        assert_eq!(FontChoice::Script.label(), "Script");
+        assert_eq!(FontChoice::Playbill.label(), "Playbill");
+        assert_eq!(FontChoice::Ocr.label(), "OCR");
+        assert_eq!(FontChoice::by_id("handwriting"), Some(FontChoice::Script));
+        assert_eq!(FontChoice::by_id("monospace"), Some(FontChoice::Mono));
+        assert_eq!(FontChoice::by_id("no-such-font"), None);
+        assert_eq!(FontChoice::ALL[0], FontChoice::Sans, "the default face stays first");
+    }
+
+    #[test]
+    fn a_font_sample_is_drawn_by_the_same_resolver_and_is_repeatable() {
+        for f in FontChoice::ALL {
+            let a = f.sample_bitmap().unwrap_or_else(|e| panic!("{}: {e}", f.id()));
+            let b = f.sample_bitmap().unwrap();
+            assert_eq!(a, b, "{}: the same face gave two different samples", f.id());
+            assert_eq!((a.width, a.height), (48, 30));
+            assert!(a.data.iter().any(|byte| *byte != 0), "{}: the sample is blank", f.id());
+            // The name shown under the chips is the file fontdue really opened, not a wish.
+            assert!(!f.resolved_face().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stand_in_face_is_marked_as_a_fallback() {
+        // Pure decision logic: no font installed on this machine is needed. Only the FIRST name
+        // in files() is the advertised face; the later ones are replacements and must be marked.
+        assert!(FontChoice::Impact.is_original_face("impact.ttf"));
+        assert!(FontChoice::Impact.is_original_face("IMPACT.TTF"), "face names are case-insensitive");
+        assert!(FontChoice::OldEnglish.is_original_face("OLDENGL.TTF"));
+        // georgiab.ttf is listed in files(), but it is a stand-in for Old English. The old
+        // any() check took it for the real face and hid the fallback.
+        assert!(!FontChoice::OldEnglish.is_original_face("georgiab.ttf"));
+        assert!(!FontChoice::Stencil.is_original_face("impact.ttf"));
+        assert!(!FontChoice::Symbols.is_original_face("segoeui.ttf"));
+        // The marker lives in the caption, and only a stand-in gets it.
+        assert_eq!(face_caption("impact.ttf", FontChoice::Impact.is_original_face("impact.ttf")), "impact.ttf");
+        assert_eq!(
+            face_caption("georgiab.ttf", FontChoice::OldEnglish.is_original_face("georgiab.ttf")),
+            "georgiab.ttf (fallback)"
+        );
     }
 }

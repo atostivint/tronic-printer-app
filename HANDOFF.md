@@ -1,108 +1,84 @@
-# Handoff (snapshot of 2026-11-08, after the stage-first shell landed)
+# Handoff (état au 2026-11-29, après les trois lots interface et le lot connexion)
 
-Read `AGENTS.md` first (rules, build, code map). This file is the state of the work and the backlog.
-Update it when you finish something; keep it short and true.
+Lis `AGENTS.md` d'abord. Ce fichier est l'état des travaux et le backlog ; reste court et vrai.
+Règle pour tous les agents : sur toute décision UI, critique ta propre décision — deux ou trois
+objections concrètes et ce qui te ferait changer d'avis, pas seulement une description.
 
-## Repository state
-- Published: `origin` = https://github.com/atostivint/tronic-printer-app (public), default branch `main`.
-- `main` = `6115001` "Make every generated train ticket attribute editable", pushed. Local `main`, `origin/main` and the
-  checked-out `feat/fx-revamp` all point at that commit and that tree: no code is waiting on a branch tip.
-- Working tree clean apart from the two tracked `.orchestrator` notes (`inbox.md`, `registry.md`), which the orchestrator
-  rewrites; nothing in `src/` is modified.
-- History since the publish (`061f182`): Linux/macOS PR #2, palette on the native title bar, centred Print label, ghost
-  beside the printer, left column (`52b10dd`), `Printing`/`JobKind` enums, greentext, ticket-as-form (`31b50d5`),
-  stage-first shell (`b145feb`), train fields (`6115001`).
-- Tests: 205 in the lib, green on `main`.
-- No tag has been pushed, so `.github/workflows/release.yml` has never run.
-- Worktrees under `.claude/worktrees/` (all off `main` unless said):
-  - `fx-2` (`a8ecf05`) — per-family effects ported to the new top bar. Committed, builds, 203 tests green. **Not merged.**
-  - `ghost-2` (`b145feb`; `src/app.rs`, `src/main.rs`, `src/ui.rs` modified, uncommitted) — ghost beside the ticket, partial.
-  - `empty-body` (`31b50d5`; `src/app.rs`, `src/render/theme.rs` modified, uncommitted) — empty field keeps the ticket; 2 tests red.
-  - `tagline-2` (`b145feb`, untouched) — tagline rising; brief TP-25 in `.orchestrator/inbox.md`.
-  - `agent-a626cda8a697e9db5` (`666c6de`) — Linux/macOS, merged as `60292ce`, keep for reference.
-  - `agent-af3a4dfaaf948b889` (`6661bea`) — XBackBone client, 10 unit tests, not merged.
-  - **Disposable, do not merge or reuse**: `layout-a`, `layout-b`, `layout-c`, `ui-sketches`, `ui-layout`, `ui-state`,
-    `paper-form`, `drawer`, `theme-greentext`, `fx-themes`, `ghost-wander`, `tagline-rise`, `train-fields`, `state-jobs`
-    (merged into `main` or superseded by it).
-  - `%LOCALAPPDATA%\opencode\worktree\ac7702\orch-*` are stale: live gap, custom theme regions and docs are merged;
-    the ticket textures from `orch-ticket-effects` are in `src/render/theme/effects.rs`. Do not merge them again.
+## État du dépôt
+- Branche `feat/fx-revamp`, HEAD `be7099a` (lot connexion : première imprimante détectée, Label inclus, reconnexion auto). Rien n'est poussé.
+- Tests : **563 passés, 9 ignorés** (+ 33 `tronic-mcp`, 8 `tronic-print`) ; suite verte.
+- Copie QA `#241` construite sur `be7099a`, rien n'a été vu à l'écran par l'utilisateur.
+- Workers sur `opencode-go/hy4-flash-free` ; modèles locaux `bc250` éteints ; un seul build à la fois, via `.\tools\build.ps1`, `CARGO_TARGET_DIR` dédié.
 
-## What works (verified by snapshots and tests on 2026-11-08)
-- One top bar and a stage: brand, connection chip, the four modes, `cm · fit NN%`, palette chips, FX, the drawer button,
-  Print. The stage below takes the whole window; the old left column is gone.
-- Left drawer (360 pt), closed by default: theme gallery (Text), picture gallery (Image), codes/terminal extras, the
-  silly-form switches (Shuffle / Blank form / Closing line), density and copies. Its top-bar button is labelled by mode
-  ("Themes", "Pictures", "Codes", "Terminal") and "Close" once open — this is the regression in backlog item 1.
-- The ticket is the form: theme fields live in `App::theme_edits`, keyed by field id and typed on the paper
-  (`App::edit_for`); the duplicated sidebar inputs are gone. A slim bar under the ticket remains for parts with no region.
-- Printing is one explicit `Printing` state with one guard; the job type is `JobKind`; `MAX_CM`/`MAX_COPIES` live in
-  `jobs.rs` (the window stops at 5 copies). The title bar follows the palette.
-- 43 built-in themes, including `greentext` and `banner`. Train tickets expose `operator`, `train`, `price`, `class`
-  (`MAX_FIELDS = 8`), each with a writable region and a generated fallback; same text gives the same ticket (`Ctx::seed`).
-- Long tickets are scaled to fit the stage whole ("fit NN%" turns coral); the ghost stands beside the printer on a wide
-  stage; clicking a part to write on brings the ticket back to 100%.
-- Unchanged and still true: printing on real hardware (text, pictures with 4 dithers, QR/barcodes, terminal one-shot and
-  live tail, themes), auto-connect to the closest printer, battery/model/firmware (paper status is raw hex), CLI
-  `tronic-print`, MCP (stdio + HTTP), 7 palettes, Ctrl+P, drag and drop, silly forms blank to write on, `tools/qa.ps1`
-  and the French checklist in `run\QA.md`.
+### Commits récents (plus récent d'abord)
+- `be7099a` — connexion : première imprimante (DP-L13 incluse), reconnexion auto, silence en auto.
+- `58e63bc` — correctif Corners : quatre crochets orientés, test non vacue.
+- `bc8f0f9` — lot C1 : 15 polices, aperçu et ligne de repli.
+- `9548486` — lot B2 : sélecteur FRAME et presets rétrocompatibles.
+- `6a3b0b5` — lot B1 : catalogue post-render de cinq cadres.
+- `0f79ed3` — lot A : sélection des tickets simplifiée.
+- `618bcee` — documentation des quatre stickers Gemini ; `c461c0c` — les quatre stickers.
+- `314204b`, `b626db5` — handoff et test discriminatoire des correctifs de machines à états.
 
-## In flight (branches, not merged into `main`)
-1. `fx-2` — per-family effects on the new bar. Read the four snapshots in `run\sketches\fx2-*.png`, then merge.
-2. `ghost-2` — ghost anchored beside the ticket on the new shell. Partial: app state plus part of `ui.rs`. Check where
-   it stopped, finish it, snapshot it.
-3. `empty-body` — an emptied field must keep the template instead of dropping the ticket. 2 tests red: one in `src/jobs.rs`
-   (out of that branch's scope: an empty themed body must now answer `ERR nothing to print` at print time) and a `ransom`
-   case. Fix `jobs.rs`, rerun, then merge.
-4. `tagline-2` — not started; the brief is TP-25 in `.orchestrator/inbox.md`. Start it from `main` (the worktree is behind).
-Each agent has its own worktree and `CARGO_TARGET_DIR`; none may commit, push or print. Review: diff the branch, run
-`cargo test`, then merge or ask the user. Update this file when they report.
+## Les trois lots interface (29 nov.)
+### A — sélection des tickets (`0f79ed3`)
+- Favoris dédupliqués **par id** : un ticket étoilé n'apparaît qu'une fois, sous « ★ Favorites », jamais dans sa famille.
+- Familles courtes : Plain, Shops, Travel, Old world, Papers, Forms, Retro, My themes.
+- Tuile choisie : filet corail 2 pt + nom en gras 600 + `focus_selected`. 3 tests.
+- Captures lues : `run\tp204-text.png`, `-gallery.png`, `-form.png`, `-theme.png`.
 
-## Backlog, in the user's order of interest
-1. **Drawer discoverability** (the regression the user hit: he could not find how to pick a theme). The drawer button
-   follows the mode, so "Themes" becomes "Pictures" on the Image tab and "Close" when open (`src/ui.rs:886`). Make it one
-   permanent, obvious control ("Themes" / "Options") that never depends on the tab and never loses its name.
-2. **Tagline rising** (TP-25): the line under TRONIC should climb from the slit like paper, not type itself out; keep the
-   one-minute text change, no cursor.
-3. **Ghost wandering** (TP-23): beside the ticket, above the paper, changing anchor every 20-30 s and on a poke, never
-   overlapping the ticket; keep the gaze, the mood, the tap and the empty-state bubble.
-4. **Finishing the effects** (TP-24): merge `fx-2` after the three conditions above are seen on screen; per-family weather,
-   press shockwave and printing electric kept, halo never touching the controls.
-5. **Empty field keeps the ticket**: finish and merge `empty-body`.
-- **XBackBone**: gallery fed by remembered/pasted share URLs, click to download and print. The client is on
-  `worktree-agent-af3a4dfaaf948b889`; its upload half must be stripped (upload is not the goal). Listing with a token stays
-  impossible (HTML behind a session). Settings (server URL, token in Credential Manager) and gallery wiring not started.
-  Blocking calls must run on a thread. Waiting for the user's yes.
-- **Linux and macOS**: merged (`60292ce`); `ci.yml` runs ubuntu/macos/windows. Missing: a real run on both systems, and the
-  two `packaging/patches/*.diff` (fonts, custom themes dir) still unapplied.
-  **macOS was run for real on 2026-11-11** (macOS 26.7.3, Intel MacBookPro16,2, rustc 1.96.1): `cargo check/test/build`
-  green (300 lib tests), snapshots fine, the `.app` asks for Bluetooth, finds and connects to `Mini Pocket Printer_BLE`
-  (A2Y, 100 %, −61 dBm) in ~6 s. Two failures are macOS/driver-level and not fixed yet: after the display sleeps and wakes,
-  the window stops updating and the main thread stays in `IOSurfaceSharedEvent waitUntilSignaledValue` (wgpu
-  `get_current_texture`, no timeout, no error); and one run died with SIGBUS in `IGAccelRenderCommandEncoder::writePSState`
-  while `rune_fx` drew the effects (Intel driver). Both are to report upstream; turning the FX switch off is the first thing
-  to try when it happens. Two defects were fixed here: the Printers panel did not exist, and `scripts/bundle-macos.sh`
-  aborted before `codesign` on a missing `assets/logo-512.png`.
-- Rotated write boxes for `flight`, `train-old` (body) and `banner` (font), instead of the slim bar: needs a rotated region
-  from the render and a rotated input in the UI (TP-21).
-- Tray icon + global hotkey (print clipboard / screenshot): not started, needs a Windows design decision.
-- Paper status reply of `10 FF 40` is undocumented: find its format (needs the printer with and without paper) to show
-  "paper OK / empty". Do not guess it.
-- State machines still implicit from the TP-15 audit: `TerminalSession`, `Link` health, `McpEndpoint`. Batch 3 waits for a
-  quiet `app.rs`.
-- Old docs may mention the deleted `tools/make_*` scripts: the single script is now `tools/make_icons.py` (renders
-  `assets/icon.svg` with Edge headless + Pillow).
+### B — cadres imprimables (`6a3b0b5`, `9548486`)
+- Catalogue **post-render** de cinq motifs : `double`, `corners`, `perforated`, `stamp`, `lace`. Traits ≥ 3, jamais dans une zone d'écriture, hors seed (le texte ne change pas le cadre), golden intacts.
+- Sélecteur **FRAME** dans Theme settings : cinq pastilles sur deux lignes (3 puis 2), presets rétrocompatibles via `frame=`, re-clic = retrait, masqué sur Plain.
+- Test clé : `clicking_a_frame_pill_inks_the_ticket_and_clicking_it_again_clears_it`. Capture lue : `run\tp206-frame-theme.png` (et `-text.png` après build release, tampon `#235`). Le cadre appliqué n'est prouvé que par test headless.
 
-## Before starting any item
-1. `git worktree list` and `git branch -a`: the work may already exist (see "Disposable" above).
-2. Read the domain note in `.opencode/domains/`.
-3. Write the brief with GOAL / SCOPE / ACCEPTANCE / PROOF / STOP.
-4. One item per domain at a time.
+### C1 — polices (`bc8f0f9`)
+- 15 polices au lieu de 5, noms clairs ; ids et présélections inchangés (Sans par défaut).
+- Aperçu « Aa » par le **même résolveur fontdue** que le rendu ; ligne « Rendered with: <face> » avec `(fallback)` quand la face d'origine manque.
+- Capture lue : `run\tp207-text.png` — 15 pastilles sur 8 lignes, carte Theme settings plus haute, aucun chevauchement vu à cette taille de fenêtre.
 
-## Working with OpenCode and free models
-- OpenCode reads `AGENTS.md` automatically; `CLAUDE.md` just imports it. `opencode.json` (untracked, local to this machine)
-  sets the default model and is git-ignored.
-- Give each agent: its own worktree, its own `CARGO_TARGET_DIR`, a short brief with the exact files, tests to run, and the
-  hard rules. Good tasks for cheaper models: theme drawing (`render/theme/*.rs`, tests, sheets), docs, small bugs. Keep UI
-  layout work (`ui.rs`) with one agent at a time and review its snapshots.
-- Hard rules for every agent: no printing on the real printer without asking, no commit/push without asking, no secrets in
-  files.
+## Suite (29 nov.) — Corners et diagnostic connexion
+- `58e63bc` — `FrameId::Corners` (`src/render/frame.rs`) dessine quatre crochets `┌ ┐ └ ┘` au lieu de quatre `┌` ; test d'orientation non vacue, revue sans must-fix, 556 tests verts. Démo 1:1 lue : `run\_frames-demo.png` + deux zooms. Réserves non corrigées : marge 2 pt, cadre posé après rotation/masquage, pas de régions d'exclusion pour les thèmes SVG.
+- TP-209a (lecture seule) — la bulle « The printer ghosted me. Again. » n'est **pas** une déconnexion BLE mais un `Event::Error` « not found » de `pick_target` en auto-connexion Pocket-only (`ble.rs:297-299`, `ble.rs:1068-1087`) : un Label seul est détecté puis refusé. Question tranchée depuis : oui, autoriser l'auto-connexion au Label (voir ci-dessous).
+
+### Lot connexion (`be7099a`)
+- Décision utilisateur du 29 nov. : au démarrage, auto-connexion à la **première imprimante détectée, étiqueteuse DP-L13 comprise**. Cela **remplace** la règle TP-194 / `3f7fe3c` « jamais de Label auto-connecté ».
+- Reconnexion automatique après une déconnexion subie ; un **choix explicite** devient la cible de reconnexion ; **Disconnect** arrête la reconnexion jusqu'à **Connect**.
+- Si aucune connexion n'est possible, on reste **offline en silence** : plus de bulle « The printer ghosted me. Again. » en auto.
+- Garde d'impression Label intacte (`on_a_label_printer` / `send_job`) ; le gros correctif BLE de `3f7fe3c` (lien vidé avant `Disconnected`, `min_by` pour le Pocket le plus fort) reste inchangé pour l'impression.
+- 7 tests, revue sans bloquant après renforcement de 2 tests non vacuous. QA d'abord bloquée par `tronic-mcp.exe` (PID 77624, Antigravity) qui verrouillait `target\mine\release\tronic-mcp.exe` ; arrêt autorisé par l'utilisateur, puis `qa.ps1` exit 0 → `#241`.
+
+## Revues et QA
+- Les trois lots ont été relus par agents sur captures PNG ; aucun clic utilisateur, aucun déplacement de fenêtre, aucune impression physique.
+- `run\QA.md` contient les listes à regarder : favoris uniques et tuile choisie, FRAME et ses allers-retours, 15 polices avec aperçu et ligne de repli.
+
+## Ce qui marche (snapshots et tests)
+- Barre haute : marque + sélecteur d'appareil. Galerie repliable à gauche (rail 64 pt, quatre tuiles + caret, panneau 340 pt). Colonne droite : trois cartes repliables Theme / Print / App settings, une seule ouverte.
+- Aperçu = papier : boîte de saisie coupée comme le ticket (`src/ui/write.rs`, `box_text_size` / `write_box`) ; 22 pt pour un corps thématé, `(h * 0.62).clamp(15, 26)` pour les champs.
+- Connexion : lampe bleue, Print grisé en `dim_soft()`, contrôles sombres à `control_border()`. Auto-connexion à la première imprimante détectée (Label inclus) ; reconnexion après déconnexion subie ; Disconnect l'arrête jusqu'à Connect ; silence si aucune connexion.
+- Le ticket est le formulaire : champs dans `App::theme_edits` tapés sur le papier (`App::edit_for`), pas de champs latéraux dupliqués. Une impression = un état `Printing` avec garde-fou ; 5 copies max.
+- 67 thèmes intégrés, dont 22 étiquettes ; billets de train à quatre champs (`MAX_FIELDS = 8`), même texte = même ticket (`Ctx::seed`), longs billets mis à l'échelle.
+- Étiquettes 30 × 14 mm, page 240 × 112 points ; `render_svg` lit `data-fit` et descend la police (1.0 → 0.72, plancher 22). Planches : `THEME_SHEETS=dir` + `cargo test label_sheets -- --ignored` (args en tableau sous PowerShell).
+- Pictogrammes : 42 icônes monochromes, placements `{name, x, y}` ajoutés par pastilles, déplaçables (poignée 40 × 40), retirables par croix ; pas sur étiquettes / Codes / Image / feuille blanche.
+- Mode `--review` : aucun worker BLE / IPC / MCP / update, aucun écrit de réglage ou preset, bandeau clair et clic refusé honnête.
+- Inchangé : impression matérielle (texte, images à 4 dithers, QR/code-barres, terminal one-shot et live tail), battery/model/firmware (papier en hex brut), CLI `tronic-print`, MCP (stdio + HTTP), 7 palettes, Ctrl+P, drag and drop, formulaires idiots laissés vides.
+
+## Performance et structure (déjà livrées)
+- `TP_PROFILE=1` : timings par phase sur stderr ; sans variable, silence. Setup réel ~79–84 ms, premier poll ~1165 ms ; le coût est wgpu/Rune, pas notre setup.
+- Release exe 32,9 → 30,25 Mo (−8,1 %) avec `codegen-units = 1` ; `strip` retiré (2 Ko), `panic=abort` refusé. TP-192 (mutualiser les scans de polices) abandonné : ordre des polices non garanti.
+- `app.rs` et `ui/mod.rs` : tests déplacés mot pour mot dans `src/app/tests.rs` / `src/ui/tests.rs` ; lot 3 (scènes) abandonné.
+
+## Ce qui reste
+- Recherche / familles repliables dans la galerie, sélecteur papier explicite, familles personnalisables, cadre pour Plain, `focus_selected` sur les pastilles, CLI/jobs limité aux 5 anciens slugs de police.
+- Duplications cohérentes mais redondantes à trancher : `review_mode` (App + global + texte), palette (`PaletteId` + `AtomicU8` + `App.palette`), garde Label dans `jobs.rs`.
+- BLE : aucune vérification matérielle ; en auto, plus de bulle « Printer not found » quand rien n'est joignable (silence) ; fin de lecteur pendant un print détectée avec délai.
+- Impression physique, glisser réel de la fenêtre (`e6fcd25`), clic de l'utilisateur, deux imprimantes connectées, ressenti au démarrage : **non vérifiés**.
+- Hover / pressed sur ~19 boutons custom ; corrections de scène en attente d'accord (taille de l'imprimante, aurora FX).
+- `DESIGN.md` dit LABEL 11 pt alors que le Rune épinglé fait 12 pt ; `no_hex_literals_are_left_in_the_views` ne couvre pas `src/ui/ghost.rs`.
+- Preset enregistré depuis les réglages courants : décidé, pas construit ; `startup_chooser()` ouvre encore le tiroir au premier lancement.
+- Avertissements dead-code restants : `contrast`, `invert`, `NAME`, `sort_printers`.
+
+## Règles de travail
+- Avant un point : `git worktree list` / `git branch -a`, lire `.opencode/domains/`, écrire un brief GOAL / SCOPE / ACCEPTANCE / PROOF / STOP, un point par domaine.
+- Un worktree et un `CARGO_TARGET_DIR` par agent, fichiers exacts, un seul build à la fois. `opencode.json` (local, git-ignoré) fixe le modèle par défaut.
+- Interdit : impression sur le vrai printer sans demande, commit/push sans demande, `git reset` / `checkout` / `restore` / `stash` / `clean` par un worker, secrets dans les fichiers.

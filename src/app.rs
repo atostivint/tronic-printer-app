@@ -14,7 +14,7 @@ use crate::gallery::{self, Gallery};
 use crate::ipc::IpcMsg;
 use crate::jobs::{clamp_copies, MAX_CM};
 use crate::protocol::{self, Bitmap, Density};
-use crate::render::{self, CodeOpts, FontChoice, PictureOpts, Source, TextOpts, Theme};
+use crate::render::{self, Align, CodeOpts, FontChoice, FrameId, PictureOpts, Source, TextOpts, Theme};
 use crate::settings;
 use crate::term::{self, Term};
 use crate::update::Update;
@@ -34,6 +34,40 @@ pub struct ThumbDrag {
 
 /// The preview image can't be taller than this many dots (Rune's limit is 8192 pixels).
 const MAX_PREVIEW_ROWS: usize = 8000;
+/// A clipboard picture is untrusted: a tiny PNG can decode into a giant image. Shrink anything past
+/// this side before keeping it — the paper is 384 dots wide, so this is already a generous cap.
+const MAX_PASTE_DIM: u32 = 8192;
+
+/// Footer line in `--review` mode. The window is safe to click, but nothing can reach a printer.
+pub const REVIEW_STATUS: &str = "REVIEW MODE — printing disabled";
+
+/// Size of a pictogram, in dots (40 dots is about 5 mm on the 203 dpi head).
+const ICON_DOTS: u32 = 40;
+/// Where a newly picked pictogram lands: just inside the paper's top-left corner, in dots.
+const ICON_DEFAULT_X: i32 = 24;
+const ICON_DEFAULT_Y: i32 = 24;
+
+/// One pictogram pinned to a pocket ticket. `x` and `y` are paper dots from the ticket's top-left
+/// and mark the icon's top-left corner. The user may drop one right over printed ink on purpose;
+/// the app only keeps the box inside the paper (see [`App::move_icon`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconPlacement {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// One pictogram being dragged on the preview. Rune's `Drag.dx/dy` is the pointer's *total*
+/// travel since the press, not the per-frame step, so the placement's start is kept and every
+/// move sets an absolute position from it instead of adding the travel again and again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IconDrag {
+    pub index: usize,
+    pub x0: i32,
+    pub y0: i32,
+    pub dx0: f32,
+    pub dy0: f32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -65,6 +99,14 @@ pub enum DrawerSpace {
     #[default]
     Themes,
     Print,
+}
+
+/// Which section of the right drawer is open, if any. One at a time: opening another closes it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RightSection {
+    Theme,
+    Print,
+    App,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +151,8 @@ impl Printing {
 
 pub struct App {
     // Infrastructure.
+    /// `--review`: the UI runs with no Bluetooth, IPC or update worker, and every `Cmd` is refused.
+    pub review_mode: bool,
     pub cmd: Option<UnboundedSender<Cmd>>,
     pub events: Option<Receiver<Event>>,
     pub images: Option<ImageCache>,
@@ -191,12 +235,16 @@ pub struct App {
     pub preferred: Option<String>,
     /// The kind of the picked printer, so a print can be refused before it is built.
     pub preferred_kind: Option<protocol::Kind>,
-    /// Connect to the chosen printer by itself, and try again whenever that link drops. It never
-    /// picks a printer on its own: without a choice there is nothing to connect to.
+    /// Connect by itself on startup and try again whenever the link drops. With no remembered
+    /// target the worker picks the first printer of its scan; once one has come up its name is
+    /// remembered and the retries go back to that same head.
     pub auto_connect: bool,
     /// The user pressed Disconnect: stay off until they press Connect.
     pub user_disconnected: bool,
     pub last_attempt: Option<Instant>,
+    /// The last Connect came from the ticker, not from the user. "Not found" is normal when a
+    /// printer is off: such an attempt stays Offline quietly, without the ghost's error bubble.
+    pub auto_attempt: bool,
     pub status: String,
     pub error: Option<String>,
     /// The life of the current (or last) print.
@@ -206,7 +254,12 @@ pub struct App {
     /// The drawer on the left (theme or picture gallery, the mode's extras, density and copies).
     /// Closed by default: the window is the printer and its ticket.
     pub drawer_open: bool,
-    /// Which of the drawer's three spaces it shows while open. The selector at the drawer's top
+    /// The printers panel folded under the scene (footer), closed by default.
+    pub printers_open: bool,
+    /// The image settings "More" fold, closed by default.
+    pub image_more_open: bool,
+    /// Which section of the right drawer is open, if any (one at a time).
+    pub right_open: Option<RightSection>,    /// Which of the drawer's three spaces it shows while open. The selector at the drawer's top
     /// changes it; the content below follows this and never the mode alone.
     pub drawer_space: DrawerSpace,
     pub density: usize,
@@ -219,9 +272,24 @@ pub struct App {
     pub text_opts: TextOpts,
     /// How the text is dressed, and the little form that theme asks for.
     pub theme: Theme,
+    /// The ornament drawn on the finished ticket, after the theme. `None` means no frame: the
+    /// reserved `_frame` field is then absent, so old presets and golden tickets keep their ink.
+    pub frame: Option<FrameId>,
+    /// The name of the last pictogram picked, from [`crate::render::svg::ICONS`]. The UI highlights
+    /// its chip with this; the ink itself comes from [`App::placements`], which may hold several.
+    pub icon: String,
+    /// Every pictogram drawn on the pocket ticket, in the order they were picked. Each is ORed
+    /// where it sits, so several can overlap. Labels and blank sheets receive none of them.
+    pub placements: Vec<IconPlacement>,
+    /// The pictogram currently being dragged, with the position and pointer travel it started
+    /// from. `None` when no drag is active.
+    pub icon_drag: Option<IconDrag>,
     /// What is written in the form's boxes, by field key. Keyed, not positional: a theme reloaded
     /// under the form cannot move a value into another field's box.
     pub theme_edits: BTreeMap<&'static str, TextEdit>,
+    /// The body the user left on each theme, keyed by `theme.id()`: a theme keeps what was written
+    /// on it, so a Receipt's item list can never ride into a Wanted poster.
+    pub theme_bodies: BTreeMap<&'static str, String>,
     /// The part of the ticket being written on in the preview (a field's key, or `body`).
     /// `&'static str` like the keys of `Field`: a key that no theme has any more cannot be stored.
     pub editing: Option<&'static str>,
@@ -241,6 +309,9 @@ pub struct App {
     pub print_label_once: bool,
     /// Small pictures of every theme, for the Text tab's gallery.
     pub theme_thumbs: std::collections::HashMap<Theme, Image>,
+    /// Small pictures of the vendored pictograms, for the Text tab's settings card. Keyed by the
+    /// name in [`crate::render::svg::ICONS`], the same key [`App::set_icon`] takes.
+    pub icon_thumbs: BTreeMap<&'static str, Image>,
     /// Themes whose example would not draw: no picture, and no use trying again every frame.
     pub theme_bad: std::collections::HashSet<Theme>,
     /// What the last read of the themes folder gave (how many, and which files were refused).
@@ -250,6 +321,12 @@ pub struct App {
     pub theme_checked: Option<Instant>,
     /// Ids of the starred themes, kept between runs.
     pub fav_themes: Vec<String>,
+    /// Named tickets, loaded at startup and written back whenever one is saved or removed.
+    pub presets: Vec<settings::TicketPreset>,
+    /// The name typed in the Presets box of the right column, passed to `save_preset` on Save.
+    pub preset_name: TextEdit,
+    /// Test seam: write presets here instead of the config folder. `None` in the running app.
+    pub preset_file: Option<PathBuf>,
     pub source: Option<Source>,
     /// The scaled picture for (picture id, rotation, flip, crop), kept between slider moves.
     pub prepared: Option<(u64, u8, bool, Option<render::Crop>, render::Prepared)>,
@@ -261,6 +338,10 @@ pub struct App {
     pub code_opts: CodeOpts,
     pub term: Term,
     pub gallery: Gallery,
+    /// How many gallery thumbnails to make, kept between runs (`gallery_limit`).
+    pub gallery_limit: usize,
+    /// Whether the gallery groups by day and month, kept between runs (`group_by_date`).
+    pub group_by_date: bool,
     /// A gallery picture is being dragged; the compositor feeds in where the pointer is.
     pub drag: Option<ThumbDrag>,
     pub pointer: Option<(f32, f32)>,
@@ -279,7 +360,13 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
+        // The gallery's two settings live here as well as in `settings.txt`, so a snapshot (which
+        // skips the normal settings load in `main`) still gets the same starting gallery.
+        let saved = settings::load();
+        let gallery_limit = saved.gallery_limit;
+        let group_by_date = saved.group_by_date;
         App {
+            review_mode: false,
             cmd: None,
             events: None,
             images: None,
@@ -326,11 +413,15 @@ impl Default for App {
             auto_connect: true,
             user_disconnected: false,
             last_attempt: None,
+            auto_attempt: false,
             status: "Not connected".into(),
             error: None,
             printing: Printing::Idle,
             mode: Mode::Text,
             drawer_open: false,
+            printers_open: false,
+            image_more_open: false,
+            right_open: Some(RightSection::Theme),
             drawer_space: DrawerSpace::default(),
             density: 1,
             copies: 1,
@@ -338,7 +429,12 @@ impl Default for App {
             text: TextEdit::new(""),
             text_opts: TextOpts::default(),
             theme: Theme::Plain,
+            frame: None,
+            icon: String::new(),
+            placements: Vec::new(),
+            icon_drag: None,
             theme_edits: BTreeMap::new(),
+            theme_bodies: BTreeMap::new(),
             editing: None,
             edit_room: None,
             regions: Vec::new(),
@@ -347,11 +443,15 @@ impl Default for App {
             mcp_port: TextEdit::new(&crate::mcp_setup::http_port().to_string()),
             print_label_once: false,
             theme_thumbs: Default::default(),
+            icon_thumbs: Default::default(),
             theme_bad: Default::default(),
             theme_report: Default::default(),
             theme_sig: 0,
             theme_checked: None,
             fav_themes: Vec::new(),
+            presets: settings::load_presets(),
+            preset_name: TextEdit::new(""),
+            preset_file: None,
             source: None,
             prepared: None,
             label_prepared: None,
@@ -359,7 +459,9 @@ impl Default for App {
             code_text: TextEdit::new(""),
             code_opts: CodeOpts::default(),
             term: Term::default(),
-            gallery: Gallery::default(),
+            gallery: Gallery { limit: gallery_limit, group_by_date, ..Gallery::default() },
+            gallery_limit,
+            group_by_date,
             drag: None,
             pointer: None,
             over_stage: false,
@@ -414,6 +516,45 @@ const FRAME_DRAG: Duration = Duration::from_millis(8);
 /// three seconds, so at 30 its own steps still read as jumps; at 60 it reads as floating.
 const FRAME_MOVE: Duration = Duration::from_millis(16);
 
+// ---- named ticket presets: the saved labels back to the types the renderer uses ---------------
+
+fn preset_font(label: &str) -> FontChoice {
+    match label {
+        "Bold" => FontChoice::Bold,
+        "Mono" => FontChoice::Mono,
+        "Serif" => FontChoice::Serif,
+        "Script" => FontChoice::Script,
+        "Old English" => FontChoice::OldEnglish,
+        "Stencil" => FontChoice::Stencil,
+        "Impact" => FontChoice::Impact,
+        "Playbill" => FontChoice::Playbill,
+        "Typewriter" => FontChoice::Typewriter,
+        "Chancery" => FontChoice::Chancery,
+        "Papyrus" => FontChoice::Papyrus,
+        "OCR" => FontChoice::Ocr,
+        "Marker" => FontChoice::Marker,
+        "Symbols" => FontChoice::Symbols,
+        _ => FontChoice::Sans,
+    }
+}
+
+fn preset_align(label: &str) -> Align {
+    match label {
+        "Center" => Align::Center,
+        "Right" => Align::Right,
+        _ => Align::Left,
+    }
+}
+
+fn preset_mode(label: &str) -> Mode {
+    match label {
+        "Image" => Mode::Image,
+        "Codes" => Mode::Codes,
+        "Terminal" => Mode::Terminal,
+        _ => Mode::Text,
+    }
+}
+
 impl App {
     /// Ask for the preview to be rebuilt before the next frame.
     pub fn touch(&mut self) {
@@ -427,6 +568,23 @@ impl App {
         self.touch();
     }
 
+    /// Open or close the printers panel folded under the scene, and ask for the redraw.
+    pub fn toggle_printers(&mut self) {
+        self.printers_open = !self.printers_open;
+        self.touch();
+    }
+
+    /// Open or close the image settings "More" fold, and ask for the redraw.
+    pub fn toggle_image_more(&mut self) {
+        self.image_more_open = !self.image_more_open;
+        self.touch();
+    }
+
+    /// Open or close one section of the right drawer: opening another closes the current one.
+    pub fn toggle_right(&mut self, section: RightSection) {
+        self.right_open = if self.right_open == Some(section) { None } else { Some(section) };
+        self.touch();
+    }
     /// Put the drawer away (Escape, and the "×" in its header), and ask for the redraw.
     pub fn close_drawer(&mut self) {
         self.drawer_open = false;
@@ -469,7 +627,7 @@ impl App {
                     // on, not a ticket.
                     return Ok(self.blank_sheet());
                 }
-                render::themed(self.theme, &body, &self.theme_fields(), self.text_opts)
+                Ok(self.with_icon(render::themed(self.theme, &body, &self.theme_fields(), self.text_opts)?))
             }
             // The other tabs have nothing to draw either: a blank sheet keeps paper on the stage
             // (and the ghost round it) instead of an empty hole. `can_print` and `print` refuse
@@ -479,7 +637,9 @@ impl App {
                     if self.on_a_label_printer() {
                         Ok(render::label_picture(src, self.pic_opts))
                     } else {
-                        Ok(render::picture(src, self.pic_opts))
+                        // A pocket picture is a ticket too: the same free pictogram placements
+                        // belong on it (the label head has no room for them).
+                        Ok(self.with_icon(render::picture(src, self.pic_opts)))
                     }
                 }
                 None => Ok(self.blank_sheet()),
@@ -503,6 +663,32 @@ impl App {
         }
     }
 
+    /// OR every pinned pictogram onto a pocket ticket or picture where the user put it. A placement
+    /// may cover printed ink — that is the point of a free placement — so no row is added and the
+    /// ticket keeps its height. A box that would fall off a short ticket is clamped onto it, never
+    /// silently dropped: a one-line Plain body is shorter than `ICON_DEFAULT_Y + ICON_DOTS`.
+    /// Labels, Codes, Terminal and the empty tabs' blank sheets take no pictogram.
+    fn with_icon(&self, ticket: Bitmap) -> Bitmap {
+        if !matches!(self.mode, Mode::Text | Mode::Image) || self.on_a_label_printer() || self.shows_blank_sheet() {
+            return ticket;
+        }
+        // No paper to draw onto. Otherwise a placement is clamped in, not skipped.
+        if ticket.width == 0 || ticket.height == 0 {
+            return ticket;
+        }
+        let mut ticket = ticket;
+        for p in &self.placements {
+            // A stale name (from an older build) is ignored, not fatal.
+            let Ok(icon) = render::svg::icon_bitmap(&p.name, ICON_DOTS) else {
+                continue;
+            };
+            let x = p.x.clamp(0, ticket.width.saturating_sub(ICON_DOTS as usize) as i32);
+            let y = p.y.min(ticket.height.saturating_sub(ICON_DOTS as usize) as i32);
+            render::draw::or_at(&mut ticket, &icon, x, y);
+        }
+        ticket
+    }
+
     /// The height of the blank sheet every tab shows when it has nothing to compose: three lines
     /// of the text settings, so the empty tabs all hand the stage paper of the same size.
     fn blank_sheet(&self) -> Bitmap {
@@ -515,13 +701,101 @@ impl App {
         let mut out: render::Fields =
             self.theme.fields().iter().map(|f| (f.key.to_string(), self.theme_edits.get(f.key).map_or_else(String::new, |e| e.display().0.to_string()))).collect();
         // Settings of the app, not text on the ticket (see `Ctx`).
+        // Placements replaced the `_icon*` slot fields; the slots stay as a renderer capability only.
         if self.theme.shuffles() {
             out.insert("_shuffle".into(), self.form_shuffle.to_string());
         }
         if self.theme.is_form() {
             out.insert("_closing".into(), if self.closing_line { "on" } else { "off" }.into());
         }
+        if let Some(id) = self.frame {
+            out.insert("_frame".into(), id.id().into());
+        }
         out
+    }
+
+    /// Pick a frame, or clear it when the same one is picked again. Pressing the chosen pill a
+    /// second time is the "none" choice: five pills, no sixth chip to find room for in the card.
+    pub fn set_frame(&mut self, id: FrameId) {
+        self.frame = if self.frame == Some(id) { None } else { Some(id) };
+        self.touch();
+    }
+
+    /// Set the name highlighted on the pictogram chip. The ink comes from [`App::add_icon`]; this
+    /// only tracks which pictogram was picked last so the UI can keep its border on it.
+    pub fn set_icon(&mut self, name: &str) {
+        self.icon = name.to_string();
+        self.touch();
+    }
+
+    /// Pin a new pictogram onto the pocket ticket. A name outside [`render::svg::ICONS`] is ignored
+    /// outright. There is no cap: every pick adds another placement, even over existing ink.
+    pub fn add_icon(&mut self, name: &str) {
+        if !render::svg::ICONS.iter().any(|(n, _)| *n == name) {
+            return;
+        }
+        self.placements.push(IconPlacement { name: name.to_string(), x: ICON_DEFAULT_X, y: ICON_DEFAULT_Y });
+        self.icon = name.to_string();
+        self.touch();
+    }
+
+    /// Unpin the pictogram at `index`. Other placements keep their spots and order. The highlighted
+    /// pictogram (`icon`) follows the remaining placements, so it is never left pointing at one
+    /// that was just removed: it names the first survivor, or nothing when none remain.
+    pub fn remove_icon(&mut self, index: usize) {
+        if index < self.placements.len() {
+            self.placements.remove(index);
+            self.icon = self.placements.first().map(|p| p.name.clone()).unwrap_or_default();
+        }
+        self.touch();
+    }
+
+    /// Drag a placement by (`dx`, `dy`) dots. The x box stays on the 384-dot paper; y only has to
+    /// stay positive — a ticket's height is known after composition, so [`App::with_icon`] clamps
+    /// the box onto a short sheet (this is only a safety net for that case).
+    pub fn move_icon(&mut self, index: usize, dx: i32, dy: i32) {
+        if let Some(p) = self.placements.get_mut(index) {
+            let max_x = protocol::WIDTH_DOTS as i32 - ICON_DOTS as i32;
+            p.x = (p.x + dx).clamp(0, max_x);
+            p.y = (p.y + dy).max(0);
+        }
+        self.touch();
+    }
+
+    /// Start dragging the placement at `index`. `dx0`/`dy0` are the pointer's travel at the press
+    /// (normally zero, but given by the view so no hidden state is read). Keeping both the start
+    /// position and the start travel lets every later move set an absolute position.
+    pub fn begin_icon_drag(&mut self, index: usize, dx0: f32, dy0: f32) {
+        self.icon_drag = self.placements.get(index).map(|p| IconDrag {
+            index,
+            x0: p.x,
+            y0: p.y,
+            dx0,
+            dy0,
+        });
+    }
+
+    /// Put the dragged placement where the pointer now says. `dx`/`dy` are the pointer's *total*
+    /// travel since the press and `fit` turns window points into paper dots, so adding them to the
+    /// recorded start keeps the icon under the pointer instead of letting it run away. Clamped
+    /// exactly as [`App::move_icon`] clamps.
+    pub fn drag_icon_to(&mut self, dx: f32, dy: f32, fit: f32) {
+        let Some(drag) = self.icon_drag else { return };
+        // A collapsed stage has no usable scale; ignore the move rather than divide by zero.
+        if fit <= 0.0 {
+            return;
+        }
+        let Some(p) = self.placements.get_mut(drag.index) else { return };
+        let max_x = protocol::WIDTH_DOTS as i32 - ICON_DOTS as i32;
+        p.x = (drag.x0 + ((dx - drag.dx0) / fit) as i32).clamp(0, max_x);
+        p.y = (drag.y0 + ((dy - drag.dy0) / fit) as i32).max(0);
+        self.touch();
+    }
+
+    /// The pointer was released or the gesture was cancelled: forget the drag, so later moves do
+    /// nothing until a new press begins one.
+    pub fn end_icon_drag(&mut self) {
+        self.icon_drag = None;
     }
 
     /// The box a part of the form is written in. Boxes are made when first written on: a theme
@@ -544,20 +818,189 @@ impl App {
         self.touch();
     }
 
-    /// Pick a theme. An empty box, or one still holding another theme's example, gets this theme's
-    /// example so the preview shows it at once; text you typed is kept.
+    /// Pick a theme. Each theme keeps the body that was written on it: nothing typed on one
+    /// theme ever rides along into another. A theme never written on shows its own example, so
+    /// the Receipt's item list cannot land on a Wanted poster. Plain is the exception: its body
+    /// is always empty so plain tickets show the user's own text.
     pub fn set_theme(&mut self, theme: Theme) {
+        let body = self.text.display().0.to_string();
+        if !body.trim().is_empty() {
+            // What was left on the theme we are leaving stays there, keyed by its id. An emptied
+            // box leaves nothing behind: the next visit starts from the example again.
+            self.theme_bodies.insert(self.theme.id(), body);
+        }
         self.theme = theme;
         self.editing = None;
         self.edit_room = None;
         self.form_shuffle = 0;
         self.theme_edits.clear();
-        // Text that is empty, or still some theme's example, was never written by the user: the
-        // new theme gets its own example instead.
-        let current = self.text.display().0.to_string();
-        if current.trim().is_empty() || Theme::all().iter().any(|t| t.sample() == current) {
-            self.text = TextEdit::new(if theme == Theme::Plain { "" } else { theme.sample() });
+        self.text = TextEdit::new(self.theme_bodies.get(theme.id()).cloned().unwrap_or_else(|| if theme == Theme::Plain { String::new() } else { theme.sample().to_string() }));
+        self.touch();
+    }
+
+    /// Clear everything written on this ticket: close any open box, drop the form's values and
+    /// the body left on this theme, and show the theme's example again.
+    pub fn reset_writing(&mut self) {
+        self.editing = None;
+        self.edit_room = None;
+        self.theme_edits.clear();
+        self.theme_bodies.remove(self.theme.id());
+        self.text = TextEdit::new(self.theme.sample());
+        self.touch();
+    }
+
+    // ---- named ticket presets ----------------------------------------------------------------
+    //
+    // Different from `render::presets`: those are static sets of filler words a theme draws for
+    // fields the user left empty, picked from the ticket's seed. These are whole tickets the user
+    // named, kept on disk and put back exactly as they were.
+
+    fn persist_presets(&self) {
+        if self.review_mode {
+            return;
         }
+        match &self.preset_file {
+            Some(path) => settings::save_presets_to(path, &self.presets),
+            None => settings::save_presets(&self.presets),
+        }
+    }
+
+    fn preset_error(&mut self, message: impl Into<String>) {
+        self.error = Some(message.into());
+        self.touch();
+    }
+
+    fn preset_index(&self, name: &str) -> Option<usize> {
+        self.presets.iter().position(|p| p.name == name)
+    }
+
+    /// The named tickets, in the order they were saved (oldest first).
+    pub fn presets(&self) -> &[settings::TicketPreset] {
+        &self.presets
+    }
+
+    /// Save the current ticket under `name`: theme, body, form values, text settings, print
+    /// settings and pictogram placements. An existing name is replaced; at the cap the oldest
+    /// preset goes. A bad name is reported in `error` and changes nothing.
+    pub fn save_preset(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.preset_error("Give the preset a name first.");
+            return;
+        }
+        if name.chars().count() > 48 || name.chars().any(char::is_control) {
+            self.preset_error("That preset name is too long or has a control character.");
+            return;
+        }
+        self.error = None;
+        let preset = settings::TicketPreset {
+            name: name.to_string(),
+            theme: self.theme.id().to_string(),
+            body: self.text.display().0.to_string(),
+            fields: self
+                .theme_edits
+                .iter()
+                .filter(|(_, edit)| !edit.display().0.is_empty())
+                .map(|(key, edit)| ((*key).to_string(), edit.display().0.to_string()))
+                .collect(),
+            px: self.text_opts.px.to_bits(),
+            line_gap: self.text_opts.line_gap.to_bits(),
+            margin_y: self.text_opts.margin_y.to_bits(),
+            margin_x: self.text_opts.margin_x.to_bits(),
+            font: self.text_opts.font.label().to_string(),
+            frame: self.frame.map(|id| id.id().to_string()).unwrap_or_default(),
+            align: match self.text_opts.align {
+                Align::Left => "Left",
+                Align::Center => "Center",
+                Align::Right => "Right",
+            }
+            .to_string(),
+            invert: self.text_opts.invert,
+            break_anywhere: self.text_opts.break_anywhere,
+            density: self.density,
+            copies: self.copies,
+            space_after: self.space_after,
+            mode: self.mode.label().to_string(),
+            placements: self
+                .placements
+                .iter()
+                .map(|p| settings::PresetIcon { name: p.name.clone(), x: p.x, y: p.y })
+                .collect(),
+            form_shuffle: self.form_shuffle,
+            closing_line: self.closing_line,
+        };
+        match self.preset_index(name) {
+            Some(i) => self.presets[i] = preset,
+            None if self.presets.len() >= settings::MAX_PRESETS => {
+                self.presets.remove(0);
+                self.presets.push(preset);
+            }
+            None => self.presets.push(preset),
+        }
+        self.persist_presets();
+        self.touch();
+    }
+
+    /// Put a saved ticket back and rebuild the composed bitmap. Unknown names are reported in
+    /// `error` and leave the current ticket alone. Field keys are matched against the theme being
+    /// restored, so a value saved for one theme can never land in another one's box.
+    pub fn apply_preset(&mut self, name: &str) {
+        let Some(i) = self.preset_index(name) else {
+            self.preset_error(format!("No preset called “{name}”."));
+            return;
+        };
+        let preset = self.presets[i].clone();
+        let theme = Theme::from_id(&preset.theme).unwrap_or(Theme::Plain);
+        let fields: Vec<(&'static str, TextEdit)> = preset
+            .fields
+            .iter()
+            .filter_map(|(key, value)| theme.fields().iter().find(|f| f.key == key).map(|f| (f.key, TextEdit::new(value))))
+            .collect();
+        self.error = None;
+        self.theme = theme;
+        self.text = TextEdit::new(&preset.body);
+        self.theme_bodies.insert(self.theme.id(), preset.body.clone());
+        self.theme_edits = fields.into_iter().collect();
+        self.text_opts.px = f32::from_bits(preset.px);
+        self.text_opts.line_gap = f32::from_bits(preset.line_gap);
+        self.text_opts.margin_y = f32::from_bits(preset.margin_y);
+        self.text_opts.margin_x = f32::from_bits(preset.margin_x);
+        self.text_opts.font = preset_font(&preset.font);
+        // An older preset has an empty value: `parse` gives no frame, as for any reserved field.
+        self.frame = FrameId::parse(&preset.frame);
+        self.text_opts.align = preset_align(&preset.align);
+        self.text_opts.invert = preset.invert;
+        self.text_opts.break_anywhere = preset.break_anywhere;
+        self.density = preset.density;
+        self.copies = preset.copies;
+        self.space_after = preset.space_after.min(render::MAX_SPACE_MM);
+        self.mode = preset_mode(&preset.mode);
+        self.placements = preset
+            .placements
+            .iter()
+            .map(|icon| IconPlacement { name: icon.name.clone(), x: icon.x, y: icon.y })
+            .collect();
+        self.icon = self.placements.last().map(|p| p.name.clone()).unwrap_or_default();
+        self.form_shuffle = preset.form_shuffle;
+        self.closing_line = preset.closing_line;
+        // A ticket put back from a name is a fresh ticket: no box left open over its ink.
+        self.editing = None;
+        self.edit_room = None;
+        self.icon_drag = None;
+        self.refresh();
+        self.touch();
+    }
+
+    /// Forget one named ticket. Other presets keep their names and their order. An unknown name
+    /// is reported in `error` and changes nothing.
+    pub fn delete_preset(&mut self, name: &str) {
+        let Some(i) = self.preset_index(name) else {
+            self.preset_error(format!("No preset called “{name}”."));
+            return;
+        };
+        self.presets.remove(i);
+        self.error = None;
+        self.persist_presets();
         self.touch();
     }
 
@@ -601,7 +1044,9 @@ impl App {
             self.prepared = Some((id, rotate, flip, crop, render::prepare_with(src, rotate, flip, crop)));
         }
         let Some((_, _, _, _, prepared)) = &self.prepared else { return Err("Choose a picture.".into()) };
-        Ok(render::tone(prepared, self.pic_opts))
+        // `refresh` reads this bitmap (and so does `print`) while `compose` builds its own from
+        // `render::picture`: both must carry the pictograms or the preview and the paper disagree.
+        Ok(self.with_icon(render::tone(prepared, self.pic_opts)))
     }
 
     /// Rebuild the composed bitmap and its preview picture.
@@ -630,7 +1075,9 @@ impl App {
             }
             if let Ok((bitmap, regions)) = render::themed_mapped(self.theme, &self.text.display().0, &fields, self.text_opts) {
                 self.regions = regions;
-                shown_form = Some(bitmap);
+                // The preview and the print read this bitmap, not `compose`, so the pictogram
+                // belongs here too — on a row below the drawing, never over its ink.
+                shown_form = Some(self.with_icon(bitmap));
             }
         } else if !(self.mode == Mode::Codes && self.editing == Some("_code")) {
             // Leaving the Text tab ends any form writing; the Codes sheet is the exception: its
@@ -809,11 +1256,21 @@ impl App {
         }
     }
 
-    /// True when the printer we would print to cannot take a 384-dot job: either the user picked a
-    /// Label printer, or the link is on one (a name remembered from an older version).
+    /// The kind of the head that decides what can be printed. The pick is authoritative: `prefer`
+    /// sets it, and `Event::Connected` reconciles it with the head that actually came up. Only
+    /// without a pick does the live link's name decide — auto-connect has no pick, and a name we
+    /// cannot classify leaves the answer to the pick.
+    fn active_kind(&self) -> Option<protocol::Kind> {
+        self.preferred_kind.or_else(|| match &self.link {
+            Link::Online(name) => protocol::kind_of(name),
+            _ => None,
+        })
+    }
+
+    /// True when the active head takes 112-dot labels, not 384-dot tickets. Every guard goes
+    /// through here, so there is one answer to "is the printer we would print to a Label?".
     pub(crate) fn on_a_label_printer(&self) -> bool {
-        self.preferred_kind == Some(protocol::Kind::Label)
-            || matches!(&self.link, Link::Online(name) if protocol::kind_of(name) == Some(protocol::Kind::Label))
+        self.active_kind() == Some(protocol::Kind::Label)
     }
 
     pub fn can_print(&self) -> bool {
@@ -839,6 +1296,13 @@ impl App {
     }
 
     pub fn send(&mut self, cmd: Cmd) -> bool {
+        if self.review_mode {
+            // No worker exists in `--review`, but refuse even a hand-built Cmd here: every path
+            // to the radio (jobs, scans, connects, queries) goes through this one gate.
+            self.error = Some("Review mode: printing and Bluetooth are disabled.".into());
+            self.status = REVIEW_STATUS.into();
+            return false;
+        }
         match &self.cmd {
             Some(tx) if tx.send(cmd).is_ok() => true,
             _ => {
@@ -848,21 +1312,33 @@ impl App {
         }
     }
 
+    /// Send one Connect. Every path to the radio goes through `send`, so `--review` still refuses
+    /// it; `None` asks the worker to take the first printer of its scan.
+    fn send_connect(&mut self, wanted: Option<String>) {
+        self.error = None;
+        self.user_disconnected = false;
+        self.last_attempt = Some(Instant::now());
+        self.status = voice::connecting(self.next_seed()).into();
+        // Only show "Connecting…" when the command actually reached a worker. A refused send
+        // (notably in `--review`, where there is no worker) would otherwise leave the pill stuck.
+        if self.send(Cmd::Connect(wanted)) {
+            self.link = Link::Connecting;
+        } else {
+            self.link = Link::Offline;
+        }
+    }
+
+    /// The user pressed Connect. With no remembered target there is nothing to reconnect to: the
+    /// ticker does that first scan on its own, so say what to do instead and send nothing.
     pub fn connect(&mut self) {
-        // No pick yet: the worker would fall back to the strongest Pocket printer, which is the
-        // "Automatic" this app no longer has. Say what to do instead, and send nothing.
+        self.auto_attempt = false;
         let Some(preferred) = self.preferred.clone() else {
             self.link = Link::Offline;
             self.status = "Choose a printer".into();
             self.touch();
             return;
         };
-        self.error = None;
-        self.user_disconnected = false;
-        self.last_attempt = Some(Instant::now());
-        self.link = Link::Connecting;
-        self.status = voice::connecting(self.next_seed()).into();
-        self.send(Cmd::Connect(Some(preferred)));
+        self.send_connect(Some(preferred));
     }
 
     pub fn disconnect(&mut self) {
@@ -877,9 +1353,10 @@ impl App {
 
     /// Scan for printers without touching the current link.
     pub fn scan_printers(&mut self) {
-        self.scanning = true;
         self.status = "Looking for printers…".into();
-        self.send(Cmd::Scan);
+        // The scan flag is ours, but only a worker can clear it (on Discovered/Error). If the send
+        // is refused there is no worker to do that, so don't leave "Scanning…" up forever.
+        self.scanning = self.send(Cmd::Scan);
         self.touch();
     }
 
@@ -925,37 +1402,68 @@ impl App {
     }
 
     /// The first thing the app does without a chosen printer: open the drawer on the Printer
-    /// space and look for devices. Nothing connects on its own until the user picks one.
+    /// space and look for devices. With auto-connect on (the default) the first scan then goes
+    /// and the worker picks the printer it finds.
     pub fn startup_chooser(&mut self) {
         self.drawer_open = true;
         self.drawer_space = DrawerSpace::Printer;
         self.scan_printers();
     }
 
+    /// The only path from an App setter to `settings.txt`. In review mode the click still changes
+    /// the in-memory state the setters set just before calling here — palette, effects, switches —
+    /// so the window repaints, but nothing is written to disk. `settings.rs` repeats the guard for
+    /// callers outside `App`; this one keeps the whole review flow testable without a window.
+    fn persist(&self, f: impl FnOnce(&mut settings::Settings)) {
+        if self.review_mode {
+            return;
+        }
+        settings::update(f);
+    }
+
+    /// `error` drives both the footer line and the ghost's error banner. A bubble press clears it
+    /// (see `ui::ghost`); in review mode that must not hide the "REVIEW" banner. A genuine error
+    /// written after startup is left alone.
+    pub fn reaffirm_review_banner(&mut self) {
+        if !self.review_mode {
+            return;
+        }
+        self.status = REVIEW_STATUS.into();
+        if self.error.is_none() {
+            self.error = Some(REVIEW_STATUS.into());
+        }
+    }
+
     /// Blank paper below the ticket, in millimetres: kept between runs, like the palette.
     pub fn set_space_after(&mut self, mm: u8) {
         self.space_after = mm.min(render::MAX_SPACE_MM);
-        settings::update(|s| s.space_after = self.space_after);
+        self.persist(|s| s.space_after = self.space_after);
         self.touch();
     }
 
-    /// Called every frame: connect to the chosen printer by itself, and try again after a miss.
-    /// Returns when to look again. With nothing chosen it does nothing at all: no scan, no
-    /// fallback to a printer the user never picked.
+    /// Called every frame: start the first connection and try again after a drop or a miss.
+    /// Returns when to look again. Without a remembered target the worker picks the first printer
+    /// of its scan; once one has come up, `preferred` holds its name and every retry goes back to
+    /// that same head, until the user picks another one with `prefer`.
     pub fn tick_connection(&mut self, now: Instant) -> Option<std::time::Duration> {
         const RETRY: std::time::Duration = std::time::Duration::from_secs(12);
-        if self.preferred.is_none()
-            || !self.auto_connect
+        if !self.auto_connect
             || self.user_disconnected
             || self.link != Link::Offline
             || self.cmd.is_none()
         {
+            // Nothing to do: auto-connect off, the user pressed Disconnect, or a link is already
+            // up (connecting, online, or printing rides on an online link).
             return None;
         }
         match self.last_attempt {
             Some(t) if now.duration_since(t) < RETRY => Some(RETRY - now.duration_since(t)),
             _ => {
-                self.connect();
+                self.auto_attempt = true;
+                // No target yet: the worker takes the first printer it finds, Label included.
+                // Otherwise retry the head that came up — never silently switch device.
+                let wanted = self.preferred.clone();
+                self.send_connect(wanted);
                 // The scan takes a while; look again once it has had time to end.
                 Some(RETRY)
             }
@@ -1006,6 +1514,13 @@ impl App {
     }
 
     pub fn print(&mut self) {
+        if self.review_mode {
+            // Before `press_at` and before the bitmap is composed: a review click must leave no
+            // trace of a job, not even the button's shockwave.
+            self.error = Some("Review mode: printing is disabled.".into());
+            self.status = REVIEW_STATUS.into();
+            return;
+        }
         self.error = None;
         if self.on_a_label_printer() && self.mode != Mode::Image && !(self.mode == Mode::Text && self.theme.target() == render::Target::Label) {
             self.error = Some(voice::label_pictures_only().into());
@@ -1232,6 +1747,35 @@ impl App {
         self.touch();
     }
 
+    /// Show a picture copied to the clipboard, ready to print like one picked from the gallery.
+    /// The bytes are untrusted: a bad image only reports an error and leaves the old picture alone,
+    /// and an oversized decode is shrunk before it becomes a `Source`.
+    pub fn paste_picture(&mut self, png: &[u8]) {
+        let decoded = match image::load_from_memory(png) {
+            Ok(image) => image,
+            Err(e) => {
+                self.error = Some(format!("That is not a picture I can print: {e}"));
+                self.touch();
+                return;
+            }
+        };
+        let (w, h) = (decoded.width(), decoded.height());
+        if w == 0 || h == 0 {
+            self.error = Some("That picture is empty.".into());
+            self.touch();
+            return;
+        }
+        let picture = if w > MAX_PASTE_DIM || h > MAX_PASTE_DIM {
+            decoded.thumbnail(MAX_PASTE_DIM, MAX_PASTE_DIM)
+        } else {
+            decoded
+        };
+        self.source = Some(render::Source::from_image("Clipboard", picture));
+        self.mode = Mode::Image;
+        self.error = None;
+        self.touch();
+    }
+
     pub fn apply(&mut self, event: Event) {
         match event {
             Event::Status(s) => self.status = s,
@@ -1247,7 +1791,16 @@ impl App {
                     None => format!("Connected to {name}"),
                 };
                 self.rssi = rssi;
+                // The head that came up is the target to retry if it drops, even when the worker
+                // picked it for us. An explicit `prefer` later overwrites it.
+                self.preferred = Some(name.clone());
+                self.auto_attempt = false;
                 self.link = Link::Online(name);
+                // The head that came up is the truth: reconcile the pick with it, so a stale Label
+                // cannot make a connected Pocket refuse pocket jobs (or the other way round).
+                if let Some(kind) = kind {
+                    self.preferred_kind = Some(kind);
+                }
                 // Arriving on a label printer with a pocket theme would show a blank tag: take one
                 // of its own, unless the user already picked one (or the pick said Label already).
                 if kind == Some(protocol::Kind::Label) {
@@ -1301,8 +1854,17 @@ impl App {
                     self.link = Link::Offline;
                     self.last_attempt = Some(Instant::now());
                 }
-                self.error_at = Some(self.clock);
-                self.error = Some(e);
+                // Nobody answered an automatic scan (printer off, out of range): that is not a
+                // failure worth a bubble, just stay Offline and look again after the retry pause.
+                // Everything else — Bluetooth down, a refused pick, a failed print — stays visible.
+                let quiet_miss = self.auto_attempt && e.to_lowercase().contains("not found");
+                self.auto_attempt = false;
+                if quiet_miss {
+                    self.status = voice::offline().into();
+                } else {
+                    self.error_at = Some(self.clock);
+                    self.error = Some(e);
+                }
             }
         }
     }
@@ -1323,13 +1885,13 @@ impl App {
         // or it would keep the ones it got at startup until the next run.
         #[cfg(windows)]
         crate::chrome::repaint();
-        settings::update(|s| s.palette = id.id().to_string());
+        self.persist(|s| s.palette = id.id().to_string());
         self.touch();
     }
 
     pub fn set_effects(&mut self, on: bool) {
         self.set_effects_quiet(on);
-        settings::update(|s| s.effects = Some(on));
+        self.persist(|s| s.effects = Some(on));
     }
 
     /// The part of `set_effects` that does not touch the settings file, so the redraw contract can
@@ -1346,7 +1908,7 @@ impl App {
         match typed.parse::<u16>() {
             Ok(port) if port >= 1024 => {
                 crate::mcp_setup::set_http_port(port);
-                settings::update(|s| s.port = Some(port));
+                self.persist(|s| s.port = Some(port));
                 crate::mcp_http::rebind();
                 self.status = format!("MCP endpoint moved to port {port}");
             }
@@ -1370,7 +1932,7 @@ impl App {
             None => self.fav_themes.push(id.to_string()),
         }
         let favs = self.fav_themes.clone();
-        settings::update(|s| s.fav_themes = favs);
+        self.persist(|s| s.fav_themes = favs);
         self.touch();
     }
 
@@ -1384,7 +1946,7 @@ impl App {
     pub fn toggle_fav_picture(&mut self, path: PathBuf) {
         self.gallery.toggle_favorite(path);
         let favs = self.gallery.favorites.clone();
-        settings::update(|s| s.fav_pictures = favs);
+        self.persist(|s| s.fav_pictures = favs);
         self.make_thumbs();
         self.touch();
     }
@@ -1392,20 +1954,44 @@ impl App {
     // ---- the picture gallery
 
     pub fn set_gallery_dir(&mut self, dir: PathBuf) {
-        settings::update(|s| s.gallery = Some(dir.clone()));
+        self.persist(|s| s.gallery = Some(dir.clone()));
         self.gallery.set_dir(dir);
         self.error = None;
         self.touch();
     }
 
     pub fn set_auto_print(&mut self, on: bool) {
+        // The watched folder is the one path that prints without a Print press. In review mode it
+        // stays off however many times the switch is clicked.
+        let on = on && !self.review_mode;
         self.gallery.auto = on;
         self.gallery.auto_printed = 0;
         if !on {
             self.gallery.queue.clear();
         }
-        settings::update(|s| s.auto_print = on);
+        self.persist(|s| s.auto_print = on);
         // The switch and its "Watching" line live in the drawer, which only redraws when dirty.
+        self.touch();
+    }
+
+    /// How many pictures get a thumbnail. Decoding hundreds of big JPEGs into GPU textures is
+    /// expensive, so the saved value is capped (the folder itself still keeps 500 names).
+    pub fn set_gallery_limit(&mut self, n: usize) {
+        let n = n.min(settings::MAX_GALLERY_LIMIT);
+        self.gallery_limit = n;
+        self.gallery.limit = n;
+        self.persist(|s| s.gallery_limit = n);
+        // A bigger limit means more pictures need a thumbnail; a smaller one drops the rest on
+        // the next rescan.
+        self.make_thumbs();
+        self.touch();
+    }
+
+    /// Group thumbnails by day and month, or put them all in one "Newest" list.
+    pub fn set_group_by_date(&mut self, on: bool) {
+        self.group_by_date = on;
+        self.gallery.group_by_date = on;
+        self.persist(|s| s.group_by_date = on);
         self.touch();
     }
 
@@ -1481,9 +2067,30 @@ impl App {
         }
     }
 
+    /// Draw a small picture of every vendored pictogram, once. It goes through the same RGBA path
+    /// as the theme thumbnails, so a snapshot (headless) waits for the decode and shows the icons
+    /// on its first frame. Called from [`App::make_theme_thumbs`], which runs at startup and on the
+    /// first live frames.
+    pub fn make_icon_thumbs(&mut self) {
+        if !self.icon_thumbs.is_empty() {
+            return;
+        }
+        let Some(cache) = &self.images else { return };
+        for &(name, _) in render::svg::ICONS {
+            let Ok(bitmap) = render::svg::icon_bitmap(name, 48) else { continue };
+            let (w, h, rgba) = render::icon_rgba(&bitmap);
+            let image = cache.rgba(w, h, rgba);
+            if rune::is_headless() {
+                let _ = image.wait();
+            }
+            self.icon_thumbs.insert(name, image);
+        }
+    }
+
     /// Draw the next theme that has no small picture yet (all of them when `all`). True while
     /// some are still missing.
     pub fn make_theme_thumbs(&mut self, all: bool) -> bool {
+        self.make_icon_thumbs();
         let Some(cache) = &self.images else { return false };
         for theme in Theme::all() {
             if self.theme_thumbs.contains_key(&theme) || self.theme_bad.contains(&theme) {
@@ -1927,1719 +2534,4 @@ fn reveal(text: &str, elapsed: f64) -> (String, bool) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_empty_text_cannot_be_printed_even_when_connected() {
-        let mut app = App { link: Link::Online("p".into()), ..App::default() };
-        app.refresh();
-        assert!(!app.can_print());
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        assert!(app.can_print());
-    }
-
-    #[test]
-    fn an_empty_plain_ticket_is_a_blank_sheet_with_a_body_to_write_in() {
-        let mut app = App::default();
-        assert_eq!((app.mode, app.theme), (Mode::Text, Theme::Plain), "the startup state");
-        let sheet = app.compose().expect("a blank sheet, not an error");
-        assert!(sheet.height > render::TEETH, "the paper stands out of the slot");
-        app.refresh();
-        assert_eq!(app.composed.as_ref().unwrap().height, sheet.height, "the stage shows it");
-        let body = app.regions.iter().find(|r| r.key == "body").expect("the sheet says where to write");
-        assert_eq!((body.x0, body.x1), (0, protocol::WIDTH_DOTS), "the full width is writable");
-        assert_eq!((body.y0, body.y1), (0, sheet.height), "and the whole sheet is");
-        // Clicking the sheet starts the text box; one character brings the real rendering back.
-        app.edit_region("body");
-        assert_eq!(app.editing.as_deref(), Some("body"));
-        assert!(app.text.focused);
-        app.text = TextEdit::new("A");
-        app.refresh();
-        assert_eq!(app.composed.as_ref().unwrap().height, render::text("A", app.text_opts).unwrap().height);
-    }
-
-    #[test]
-    fn the_blank_plain_sheet_is_still_refused_at_print_time() {
-        let (mut app, mut rx) = online_app();
-        app.refresh();
-        assert!(app.composed.is_ok(), "the blank sheet sits on the stage");
-        app.print();
-        assert_eq!(app.error.as_deref(), Some("nothing to print"));
-        assert_eq!(app.printing, Printing::Idle);
-        assert!(rx.try_recv().is_err(), "nothing was sent to the printer");
-    }
-
-    #[test]
-    fn switching_mode_changes_what_is_composed() {
-        let mut app = App::default();
-        app.code_text = TextEdit::new("abc");
-        app.mode = Mode::Codes;
-        assert!(app.compose().is_ok());
-        app.mode = Mode::Image;
-        let sheet = app.compose().expect("no picture chosen: a blank sheet, not an error");
-        assert!(sheet.height > render::TEETH, "the paper still stands out of the slot");
-    }
-
-    #[test]
-    fn an_empty_code_is_a_blank_sheet_with_a_place_to_type_it() {
-        let mut app = App { mode: Mode::Codes, ..App::default() };
-        let sheet = app.compose().expect("a blank sheet, not an error");
-        assert!(sheet.height > render::TEETH, "the paper stands out of the slot");
-        app.refresh();
-        assert_eq!(app.composed.as_ref().unwrap().height, sheet.height, "the stage shows it");
-        let code = app.regions.iter().find(|r| r.key == "_code").expect("the sheet says where the code goes");
-        assert_eq!((code.x0, code.x1), (0, protocol::WIDTH_DOTS), "the full width is the code box");
-        assert_eq!((code.y0, code.y1), (0, sheet.height), "and the whole sheet is");
-        // Clicking the sheet starts the code box; the first character turns it into the real code.
-        app.edit_region("_code");
-        assert_eq!(app.editing.as_deref(), Some("_code"));
-        assert!(app.code_text.focused);
-        app.code_text = TextEdit::new("A");
-        app.refresh();
-        assert_eq!(app.composed.as_ref().unwrap().height, render::code("A", app.code_opts).unwrap().height);
-        assert_eq!(app.editing.as_deref(), Some("_code"), "the box stays up while the code is typed");
-    }
-
-    #[test]
-    fn no_picture_is_a_blank_sheet_with_nothing_to_type_on() {
-        let mut app = App { mode: Mode::Image, ..App::default() };
-        let sheet = app.compose().expect("a blank sheet, not an error");
-        assert!(sheet.height > render::TEETH, "the paper stands out of the slot");
-        app.refresh();
-        assert!(app.composed.is_ok(), "the stage shows it");
-        assert!(app.regions.is_empty(), "the picture comes from the panel, not the paper");
-    }
-
-    #[test]
-    fn an_empty_terminal_is_a_blank_sheet_with_nothing_to_type_on() {
-        let mut app = App { mode: Mode::Terminal, ..App::default() };
-        let sheet = app.compose().expect("a blank sheet, not an error");
-        assert!(sheet.height > render::TEETH, "the paper stands out of the slot");
-        app.refresh();
-        assert!(app.composed.is_ok(), "the stage shows it");
-        assert!(app.regions.is_empty(), "the lines arrive from the pipe, not the paper");
-    }
-
-    #[test]
-    fn the_space_after_is_blank_rows_at_the_bottom_and_nothing_at_zero() {
-        let content = render::text("hello", TextOpts::default()).unwrap();
-        println!("a ticket is {} rows high; with 10 mm of blank paper below it, {} rows", content.height, with_space_after(content.clone(), 10).height);
-        assert_eq!(with_space_after(content.clone(), 0), content, "0 mm changes nothing");
-        let spaced = with_space_after(content.clone(), 10);
-        assert_eq!(spaced.height, content.height + 10 * render::DOTS_PER_MM, "10 mm of paper below");
-        assert_eq!(&spaced.data[..content.data.len()], &content.data[..], "the print itself is untouched");
-        assert!(spaced.data[content.data.len()..].iter().all(|b| *b == 0), "and the rows below it are blank");
-        let capped = with_space_after(content.clone(), 200);
-        assert_eq!(capped.height, content.height + render::MAX_SPACE_MM as usize * render::DOTS_PER_MM, "more than the cap is cut to the cap");
-    }
-
-    #[test]
-    fn the_saved_cap_on_the_blank_paper_is_the_printers_cap() {
-        assert_eq!(settings::MAX_SPACE_MM, render::MAX_SPACE_MM, "the settings file cannot ask for more paper than the renderer");
-    }
-
-    #[test]
-    fn text_and_codes_get_the_blank_paper_below_through_the_preview() {
-        let composed = |space: u8, mode: Mode, body: &str| {
-            let mut app = App { space_after: space, mode, ..App::default() };
-            match mode {
-                Mode::Text => app.text = TextEdit::new(body),
-                Mode::Codes => app.code_text = TextEdit::new(body),
-                _ => {}
-            }
-            app.refresh();
-            app.composed.as_ref().expect("a ticket, not an error").clone()
-        };
-        for (mode, body) in [(Mode::Text, "hello"), (Mode::Codes, "https://example.com")] {
-            let bare = composed(0, mode, body);
-            let spaced = composed(10, mode, body);
-            assert_eq!(spaced.height, bare.height + 10 * render::DOTS_PER_MM, "{mode:?}: 10 mm of blank paper below");
-            let pad = 10 * render::DOTS_PER_MM * protocol::WIDTH_BYTES;
-            assert_eq!(&spaced.data[..bare.data.len()], &bare.data[..], "{mode:?}: nothing else moves");
-            assert!(spaced.data[bare.data.len()..].iter().all(|b| *b == 0), "{mode:?}: the rows below are blank paper");
-            assert_eq!(spaced.data.len() - bare.data.len(), pad, "{mode:?}: and all of it is there");
-        }
-    }
-
-    #[test]
-    fn a_blank_sheet_is_never_padded() {
-        for mode in [Mode::Text, Mode::Image, Mode::Codes, Mode::Terminal] {
-            let mut app = App { space_after: 20, mode, ..App::default() };
-            app.refresh();
-            let sheet = app.compose().expect("a blank sheet, not an error");
-            assert_eq!(app.composed.as_ref().unwrap().height, sheet.height, "{mode:?}: no job, no blank paper after it");
-        }
-    }
-
-    #[test]
-    fn the_blank_paper_below_a_print_is_sent_too() {
-        let sent = |space: u8| {
-            let (mut app, mut rx) = online_app();
-            app.space_after = space;
-            app.text = TextEdit::new("hello");
-            app.refresh();
-            app.print();
-            let Ok(Cmd::Print(packets)) = rx.try_recv() else { panic!("a print") };
-            packets.iter().map(Vec::len).sum::<usize>()
-        };
-        let bare = sent(0);
-        let spaced = sent(10);
-        assert!(spaced >= bare + 10 * render::DOTS_PER_MM * protocol::WIDTH_BYTES, "the blank rows reach the printer: {bare} then {spaced} bytes");
-    }
-
-    #[test]
-    fn the_blank_sheets_of_the_other_tabs_are_still_refused_at_print_time() {
-        for mode in [Mode::Image, Mode::Codes, Mode::Terminal] {
-            let (mut app, mut rx) = online_app();
-            app.mode = mode;
-            app.refresh();
-            assert!(app.composed.is_ok(), "{mode:?}: the sheet sits on the stage");
-            assert!(!app.can_print(), "{mode:?}: the button is off");
-            app.print();
-            assert!(app.error.is_some(), "{mode:?}: the press says why");
-            assert_eq!(app.printing, Printing::Idle, "{mode:?}: a refused print leaves the lifecycle alone");
-            assert!(rx.try_recv().is_err(), "{mode:?}: nothing was sent to the printer");
-        }
-    }
-
-    fn online_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<Cmd>) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        (App { cmd: Some(tx), link: Link::Online("p".into()), ..App::default() }, rx)
-    }
-
-    #[test]
-    fn no_auto_connection_without_a_chosen_printer() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        let t0 = Instant::now();
-        assert!(app.tick_connection(t0).is_none(), "nothing chosen, nothing to connect to");
-        assert!(rx.try_recv().is_err(), "the app must not send the worker after the strongest printer");
-        app.connect();
-        assert_eq!(app.link, Link::Offline, "no pick: the link stays off");
-        assert_eq!(app.status, "Choose a printer");
-        assert!(rx.try_recv().is_err(), "connect() without a pick sends nothing either");
-    }
-
-    #[test]
-    fn the_startup_chooser_opens_the_printer_space() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.startup_chooser();
-        assert!(app.drawer_open, "the drawer opens by itself");
-        assert_eq!(app.drawer_space, DrawerSpace::Printer, "on the printer list, not the themes");
-        assert!(app.scanning, "and a scan is under way");
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Scan)), "the scan reaches the worker");
-        assert!(app.preferred.is_none());
-        assert_eq!(app.link, Link::Offline, "opening the chooser connects nothing");
-    }
-
-    #[test]
-    fn the_app_connects_to_the_chosen_printer_and_retries_after_a_miss() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), preferred: Some("Mini Pocket Printer_BLE".into()), preferred_kind: Some(protocol::Kind::Pocket), ..App::default() };
-        let t0 = Instant::now();
-        assert!(app.tick_connection(t0).is_some());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"),
-            "the chosen printer, never another");
-        assert_eq!(app.link, Link::Connecting);
-        assert!(app.tick_connection(t0).is_none(), "no second scan while one runs");
-
-        app.apply(Event::Error("Printer not found".into()));
-        assert_eq!(app.link, Link::Offline);
-        assert!(app.tick_connection(Instant::now()).is_some());
-        assert!(rx.try_recv().is_err(), "too soon to retry");
-        let later = Instant::now() + std::time::Duration::from_secs(13);
-        app.tick_connection(later);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"),
-            "retries after a pause, on the same device");
-    }
-
-    #[test]
-    fn pressing_disconnect_stops_the_automatic_connection_until_connect_is_pressed() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App {
-            cmd: Some(tx),
-            preferred: Some("Mini Pocket Printer_BLE".into()),
-            preferred_kind: Some(protocol::Kind::Pocket),
-            link: Link::Online("Mini Pocket Printer_BLE".into()),
-            ..App::default()
-        };
-        app.disconnect();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Disconnect)));
-        app.apply(Event::Disconnected);
-        let later = Instant::now() + std::time::Duration::from_secs(60);
-        assert!(app.tick_connection(later).is_none());
-        assert!(rx.try_recv().is_err(), "the user wanted it off");
-        app.connect();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"));
-    }
-
-    #[test]
-    fn preferring_a_label_printer_remembers_it_and_refuses_a_pocket_theme() {
-        let (mut app, mut rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"));
-        assert_eq!(app.preferred_kind, Some(protocol::Kind::Label));
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"),
-            "the pick is what the worker connects to");
-        // A pocket theme put back on a label head is refused: that head prints pictures, or its
-        // own label themes. (The pick itself brings a label theme; see the connect test below.)
-        app.set_theme(Theme::Receipt);
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.print();
-        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
-        assert_eq!(app.printing, Printing::Idle, "a refused print leaves the lifecycle alone");
-        assert!(rx.try_recv().is_err(), "a label printer gets no job");
-    }
-
-    #[test]
-    fn connecting_to_a_label_printer_picks_a_label_theme() {
-        // A plain app starts on a pocket theme, which that head can only draw as a blank tag.
-        let mut app = App::default();
-        assert_eq!((app.theme, app.theme.target()), (Theme::Plain, render::Target::Pocket));
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.theme, Theme::LabelAddress, "the label printer gets a theme its tag can hold");
-        app.refresh();
-        assert!(app.composed.is_ok(), "{:?}", app.composed.as_ref().err());
-        assert!(app.can_print(), "a label theme is a job that head can print");
-        assert!(!app.shows_blank_sheet(), "the stage shows the ticket, not an empty tag");
-
-        // An explicit pick does the same, before the link is even up; a pocket pick changes nothing.
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut picked = App { cmd: Some(tx), ..App::default() };
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(picked.theme, Theme::LabelAddress);
-        picked.prefer("Mini Pocket Printer_BLE", protocol::Kind::Pocket);
-        assert_eq!(picked.theme, Theme::Plain, "a pocket pick drops the label theme: see the going-back test");
-    }
-
-    #[test]
-    fn a_chosen_label_theme_is_kept_on_connect() {
-        let mut app = App::default();
-        app.set_theme(Theme::LabelGift);
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.theme, Theme::LabelGift, "a label theme the user chose is never swapped");
-
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut picked = App { cmd: Some(tx), ..App::default() };
-        picked.set_theme(Theme::LabelName);
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(picked.theme, Theme::LabelName, "the explicit pick keeps it too");
-    }
-
-    #[test]
-    fn going_back_to_a_pocket_printer_leaves_the_label_theme() {
-        // A label theme on a 384-dot head: `compose` would draw the 112-dot tag in a corner and
-        // the rest of the ticket would be white. The link is what tells the app the head changed.
-        let mut app = App::default();
-        app.set_theme(Theme::LabelGift);
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.theme, Theme::LabelGift, "still the label theme on its own printer");
-
-        app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), Some(-50)));
-        assert_eq!(app.theme.target(), render::Target::Pocket, "the label theme gives way");
-        assert_eq!(app.theme, Theme::Plain, "a plain pocket ticket, keeping what was typed");
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        assert_eq!(app.composed.as_ref().map(|b| b.width), Ok(protocol::WIDTH_DOTS), "a 384-dot ticket again");
-        assert!(app.can_print(), "and a pocket head can print it");
-
-        // The explicit pick does the same, before the link is even up.
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut picked = App { cmd: Some(tx), ..App::default() };
-        picked.set_theme(Theme::LabelParcel);
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(picked.theme, Theme::LabelParcel, "a label pick keeps the label theme");
-        picked.prefer("Mini Pocket Printer_BLE", protocol::Kind::Pocket);
-        assert_eq!(picked.theme, Theme::Plain, "a pocket pick brings a pocket theme back");
-    }
-
-    #[test]
-    fn a_label_theme_is_kept_within_the_label_printer() {
-        // Reconnecting, a lost link, a repeat pick: as long as the head is the label printer, the
-        // label theme stays. Only the kind of the device decides, never the number of connects.
-        let mut app = App::default();
-        app.set_theme(Theme::LabelPlant);
-        app.apply(Event::Connected("ML Printer_BLE".into(), Some(-60)));
-        app.apply(Event::Disconnected);
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.theme, Theme::LabelPlant, "the tag survives a reconnect");
-
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut picked = App { cmd: Some(tx), ..App::default() };
-        picked.set_theme(Theme::LabelParcel);
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(picked.theme, Theme::LabelParcel, "a repeat pick of the same head changes nothing");
-        picked.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(picked.theme, Theme::LabelParcel, "and the connect after it keeps it too");
-        assert_eq!(picked.theme.target(), render::Target::Label);
-    }
-
-    #[test]
-    fn a_picked_label_printer_cannot_print_a_text_ticket() {
-        let (mut app, _rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.preferred_kind = Some(protocol::Kind::Label);
-        assert!(!app.can_print(), "a text ticket cannot print on a label printer");
-        app.mode = Mode::Image;
-        app.source = Some(render::Source::from_image(
-            "t",
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([90, 90, 90, 255]))),
-        ));
-        app.refresh();
-        assert!(app.can_print(), "a picture can print on a label printer");
-        app.preferred_kind = None;
-        assert!(app.can_print(), "a pocket printer can print it too");
-    }
-
-    #[test]
-    fn preferring_a_pocket_printer_does_not_block_a_print() {
-        let (mut app, mut rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.prefer("Mini Pocket Printer_BLE", protocol::Kind::Pocket);
-        assert_eq!(app.preferred.as_deref(), Some("Mini Pocket Printer_BLE"));
-        assert_eq!(app.preferred_kind, Some(protocol::Kind::Pocket));
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"));
-        app.link = Link::Online("Mini Pocket Printer_BLE".into());
-        app.print();
-        assert!(app.error.is_none(), "{:?}", app.error);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))), "a pocket printer gets the job");
-    }
-
-    #[test]
-    fn a_printer_that_disappears_leaves_the_link_off() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App {
-            cmd: Some(tx),
-            preferred: Some("ML Printer_BLE".into()),
-            preferred_kind: Some(protocol::Kind::Label),
-            link: Link::Online("ML Printer_BLE".into()),
-            ..App::default()
-        };
-        app.apply(Event::Disconnected);
-        assert_eq!(app.link, Link::Offline);
-        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"), "the pick is kept, never swapped for another printer");
-        // It tries that device again, never the strongest Pocket of a scan.
-        let later = Instant::now() + std::time::Duration::from_secs(13);
-        app.tick_connection(later);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"));
-    }
-
-    #[test]
-    fn device_info_and_signal_are_kept_and_cleared_with_the_link() {
-        let mut app = App::default();
-        app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), Some(-51)));
-        assert_eq!(app.status, "Connected to Mini Pocket Printer_BLE (-51 dBm)");
-        app.apply(Event::Info(DeviceInfo { model: Some("A2Y".into()), battery: Some(98), ..DeviceInfo::default() }));
-        assert_eq!((app.battery, app.info.model.as_deref()), (Some(98), Some("A2Y")));
-        app.apply(Event::Disconnected);
-        assert_eq!((app.battery, app.info.model.as_deref(), app.rssi), (None, None, None));
-    }
-
-    #[test]
-    fn a_one_shot_print_from_the_command_line_is_sent_and_answered() {
-        let (mut app, mut rx) = online_app();
-        let (reply, mut answer) = tokio::sync::oneshot::channel();
-        app.handle_ipc(IpcMsg::Once { text: "\x1b[32mhello\x1b[0m\n".into(), force: false, reply }, Instant::now());
-        assert!(answer.try_recv().unwrap().starts_with("OK"));
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))));
-    }
-
-    #[test]
-    fn a_one_shot_print_is_refused_when_offline_busy_or_huge() {
-        let ask = |app: &mut App, text: &str, force: bool| {
-            let (reply, mut answer) = tokio::sync::oneshot::channel();
-            app.handle_ipc(IpcMsg::Once { text: text.into(), force, reply }, Instant::now());
-            answer.try_recv().unwrap()
-        };
-        let mut offline = App::default();
-        assert!(ask(&mut offline, "x", false).contains("not connected"));
-        let (mut busy, _rx) = online_app();
-        busy.printing = Printing::Sending;
-        assert!(ask(&mut busy, "x", false).contains("busy"));
-        let (mut app, _rx) = online_app();
-        let long = "line\n".repeat(400);
-        assert!(ask(&mut app, &long, false).contains("--force"));
-        assert!(ask(&mut app, &long, true).starts_with("OK"));
-    }
-
-    #[test]
-    fn the_oneshot_refuses_a_label_printer() {
-        let (mut app, mut rx) = online_app();
-        app.preferred_kind = Some(protocol::Kind::Label);
-        let reply = app.print_once("hi", false);
-        assert!(reply.starts_with("ERR"), "{reply}");
-        assert!(reply.contains(voice::label_unprintable()), "{reply}");
-        assert!(rx.try_recv().is_err(), "nothing was sent to the printer");
-    }
-
-    #[test]
-    fn a_print_is_refused_while_offline_and_nothing_is_queued() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.print();
-        assert_eq!(app.printing, Printing::Idle, "a refused print leaves the lifecycle alone");
-        assert!(rx.try_recv().is_err(), "offline: no job reaches the worker");
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("not connected")), "{:?}", app.error);
-    }
-
-    #[test]
-    fn an_empty_ticket_is_refused_at_print_time_but_a_blank_form_still_prints() {
-        let (mut app, mut rx) = online_app();
-        app.set_theme(Theme::Receipt);
-        app.text = TextEdit::new("");
-        app.refresh();
-        assert!(app.composed.is_ok(), "an emptied text box keeps the ticket on screen");
-        app.print();
-        assert_eq!(app.error.as_deref(), Some("nothing to print"));
-        assert_eq!(app.printing, Printing::Idle, "a refused print leaves the lifecycle alone");
-        assert!(rx.try_recv().is_err(), "an empty ticket sends no job");
-
-        // A silly form prints blank: it is meant to be filled in by hand.
-        let (mut form, mut rx) = online_app();
-        form.set_theme(Theme::Complaint);
-        form.text = TextEdit::new("");
-        form.refresh();
-        assert!(form.composed.is_ok());
-        form.print();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))), "a blank form prints");
-        assert!(form.error.is_none(), "{:?}", form.error);
-    }
-
-    #[test]
-    fn a_second_print_is_refused_while_one_is_sending_or_running() {
-        let (mut app, mut rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.print();
-        assert_eq!(app.printing, Printing::Sending);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))), "the first job went out");
-        app.print();
-        assert_eq!(app.printing, Printing::Sending, "the refused press changed nothing");
-        assert!(rx.try_recv().is_err(), "no second job queued");
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("busy")), "{:?}", app.error);
-
-        app.apply(Event::Progress(0.4));
-        assert_eq!(app.printing, Printing::Running { progress: 0.4 });
-        app.error = None;
-        app.print();
-        assert!(rx.try_recv().is_err(), "still running: nothing queued either");
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("busy")));
-
-        // The Terminal tab's Print goes through the same guard.
-        app.mode = Mode::Terminal;
-        app.term.push("line", Instant::now());
-        app.error = None;
-        app.print();
-        assert!(rx.try_recv().is_err(), "a terminal print waits for the running job");
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("busy")));
-    }
-
-    #[test]
-    fn a_print_walks_from_sending_to_running_to_done_with_the_clock_stamp() {
-        let (mut app, mut rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.print();
-        assert_eq!(app.printing, Printing::Sending);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))));
-        assert!(app.printing.is_busy());
-        app.apply(Event::Progress(0.25));
-        assert_eq!(app.printing, Printing::Running { progress: 0.25 });
-        assert_eq!(app.printing.progress(), 0.25);
-        app.clock = 9.5;
-        app.apply(Event::PrintDone);
-        assert_eq!(app.printing, Printing::Done { at: 9.5 });
-        assert_eq!(app.printing.done_at(), Some(9.5));
-        assert!(!app.printing.is_busy(), "the printer is free again");
-    }
-
-    #[test]
-    fn a_print_that_fails_ends_in_failed() {
-        let (mut app, _rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.print();
-        app.clock = 4.0;
-        app.apply(Event::Error("paper jam".into()));
-        assert_eq!(app.printing, Printing::Failed { at: 4.0 });
-        assert!(!app.printing.is_busy() && app.printing.done_at().is_none());
-        // An error with no job running (a scan that found nothing) belongs to the link.
-        app.printing = Printing::Idle;
-        app.apply(Event::Error("Printer not found".into()));
-        assert_eq!(app.printing, Printing::Idle, "and leaves the Print button available");
-    }
-
-    #[test]
-    fn a_failed_print_does_not_block_the_next_one_once_online() {
-        let (mut app, mut rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.print();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))));
-        app.apply(Event::Error("paper jam".into()));
-        assert!(matches!(app.printing, Printing::Failed { .. }));
-        assert!(app.can_print(), "a failure does not disable the button");
-        app.print();
-        assert_eq!(app.printing, Printing::Sending, "the next job goes out");
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))));
-    }
-
-    #[test]
-    fn a_link_that_drops_mid_print_starts_idle_again_when_it_comes_back() {
-        let (mut app, _rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.print();
-        app.apply(Event::Disconnected);
-        assert!(matches!(app.printing, Printing::Failed { .. }), "the job died with the link");
-        app.apply(Event::Connected("p".into(), None));
-        assert_eq!(app.printing, Printing::Idle, "a fresh link is a fresh start");
-        assert!(app.can_print());
-        // A finished job keeps its stamp: the effects still die down after it.
-        app.printing = Printing::Done { at: 3.0 };
-        app.apply(Event::Connected("p".into(), None));
-        assert_eq!(app.printing, Printing::Done { at: 3.0 });
-    }
-
-    #[test]
-    fn a_print_cannot_start_while_one_is_sending_or_running() {
-        let (mut app, mut rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.print();
-        assert_eq!(app.printing, Printing::Sending);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))));
-        assert!(!app.can_print(), "sending: the button is off");
-        app.apply(Event::Progress(0.3));
-        assert!(!app.can_print(), "running: still off");
-        app.print();
-        assert!(rx.try_recv().is_err(), "and nothing is queued behind the running job");
-    }
-
-    #[test]
-    fn the_live_terminal_refuses_a_label_printer() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.term.push("x", Instant::now());
-        app.flush_terminal(protocol::TEAR_OFF_DOTS);
-        assert_eq!(app.error.as_deref(), Some(voice::label_unprintable()));
-        assert!(rx.try_recv().is_err(), "nothing was sent to the printer");
-    }
-
-    #[test]
-    fn a_link_on_a_label_printer_refuses_a_text_ticket_at_print_time() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        assert!(!app.can_print(), "a text ticket cannot print on a label printer");
-        app.print();
-        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
-        assert_eq!(app.printing, Printing::Idle, "a refused print leaves the lifecycle alone");
-        assert!(rx.try_recv().is_err(), "a label printer gets no job");
-    }
-
-    #[test]
-    fn a_text_tab_on_a_label_printer_shows_a_blank_label() {
-        let (mut app, _rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        // A theme with text in its box: had `refresh` gone through the pocket render, the stage
-        // would hold a 384-dot ticket instead of the label.
-        app.set_theme(Theme::Receipt);
-        app.mode = Mode::Text;
-        app.refresh();
-        let sheet = app.composed.as_ref().expect("the label sits on the stage");
-        assert_eq!((sheet.width, sheet.height), (render::LABEL_WIDTH, render::LABEL_HEIGHT), "the pocket theme must not reach a label printer");
-        assert!(app.shows_blank_sheet(), "the blank label is no job: it leaves no paper after it");
-        assert!(app.regions.is_empty(), "a label has nothing to write on: {:#?}", app.regions);
-    }
-
-    #[test]
-    fn a_blank_label_gets_no_full_width_write_box() {
-        let (mut app, _rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        // Plain with an empty box is the case that used to push a 384-dot `body` region onto the
-        // stage: on a label printer the sheet is 112 dots wide, and `compose` ignores that text.
-        app.theme = Theme::Plain;
-        app.text = TextEdit::new("");
-        app.mode = Mode::Text;
-        app.refresh();
-        assert_eq!(app.composed.as_ref().map(|b| (b.width, b.height)), Ok((render::LABEL_WIDTH, render::LABEL_HEIGHT)), "still the blank label");
-        assert!(!app.regions.iter().any(|r| r.x1 == protocol::WIDTH_DOTS), "no 384-dot write box on a 112-dot label: {:#?}", app.regions);
-        assert!(app.regions.is_empty(), "and nothing else is writable there: {:#?}", app.regions);
-    }
-
-    #[test]
-    fn a_label_theme_prints_from_the_text_tab() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.set_theme(Theme::LabelAddress);
-        // A tag is drawn from its fields; the text box is not on it, so an emptied box is no
-        // reason to refuse the job.
-        app.text = TextEdit::new("");
-        app.edit_for("to").replace_text("Alex Dupont");
-        app.refresh();
-        {
-            let label = app.composed.as_ref().expect("the tag sits on the stage");
-            assert_eq!((label.width, label.height), (render::LABEL_WIDTH, render::LABEL_HEIGHT), "the label theme draws the 112-dot tag");
-            assert!(label.data.iter().any(|b| *b != 0), "the tag carries its fields");
-            assert!(!app.shows_blank_sheet(), "a label theme is a job, not the blank label");
-            assert!(app.can_print(), "a label theme can print on the label printer");
-        }
-        app.print();
-        assert!(app.error.is_none(), "{:?}", app.error);
-        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("a label print") };
-        assert_eq!(job, protocol::label_job(app.composed.as_ref().unwrap(), app.density_level()));
-        assert!(rx.try_recv().is_err(), "one label only");
-    }
-
-    #[test]
-    fn a_pocket_theme_still_refused_on_a_label_printer() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.set_theme(Theme::Receipt);
-        app.refresh();
-        assert_eq!(app.composed.as_ref().map(|b| (b.width, b.height)), Ok((render::LABEL_WIDTH, render::LABEL_HEIGHT)), "a pocket theme is no label");
-        assert!(!app.can_print(), "a pocket theme cannot print on a label printer");
-        app.print();
-        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
-        assert_eq!(app.printing, Printing::Idle, "a refused print leaves the lifecycle alone");
-        assert!(rx.try_recv().is_err(), "a label printer gets no job");
-    }
-
-    #[test]
-    fn the_label_printer_refusal_cuts_the_terminal_debt() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        let t0 = Instant::now();
-        app.term.push("building the thing…", t0);
-        assert!(app.term.due(t0 + term::IDLE), "the buffer owes a batch before the refusal");
-        app.flush_terminal(protocol::TEAR_OFF_DOTS);
-        assert_eq!(app.error.as_deref(), Some(voice::label_unprintable()));
-        assert_eq!(app.term.unprinted(), 0, "the refused buffer no longer owes");
-        assert!(!app.term.due(t0 + term::IDLE), "the tick must not ask for the same batch again");
-        assert!(app.tick_terminal(t0 + term::IDLE).is_none(), "no further flush is scheduled");
-        assert!(rx.try_recv().is_err(), "nothing was sent to the printer");
-    }
-
-    #[test]
-    fn the_feed_only_tick_on_a_label_printer_sends_nothing_and_cuts_the_debt() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.term.owes_feed = true;
-        assert!(app.tick_terminal(Instant::now()).is_none(), "the feed-only tick asks for nothing on a label printer");
-        assert!(!app.term.owes_feed, "the feed debt is cut on a label printer");
-        assert!(rx.try_recv().is_err(), "no feed job was sent to the label printer");
-    }
-
-    #[test]
-    fn a_gallery_picture_is_not_printed_on_a_label_printer() {
-        let (mut app, mut rx, dir) = gallery_app("label", true, true);
-        app.link = Link::Online("ML Printer_BLE".into());
-        let t0 = Instant::now();
-        app.tick_gallery(t0);
-        write_png(&dir.join("new.png"));
-        app.tick_gallery(t0 + gallery::SCAN_EVERY);
-        app.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
-        assert!(rx.try_recv().is_err(), "a label printer gets no gallery job");
-        assert_eq!(app.gallery.queue.len(), 1, "the queue is left alone on a label printer");
-        assert_eq!(app.gallery.auto_printed, 0, "a label printer is never auto-printed");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_label_printer_prints_a_picture_as_one_label() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.mode = Mode::Image;
-        app.source = Some(render::Source::from_image(
-            "t",
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([90, 90, 90, 255]))),
-        ));
-        app.refresh();
-        app.print();
-        assert!(app.error.is_none(), "{:?}", app.error);
-        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("a label print") };
-        assert_eq!(job, protocol::label_job(app.composed.as_ref().unwrap(), app.density_level()));
-        assert!(rx.try_recv().is_err(), "one label only");
-    }
-
-    #[test]
-    fn a_label_printer_refuses_a_text_ticket() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.print();
-        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
-        assert_eq!(app.printing, Printing::Idle);
-        assert!(rx.try_recv().is_err(), "nothing was sent");
-    }
-
-    #[test]
-    fn a_label_print_ignores_the_copies_setting() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.mode = Mode::Image;
-        app.copies = 4;
-        app.source = Some(render::Source::from_image(
-            "t",
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([90, 90, 90, 255]))),
-        ));
-        app.refresh();
-        app.print();
-        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("a label print") };
-        assert_eq!(job, protocol::label_job(app.composed.as_ref().unwrap(), app.density_level()));
-        assert!(rx.try_recv().is_err(), "copies ignored: one label");
-    }
-
-    #[test]
-    fn a_pocket_printer_still_prints_with_the_pocket_job() {
-        let (mut app, mut rx) = online_app();
-        app.mode = Mode::Image;
-        app.source = Some(render::Source::from_image(
-            "t",
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([90, 90, 90, 255]))),
-        ));
-        app.refresh();
-        app.print();
-        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("a pocket print") };
-        let bitmap = app.composed.as_ref().unwrap();
-        let spaced = with_space_after(bitmap.trimmed(protocol::EDGE_DOTS), app.space_after);
-        assert_eq!(job, protocol::job_with_feed(&spaced, app.density_level(), protocol::TEAR_OFF_DOTS));
-    }
-
-    #[test]
-    fn live_lines_print_after_a_pause_and_only_once() {
-        let (mut app, mut rx) = online_app();
-        let t0 = Instant::now();
-        app.handle_ipc(IpcMsg::Live(true), t0);
-        app.handle_ipc(IpcMsg::Line("building…".into()), t0);
-        assert!(app.tick_terminal(t0).is_some(), "too early: asks to be called again");
-        assert!(rx.try_recv().is_err());
-        app.tick_terminal(t0 + term::IDLE);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))));
-        app.printing = Printing::Idle;
-        assert!(app.tick_terminal(t0 + term::IDLE * 2).is_none());
-        assert!(rx.try_recv().is_err(), "nothing new, nothing printed");
-    }
-
-    fn feed_dots(job: &[Vec<u8>]) -> Option<u8> {
-        job.iter().find(|c| c.len() == 3 && c[..2] == [0x1B, 0x4A]).map(|c| c[2])
-    }
-
-    #[test]
-    fn live_batches_join_up_and_the_paper_advances_once_when_the_stream_ends() {
-        let (mut app, mut rx) = online_app();
-        let t0 = Instant::now();
-        app.handle_ipc(IpcMsg::Live(true), t0);
-        app.handle_ipc(IpcMsg::Line("one".into()), t0);
-        app.tick_terminal(t0 + term::IDLE);
-        let Ok(Cmd::Print(first)) = rx.try_recv() else { panic!("no batch") };
-        assert_eq!(feed_dots(&first), None, "no white gap between batches");
-        app.printing = Printing::Idle;
-
-        app.handle_ipc(IpcMsg::Line("two".into()), t0 + term::IDLE);
-        app.tick_terminal(t0 + term::IDLE * 3);
-        let Ok(Cmd::Print(second)) = rx.try_recv() else { panic!("no second batch") };
-        assert_eq!(feed_dots(&second), None);
-        app.printing = Printing::Idle;
-
-        app.handle_ipc(IpcMsg::Live(false), t0 + term::IDLE * 3);
-        app.tick_terminal(t0 + term::IDLE * 4);
-        let Ok(Cmd::Print(end)) = rx.try_recv() else { panic!("no closing feed") };
-        assert_eq!(feed_dots(&end), Some(protocol::TEAR_OFF_DOTS), "one tear-off at the end");
-        app.printing = Printing::Idle;
-        app.tick_terminal(t0 + term::IDLE * 5);
-        assert!(rx.try_recv().is_err(), "and only one");
-    }
-
-    #[test]
-    fn live_terminal_opts_have_no_vertical_margin() {
-        let app = App::default();
-        assert_eq!(app.terminal_opts_tight().margin_y, 0.0, "a live batch must join the previous one");
-        // Only the margin differs: the size and the monospace breaking stay put.
-        assert_eq!(app.terminal_opts_tight(), TextOpts { margin_y: 0.0, ..app.terminal_opts() });
-    }
-
-    #[test]
-    fn one_shot_terminal_opts_keep_their_margin() {
-        let app = App::default();
-        assert_eq!(app.terminal_opts().margin_y, 2.0, "a lone buffer gets its tear-off space");
-    }
-
-    #[test]
-    fn a_tight_batch_stacks_its_lines_without_extra_blank_rows() {
-        let app = App::default();
-        let tall = render::text("WWWW\nWWWW\nWWWW", app.terminal_opts_tight()).unwrap();
-        let one = render::text("WWWW", app.terminal_opts_tight()).unwrap();
-        assert_eq!(tall.height, 3 * one.height, "no blank rows between lines or around the batch");
-        // The regular opts of the same batch pay exactly the margin dots top and bottom.
-        assert_eq!(
-            render::text("WWWW\nWWWW\nWWWW", app.terminal_opts()).unwrap().height,
-            tall.height + 4
-        );
-    }
-
-    #[test]
-    fn the_window_title_tells_what_the_printer_is_doing() {
-        let mut app = App::default();
-        assert_eq!(app.window_title(), "Tronic Printer");
-        app.link = Link::Connecting;
-        assert_eq!(app.window_title(), "Tronic Printer · Connecting…");
-        app.link = Link::Online("p".into());
-        app.battery = Some(87);
-        assert_eq!(app.window_title(), "Tronic Printer · Connected · 87%");
-        app.printing = Printing::Running { progress: 0.426 };
-        assert_eq!(app.window_title(), "Tronic Printer · Printing 43%");
-    }
-
-    #[test]
-    fn the_flames_rise_with_the_job_die_down_after_it_and_stay_out_when_effects_are_off() {
-        let mut app = App { fx_on: true, printing: Printing::Running { progress: 0.5 }, ..App::default() };
-        assert!((app.flame() - 0.65).abs() < 1e-6);
-        app.printing = Printing::Done { at: 10.0 };
-        app.clock = 10.0;
-        assert!(app.flame() > 0.5, "just after the job the flames are still up");
-        app.clock = 11.0;
-        assert_eq!(app.flame(), 0.0, "and a second later they are out");
-        app.fx_on = false;
-        app.printing = Printing::Sending;
-        assert_eq!(app.flame(), 0.0, "no effects, no flames");
-    }
-
-    #[test]
-    fn the_konami_flames_burn_then_fade_and_keep_the_view_ticking() {
-        let mut app = App { fx_on: true, clock: 5.0, ..App::default() };
-        app.egg_fire();
-        assert_eq!(app.flame(), 1.0);
-        assert_eq!(app.tick_interval(), Some(FRAME_MOVE), "flames follow the clock");
-        app.clock = 5.0 + 3.7;
-        assert!(app.flame() > 0.0 && app.flame() < 1.0, "fading out");
-        app.clock = 5.0 + 4.5;
-        assert_eq!(app.flame(), 0.0);
-        assert!(app.boo_until.is_some_and(|t| app.clock > t));
-    }
-
-    #[test]
-    fn each_thing_that_moves_gets_its_own_frame_rate_and_a_still_window_gets_none() {
-        assert_eq!(frame_step(false, false, false, true, false), Some(FRAME_DRAG), "a hand on something: 120 a second");
-        assert_eq!(frame_step(false, false, false, true, true), Some(FRAME_DRAG), "a drag outranks the bob beside it");
-        assert_eq!(frame_step(true, false, false, false, false), Some(FRAME_MOVE), "the tagline coming up: 60");
-        assert_eq!(frame_step(false, true, false, false, false), Some(FRAME_MOVE), "flames, smoke, a shake: 60");
-        assert_eq!(frame_step(false, false, true, false, false), Some(FRAME_MOVE), "a line typing itself out: 60");
-        assert_eq!(frame_step(false, false, false, false, true), Some(FRAME_MOVE), "the ghost bobbing beside a ticket: 60");
-        assert_eq!(frame_step(false, false, false, false, false), None, "nothing moving: the window rests");
-    }
-
-    #[test]
-    fn with_effects_off_the_line_still_rises_and_the_swing_still_settles_but_the_ghost_hangs_still() {
-        let mut app = App { fx_on: false, ..App::default() };
-        app.clock = 0.0;
-        assert_eq!(app.tick_interval(), Some(FRAME_MOVE), "the line under the wordmark comes up anyway");
-        app.clock = TAGLINE_RISE;
-        assert_eq!(app.tick_interval(), None, "once it is out, nothing moves and the window sleeps");
-        // A hand on the ghost is answered with the effects off too: the lean is a gesture, not a
-        // decoration. It is also the only thing besides the line that wakes the window here.
-        app.ghost_grab((100.0, 100.0));
-        app.ghost_drag_to((160.0, 100.0));
-        assert_eq!(app.tick_interval(), Some(FRAME_DRAG), "held by the hand: 120 a second");
-        app.ghost_release();
-        assert_eq!(app.tick_interval(), Some(FRAME_DRAG), "and the lean it left is still falling back");
-        assert_eq!(app.tick_ghost_swing(10.0), None, "with the clock running on, it has settled");
-        assert_eq!(app.tick_interval(), None, "settled: the window rests again");
-        // The bob is an effect: off, the same ticket gets a ghost that hangs still, and no frames.
-        assert!(ghost_bobs(true, true), "effects on beside a ticket: it floats");
-        assert!(!ghost_bobs(app.fx_on, true), "effects off: no bob, so nothing to draw");
-        assert_eq!(frame_step(false, false, false, false, ghost_bobs(app.fx_on, true)), None);
-    }
-
-    #[test]
-    fn the_ghost_ticks_only_with_effects_on_and_says_boo_after_five_logo_taps() {
-        let mut app = App::default();
-        // Past the tagline's rise: the line coming up is the only thing that moves with FX off.
-        app.clock = TAGLINE_RISE;
-        assert_eq!(app.tick_interval(), None, "effects off: the view never ticks on its own");
-        app.fx_on = true;
-        app.refresh();
-        assert!(app.composed.is_ok(), "the blank sheet keeps the paper on the stage");
-        assert_eq!(app.tick_interval(), None, "no preview picture without a window: nothing floats on its own");
-        app.clock = 3.0;
-        for _ in 0..4 {
-            app.logo_tap();
-        }
-        assert_ne!(app.ghost_line(), "Boo!");
-        app.logo_tap();
-        assert_eq!(app.ghost_line(), "Boo!");
-        app.clock = 7.0;
-        assert_ne!(app.ghost_line(), "Boo!", "and the boo wears off");
-    }
-
-    #[test]
-    fn the_ghost_drifts_round_the_ticket_only_with_effects_on_and_jumps_at_a_tap() {
-        let mut app = App::default();
-        assert_eq!(app.ghost_spot, 0, "it starts to the right of the ticket");
-        assert!(!app.tick_ghost(10.0) && !app.tick_ghost(30.0), "effects off: it stays put");
-        assert_eq!(app.ghost_spot, 0);
-        app.fx_on = true;
-        app.clock = 31.0;
-        assert!(!app.tick_ghost(31.0), "the clock was noted while effects were off: nothing is overdue");
-        app.clock = GHOST_MOVE + 31.0;
-        assert!(app.tick_ghost(app.clock), "about every half minute it drifts");
-        assert_eq!(app.ghost_spot, 1);
-        app.clock += 1.0;
-        app.ghost_poke();
-        assert_eq!(app.ghost_spot, 2, "a tap sends it elsewhere at once");
-        assert!(!app.tick_ghost(app.clock + 1.0), "and the drift waits its turn again");
-        app.clock = app.ghost_moved_at + GHOST_MOVE;
-        assert!(app.tick_ghost(app.clock));
-        assert_eq!(app.ghost_spot, 3);
-        app.clock = app.ghost_moved_at + GHOST_MOVE;
-        assert!(app.tick_ghost(app.clock));
-        assert_eq!(app.ghost_spot, 0, "and round again");
-    }
-
-    #[test]
-    fn a_sideways_drag_leans_the_ghost_behind_the_hand_but_never_past_its_limit() {
-        assert_eq!(swing_for(0.0), 0.0, "a hand that does not move it does not lean it");
-        assert!(swing_for(20.0) < 0.0, "moving right trails the column left, behind the hand");
-        assert!(swing_for(-20.0) > 0.0, "moving left trails it right");
-        assert!(swing_for(3.0).abs() < swing_for(10.0).abs(), "a slow drag leans it less than a flick");
-        assert_eq!(swing_for(10_000.0), -GHOST_SWING_MAX, "a flick stops at the limit");
-        assert_eq!(swing_for(-10_000.0), GHOST_SWING_MAX);
-    }
-
-    #[test]
-    fn the_lean_the_hand_gave_the_ghost_fades_away_after_it_lets_go() {
-        let mut app = App { clock: 10.0, ..App::default() };
-        app.ghost_grab((100.0, 100.0));
-        app.ghost_drag_to((160.0, 100.0));
-        assert_eq!(app.ghost_swing, -GHOST_SWING_MAX, "the quick step leans it hard, trailing left");
-        assert_eq!(app.ghost_swing_at, 10.0, "the clock is noted when it was driven");
-        app.ghost_release();
-        assert_eq!(app.ghost_swing, -GHOST_SWING_MAX, "letting go keeps the lean rather than snapping");
-        assert_eq!(app.tick_ghost_swing(10.0), Some(FRAME_DRAG), "it asks for the next frame, at the hand's own rate");
-        assert_eq!(app.ghost_swing, -GHOST_SWING_MAX, "no time has passed, so it is no bigger and no smaller");
-        assert_eq!(app.tick_ghost_swing(9.0), Some(FRAME_DRAG), "a clock that goes back does not grow it either");
-        assert_eq!(app.ghost_swing, -GHOST_SWING_MAX);
-        assert!(app.tick_ghost_swing(10.5).is_some(), "half a second on, it is still swaying");
-        assert!(app.ghost_swing.abs() < GHOST_SWING_MAX && app.ghost_swing < 0.0, "and smaller, still trailing");
-        assert_eq!(app.tick_ghost_swing(11.2), None, "a second later it has settled");
-        assert_eq!((app.ghost_swing, app.tick_ghost_swing(12.0)), (0.0, None), "and stays still");
-    }
-
-    #[test]
-    fn the_ghost_follows_the_hand_and_stays_where_it_is_let_go() {
-        let mut app = App { fx_on: true, ..App::default() };
-        app.dirty = false;
-        assert_eq!((app.ghost_drag, app.ghost_at), (None, None), "it starts on its own spots");
-        // A hand on the face does not move the ghost until the pointer moves, but the view is told.
-        app.ghost_grab((24.0, 150.0));
-        assert_eq!(app.ghost_drag, Some((24.0, 150.0)), "the place it stood at the press is kept");
-        assert!(app.dirty, "grabbing it rebuilds the view");
-        app.dirty = false;
-        app.ghost_drag_to((300.0, 120.0));
-        assert_eq!(app.ghost_at, Some((300.0, 120.0)), "the column follows the hand");
-        assert!(app.dirty, "moving it rebuilds the view");
-        app.dirty = false;
-        app.ghost_release();
-        assert_eq!(app.ghost_drag, None, "the hand is off");
-        assert_eq!(app.ghost_at, Some((300.0, 120.0)), "letting go keeps it where it was put");
-        assert!(app.dirty, "letting go rebuilds the view");
-        app.dirty = false;
-        // A hand that never grabbed it cannot move it.
-        app.ghost_drag_to((10.0, 10.0));
-        assert_eq!(app.ghost_at, Some((300.0, 120.0)), "nothing moves the ghost but a drag");
-        assert!(!app.dirty);
-        // The next automatic drift takes it back to its round, so a spot is never lost for good.
-        app.clock = app.ghost_moved_at + GHOST_MOVE;
-        assert!(app.tick_ghost(app.clock));
-        assert_eq!(app.ghost_at, None, "the drift wins again");
-    }
-
-    #[test]
-    fn the_tagline_rises_each_minute_and_the_ghost_line_prints_out_each_quarter_hour() {
-        let mut app = App { fx_on: true, ..App::default() };
-        assert_eq!(app.tagline_reveal(), 0.0, "at the minute's edge the line is still inside the printer");
-        app.clock = TAGLINE_RISE + 0.05;
-        assert_eq!(app.tagline_reveal(), 1.0, "a moment later it is out");
-        app.clock = TAGLINE_TURN - 0.5;
-        assert_eq!(app.tagline_reveal(), 1.0, "and it stays out for the rest of the minute");
-        let first = app.tagline();
-        app.clock = TAGLINE_TURN + 0.1;
-        assert_ne!(app.tagline(), first, "the next minute brings another line");
-        assert!(app.tagline_reveal() < 1.0, "which comes up from below in its turn");
-        assert!(app.tick_tagline(app.clock) && !app.tick_tagline(app.clock), "the turn is noticed once");
-        // The rise is the app's own face, not an effect: it keeps the window ticking with FX off,
-        // then lets it rest until the next minute.
-        app.fx_on = false;
-        app.clock = 0.0;
-        assert_eq!(app.tick_interval(), Some(FRAME_MOVE), "the line coming up keeps the window moving");
-        app.clock = TAGLINE_RISE;
-        assert_eq!(app.tick_interval(), None, "once it is out, the window rests");
-        app.clock = TAGLINE_TURN + 0.2;
-        assert_eq!(app.tick_interval(), Some(FRAME_MOVE), "and rises again the next minute");
-
-        let mut ghost = App { fx_on: true, ..App::default() };
-        ghost.refresh();
-        assert!(!ghost.ghost_line_shown().1, "the first ghost line sits still");
-        ghost.clock = GHOST_TURN + 0.2;
-        assert!(ghost.ghost_line_shown().1, "a new ghost line prints itself out");
-        ghost.clock = GHOST_TURN + 5.0;
-        assert!(!ghost.ghost_line_shown().1, "then it stays there for fifteen minutes");
-        ghost.ghost_poke();
-        assert!(ghost.ghost_line_shown().1, "a tap starts another line at once");
-    }
-
-    #[test]
-    fn a_new_tab_makes_the_ghost_explain_it() {
-        let mut app = App { clock: 40.0, ..App::default() };
-        let hints: std::collections::HashSet<&str> = Mode::ALL.iter().map(|m| voice::mode_hint(*m)).collect();
-        assert!(!hints.contains(app.ghost_line()), "no switch yet: the window opens on a usual line");
-        app.dirty = false;
-        app.switch_mode(Mode::Terminal);
-        assert_eq!(app.mode, Mode::Terminal);
-        assert_eq!(app.ghost_line(), voice::mode_hint(Mode::Terminal), "the new tab says what it is for");
-        assert_eq!(app.ghost_said_at, Some(40.0), "and the hint types out from the switch");
-        assert!(app.dirty, "switching rebuilds the view");
-    }
-
-    #[test]
-    fn the_hint_gives_way_to_the_tab_s_usual_lines_after_twelve_seconds() {
-        let mut app = App { clock: 5.0, ..App::default() };
-        app.switch_mode(Mode::Image);
-        assert_eq!(app.ghost_line(), voice::mode_hint(Mode::Image));
-        app.clock = 5.0 + GHOST_HINT - 1.0;
-        assert_eq!(app.ghost_line(), voice::mode_hint(Mode::Image), "still explaining");
-        app.clock = 5.0 + GHOST_HINT;
-        let mood = app.ghost_mood();
-        let pool: std::collections::HashSet<&str> = (0..120).map(|seed| voice::ghost(Mode::Image, mood, seed)).collect();
-        assert!(pool.contains(app.ghost_line()), "now one of the Image tab's own lines");
-    }
-
-    #[test]
-    fn pressing_the_tab_you_are_on_changes_nothing() {
-        let mut app = App { clock: 30.0, ..App::default() };
-        app.switch_mode(Mode::Codes);
-        app.clock = 33.0;
-        let (at, said) = (app.mode_at, app.ghost_said_at);
-        app.switch_mode(Mode::Codes);
-        assert_eq!(app.mode, Mode::Codes, "the mode stays");
-        assert_eq!((app.mode_at, app.ghost_said_at), (at, said), "and the hint is not started over");
-    }
-
-    #[test]
-    fn a_typed_line_keeps_its_last_frame() {
-        let (shown, typing) = reveal("abc", 0.0);
-        assert_eq!(shown, "");
-        assert!(typing, "the cursor runs before the first character");
-        let done = 3.0 / TYPE_CPS;
-        let (shown, typing) = reveal("abc", done);
-        assert_eq!(shown, "abc");
-        assert!(typing, "one last frame shows the whole line with its cursor");
-        assert!(!reveal("abc", done + 0.2).1, "then the cursor stops and the window can rest");
-    }
-
-    #[test]
-    fn picking_a_theme_fills_an_empty_box_resets_the_form_and_changes_the_ticket() {
-        let mut app = App::default();
-        app.set_theme(Theme::Receipt);
-        assert!(app.text.display().0.contains("Coffee"), "an empty box gets the example");
-        let plain_h = render::text(&app.text.display().0, app.text_opts).unwrap().height;
-        assert!(app.compose().unwrap().height > plain_h + 200);
-        app.set_theme(Theme::Diner);
-        assert_eq!(app.text.display().0, Theme::Diner.sample(), "an untouched example follows the theme");
-        app.set_theme(Theme::Receipt);
-        app.edit_for("store").replace_text("MY SHOP");
-        assert_eq!(app.theme_fields().get("store").map(String::as_str), Some("MY SHOP"));
-        app.text = TextEdit::new("Mine 1.00");
-        app.set_theme(Theme::Diner);
-        assert_eq!(app.text.display().0, "Mine 1.00", "your own text is kept");
-        assert_eq!(app.theme_fields().get("place").map(String::as_str), Some(""), "the form starts empty");
-        app.set_theme(Theme::Plain);
-        assert_eq!(app.compose().unwrap().height, render::text("Mine 1.00", app.text_opts).unwrap().height);
-    }
-
-    #[test]
-    fn a_theme_tile_clicked_picks_the_theme_and_pulled_onto_the_printer_prints_with_it() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), link: Link::Online("p".into()), ..App::default() };
-        app.theme_drag_start(Theme::Fortune);
-        app.drag_end(false);
-        assert_eq!(app.theme, Theme::Fortune, "a click picks it");
-        assert!(rx.try_recv().is_err(), "and prints nothing");
-        app.theme_drag_start(Theme::Receipt);
-        app.drag_move(80.0, 0.0);
-        app.over_stage = true;
-        app.drag_end(false);
-        assert_eq!(app.theme, Theme::Receipt);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))), "let go over the printer, it prints");
-        app.printing = Printing::Idle;
-        app.theme_drag_start(Theme::Diner);
-        app.drag_move(80.0, 0.0);
-        app.drag_end(false);
-        assert_eq!(app.theme, Theme::Receipt, "let go anywhere else, nothing happens");
-    }
-
-    #[test]
-    fn without_an_image_cache_there_are_no_gallery_pictures_and_no_ticking() {
-        let mut app = App::default();
-        assert!(app.tick_theme_thumbs().is_none());
-        assert!(app.theme_thumbs.is_empty());
-    }
-
-    #[test]
-    fn a_silly_form_can_be_shuffled_blanked_and_lose_its_closing_line() {
-        let mut app = App::default();
-        app.set_theme(Theme::Complaint);
-        let first = app.compose().unwrap();
-        app.shuffle_form();
-        let shuffled = app.compose().unwrap();
-        assert_ne!(shuffled, first, "other wording after a shuffle");
-        app.closing_line = false;
-        assert!(app.compose().unwrap().height < shuffled.height, "no closing line");
-        app.blank_form();
-        assert!(app.text.display().0.is_empty() && app.compose().is_ok(), "a blank sheet still prints");
-        app.set_theme(Theme::Diner);
-        assert_eq!(app.form_shuffle, 0);
-    }
-
-    #[test]
-    fn writing_on_the_preview_edits_the_form_and_never_changes_what_is_printed() {
-        let mut app = App::default();
-        app.set_theme(Theme::Complaint);
-        app.refresh();
-        assert!(app.regions.iter().any(|r| r.key == "name"), "the form says where it can be written on");
-        let clean = app.composed.clone().unwrap();
-        app.edit_region("name");
-        app.edit_for("name").replace_text("Alex");
-        app.edit_for("name").focused = true;
-        app.refresh();
-        assert_eq!(app.editing.as_deref(), Some("name"));
-        assert_ne!(app.composed.clone().unwrap(), clean, "the typed name is in the ticket");
-        let with_name = app.composed.clone().unwrap();
-        app.edit_region("body");
-        assert!(!app.edit_for("name").focused && app.text.focused, "focus moves with the region");
-        app.refresh();
-        assert_eq!(app.composed.clone().unwrap(), with_name, "what prints is the real ticket, not the one with a blank part");
-        app.stop_editing();
-        assert!(app.editing.is_none() && !app.text.focused);
-        app.set_theme(Theme::Receipt);
-        app.refresh();
-        assert!(!app.regions.is_empty() && app.editing.is_none());
-    }
-
-    #[test]
-    fn writing_freezes_the_ticket_height_until_the_box_closes() {
-        let mut app = App::default();
-        app.set_theme(Theme::Complaint);
-        app.text = TextEdit::new("A short complaint.");
-        app.refresh();
-        let before = app.ticket_height();
-        assert!(before > render::TEETH as f32, "the preview has a ticket to lay out");
-        app.edit_region("body");
-        assert_eq!(app.edit_room, Some(before), "the box freezes the layout at the ticket it opened on");
-        // A much longer message draws a taller ticket: the preview must not follow it while the
-        // box is open, or the printer and the sheet's window would move on every keystroke.
-        app.text = TextEdit::new("A long complaint, line after line.\n".repeat(20));
-        app.refresh();
-        assert_eq!(app.editing.as_deref(), Some("body"), "the box stays open");
-        assert_eq!(app.ticket_height(), before, "the layout keeps the height it opened at");
-        app.stop_editing();
-        assert_eq!(app.edit_room, None, "closing the box drops the frozen height");
-        app.refresh();
-        assert!(app.ticket_height() > before, "the layout follows the grown ticket again");
-    }
-
-    #[test]
-    fn another_theme_does_not_keep_a_frozen_height() {
-        let mut app = App::default();
-        app.set_theme(Theme::Complaint);
-        app.refresh();
-        app.edit_region("body");
-        assert!(app.edit_room.is_some());
-        app.set_theme(Theme::Receipt);
-        assert!(app.edit_room.is_none() && app.editing.is_none(), "a new theme starts a new layout");
-    }
-
-    #[test]
-    fn every_part_of_every_theme_can_be_written_on_in_the_preview_or_in_the_bar() {
-        for theme in Theme::all() {
-            // The label themes draw their fields only, never the text box: a tag has room for a
-            // few short lines, so `body` is nowhere on the paper. Skip them here; what they print
-            // with is checked by `a_label_theme_prints_from_the_text_tab`.
-            if theme.target() == render::Target::Label {
-                continue;
-            }
-            let mut app = App::default();
-            app.set_theme(theme);
-            app.text = TextEdit::new("First text");
-            app.refresh();
-            let before = app.composed.clone().unwrap_or_else(|e| panic!("{}: {e}", theme.id()));
-            let mut keys: Vec<&str> = vec!["body"];
-            keys.extend(theme.fields().iter().map(|f| f.key));
-            let unmapped = app.unmapped();
-            for key in &keys {
-                // A part is written on where it is drawn, or, when the theme cannot say where, in the bar.
-                let on_paper = app.regions.iter().any(|r| r.key == *key);
-                assert!(on_paper || unmapped.iter().any(|(k, _)| k == key), "{}: {key} has nowhere to be written", theme.id());
-                assert!(!(on_paper && unmapped.iter().any(|(k, _)| k == key)), "{}: {key} is in both", theme.id());
-                app.edit_region(key);
-                assert_eq!(app.editing.as_deref(), Some(*key), "{}", theme.id());
-                app.refresh();
-                assert_eq!(app.editing.as_deref(), Some(*key), "{}: a refresh keeps the editing open", theme.id());
-            }
-            app.region_edit_mut("body").replace_text("Second text, a little longer");
-            assert_eq!(app.text.display().0, "Second text, a little longer", "{}", theme.id());
-            for f in theme.fields() {
-                let want: *const TextEdit = app.theme_edits.get(f.key).unwrap_or_else(|| panic!("{}: no box for {}", theme.id(), f.key));
-                let got: *const TextEdit = app.region_edit_mut(f.key);
-                assert!(std::ptr::eq(want, got), "{}: field {} reaches its own box", theme.id(), f.key);
-            }
-            app.refresh();
-            assert_ne!(app.composed.clone().unwrap(), before, "{}: what is typed changes the ticket", theme.id());
-            app.stop_editing();
-            assert!(app.editing.is_none(), "{}", theme.id());
-        }
-    }
-
-    #[test]
-    fn writing_on_the_preview_goes_with_the_text_tab_and_the_theme() {
-        let mut app = App::default();
-        app.set_theme(Theme::Receipt);
-        app.refresh();
-        assert!(app.regions.iter().any(|r| r.key == "store"), "a receipt says where its store name is");
-        app.edit_region("store");
-        app.mode = Mode::Codes;
-        app.refresh();
-        assert!(app.editing.is_none(), "leaving the Text tab ends the writing");
-        assert!(!app.regions.iter().any(|r| r.key == "store"), "and drops the form's parts");
-        assert!(app.regions.iter().all(|r| r.key == "_code"), "the blank Codes sheet has its own box");
-        app.mode = Mode::Text;
-        app.edit_region("body");
-        app.set_theme(Theme::Fortune);
-        assert!(app.editing.is_none(), "so does another theme");
-    }
-
-    #[test]
-    fn each_field_keeps_its_own_value_when_another_is_written_next() {
-        let mut app = App::default();
-        app.set_theme(Theme::Receipt);
-        app.edit_for("store").replace_text("MY SHOP");
-        app.edit_for("address").replace_text("12 Rue du Pain");
-        app.refresh();
-        app.edit_for("date").replace_text("yesterday");
-        let fields = app.theme_fields();
-        assert_eq!(fields.get("store").map(String::as_str), Some("MY SHOP"));
-        assert_eq!(fields.get("address").map(String::as_str), Some("12 Rue du Pain"));
-        assert_eq!(fields.get("date").map(String::as_str), Some("yesterday"));
-    }
-
-    #[test]
-    fn a_theme_swap_under_the_form_does_not_move_a_value_into_another_key() {
-        // `reload_themes` puts another theme under the form without `set_theme` (it assigns
-        // `self.theme` when a custom theme was edited or removed). Boxes are keyed, so the store
-        // name cannot land in the first box of whatever theme comes back.
-        let mut app = App::default();
-        app.set_theme(Theme::Receipt);
-        app.edit_for("store").replace_text("MY SHOP");
-        app.theme = Theme::Diner;
-        let fields = app.theme_fields();
-        assert_eq!(fields.get("place").map(String::as_str), Some(""), "the new form starts empty");
-        assert_eq!(fields.get("table").map(String::as_str), Some(""));
-        assert!(!fields.values().any(|v| v == "MY SHOP"), "the value is in no field of the new theme");
-        let kept = app.theme_edits.get("store").map(|e| e.display().0.clone()).unwrap_or_default();
-        assert_eq!(kept, "MY SHOP", "it stayed on its own key");
-        // The old key is not part of the new theme: asking for it starts nothing.
-        app.edit_region("store");
-        assert!(app.editing.is_none(), "a key the theme no longer has cannot be written on");
-        assert!(!app.text.focused, "and it does not take over the text box");
-    }
-
-    #[test]
-    fn a_new_theme_starts_with_empty_boxes() {
-        let mut app = App::default();
-        app.set_theme(Theme::Receipt);
-        app.edit_for("store").replace_text("MY SHOP");
-        app.edit_for("date").replace_text("yesterday");
-        app.set_theme(Theme::Receipt);
-        for f in Theme::Receipt.fields() {
-            assert_eq!(app.theme_fields().get(f.key).map(String::as_str), Some(""), "{} starts empty", f.key);
-        }
-        assert!(app.theme_edits.values().all(|e| e.display().0.is_empty()), "no box keeps an old value");
-    }
-
-    #[test]
-    fn a_part_the_theme_no_longer_has_does_not_write_into_the_body() {
-        let mut app = App::default();
-        app.set_theme(Theme::Receipt);
-        app.refresh();
-        app.text.replace_text("keep me");
-        assert!(!app.regions.iter().any(|r| r.key == "gone"), "not on the paper");
-        assert!(!app.unmapped().iter().any(|(k, _)| *k == "gone"), "not in the bar either");
-        app.edit_region("gone");
-        assert!(app.editing.is_none(), "a key no theme has starts no writing");
-        assert!(!app.text.focused && app.text.display().0 == "keep me", "and leaves the body box alone");
-    }
-
-    #[test]
-    fn an_unchanged_ticket_keeps_its_picture_and_an_idle_window_asks_for_no_redraw() {
-        let mut app = App::default();
-        // Past the tagline's rise: an idle window then asks for nothing.
-        app.clock = TAGLINE_RISE;
-        app.set_theme(Theme::Receipt);
-        app.refresh();
-        let first = app.shown.clone();
-        assert!(first.is_some());
-        app.touch();
-        app.refresh();
-        assert_eq!(app.shown, first);
-        assert_eq!(app.tick_interval(), None);
-    }
-
-    /// `cargo test --release refresh_cost -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn refresh_cost() {
-        for theme in [Theme::Plain, Theme::Receipt, Theme::Complaint, Theme::Parchment] {
-            let mut app = App::default();
-            app.set_theme(theme);
-            app.refresh();
-            let t = std::time::Instant::now();
-            for i in 0..20 {
-                app.text = TextEdit::new(format!("Line {i} of the text
-and another one"));
-                app.refresh();
-            }
-            println!("{}: {:.1} ms per refresh", theme.id(), t.elapsed().as_secs_f64() * 1000.0 / 20.0);
-        }
-    }
-
-    #[test]
-    fn ctrl_or_cmd_p_is_the_print_button() {
-        use rune::{Key, Mods};
-        let chord = |c: char, mods: Mods| KeyEvent { key: Key::Command(c), mods };
-        let cmd = Mods { cmd: true, ..Mods::default() };
-        assert!(App::is_print_shortcut(&chord('p', cmd)));
-        assert!(App::is_print_shortcut(&chord('P', cmd)), "either case");
-        assert!(!App::is_print_shortcut(&chord('p', Mods { cmd: true, shift: true, ..Mods::default() })), "Shift+Ctrl+P is not Print");
-        assert!(!App::is_print_shortcut(&chord('o', cmd)));
-        assert!(!App::is_print_shortcut(&KeyEvent { key: Key::Text("p".into()), mods: Mods::default() }), "typing p prints nothing");
-        // It does what the button does: offline, the same refusal and no crash.
-        let mut app = App::default();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        assert!(app.key_shortcut(&chord('p', cmd)));
-        assert!(app.press_at.is_some(), "the button's own press happened");
-        assert!(!app.key_shortcut(&chord('x', cmd)));
-    }
-
-    #[test]
-    fn drawer_fx_and_escape_controls_all_ask_for_a_redraw() {
-        // `poll` rebuilds the view only when `dirty` is set, so a drawer control that just flips
-        // the flag is a dead button: opening it changed nothing on screen.
-        let mut app = App::default();
-        app.dirty = false;
-        app.toggle_drawer();
-        assert!(app.drawer_open);
-        assert!(app.dirty, "opening the drawer must mark the app dirty");
-        app.dirty = false;
-        app.toggle_drawer();
-        assert!(!app.drawer_open);
-        assert!(app.dirty, "closing it from the button must mark the app dirty too");
-
-        app.toggle_drawer();
-        assert!(app.drawer_open);
-        app.dirty = false;
-        let esc = KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
-        assert!(app.key_shortcut(&esc), "Escape is the app's");
-        assert!(!app.drawer_open);
-        assert!(app.dirty, "Escape must mark the app dirty");
-
-        // The FX switch in the top bar had the same dead-control shape.
-        app.dirty = false;
-        let fx = app.fx_on;
-        app.set_effects_quiet(!fx);
-        assert_eq!(app.fx_on, !fx);
-        assert!(app.dirty, "flipping FX must mark the app dirty");
-    }
-
-    #[test]
-    fn surprise_me_fills_the_text_box_and_picks_a_fitting_font() {
-        let mut app = App::default();
-        for _ in 0..24 {
-            app.surprise_me();
-            assert!(!app.text.display().0.trim().is_empty());
-            assert_eq!(app.mode, Mode::Text);
-        }
-    }
-
-    #[test]
-    fn finishing_a_print_and_an_error_stamp_the_clock_for_the_effects() {
-        let mut app = App { clock: 12.5, printing: Printing::Running { progress: 0.5 }, ..App::default() };
-        app.apply(Event::PrintDone);
-        assert_eq!(app.printing.done_at(), Some(12.5));
-        app.apply(Event::Error("connection failed".into()));
-        assert_eq!(app.error_at, Some(12.5));
-        app.clock = 20.0;
-        app.print();
-        assert_eq!(app.press_at, Some(20.0));
-    }
-
-    fn write_png(path: &std::path::Path) {
-        image::RgbaImage::from_pixel(24, 16, image::Rgba([20, 20, 20, 255])).save(path).unwrap();
-    }
-
-    fn gallery_app(tag: &str, auto: bool, online: bool) -> (App, tokio::sync::mpsc::UnboundedReceiver<Cmd>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("tronic-app-gallery-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), link: if online { Link::Online("p".into()) } else { Link::Offline }, ..App::default() };
-        app.gallery.set_dir(dir.clone());
-        app.gallery.auto = auto;
-        (app, rx, dir)
-    }
-
-    #[test]
-    fn a_picture_dropped_in_the_watched_folder_prints_by_itself_once_it_has_settled() {
-        let (mut app, mut rx, dir) = gallery_app("auto", true, true);
-        write_png(&dir.join("old.png"));
-        let t0 = Instant::now();
-        app.tick_gallery(t0);
-        write_png(&dir.join("new.png"));
-        app.tick_gallery(t0 + gallery::SCAN_EVERY);
-        assert!(rx.try_recv().is_err(), "first sight: not printed yet, it may still be copying");
-        app.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
-        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("the new picture was not printed") };
-        assert!(job.len() > 4);
-        assert_eq!(app.gallery.auto_printed, 1);
-        assert_eq!(app.source.as_ref().map(|s| s.name.as_str()), Some("new.png"));
-        assert_eq!(app.mode, Mode::Image);
-        assert!(rx.try_recv().is_err(), "and the old one never printed");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn arrivals_wait_for_a_free_connected_printer_and_never_print_with_the_watcher_off() {
-        let (mut app, mut rx, dir) = gallery_app("wait", true, false);
-        let t0 = Instant::now();
-        app.tick_gallery(t0);
-        write_png(&dir.join("a.png"));
-        app.tick_gallery(t0 + gallery::SCAN_EVERY);
-        app.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
-        assert_eq!(app.gallery.queue.len(), 1, "queued while the printer is offline");
-        assert!(rx.try_recv().is_err());
-        app.link = Link::Online("p".into());
-        app.printing = Printing::Sending;
-        app.tick_gallery(t0 + gallery::SCAN_EVERY * 3);
-        assert!(rx.try_recv().is_err(), "and while it is busy");
-        app.printing = Printing::Idle;
-        app.tick_gallery(t0 + gallery::SCAN_EVERY * 4);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))));
-        assert!(app.gallery.queue.is_empty());
-
-        let (mut quiet, mut rx2, dir2) = gallery_app("quiet", false, true);
-        quiet.tick_gallery(t0);
-        write_png(&dir2.join("b.png"));
-        quiet.tick_gallery(t0 + gallery::SCAN_EVERY);
-        quiet.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
-        assert!(rx2.try_recv().is_err(), "the watcher is off: the folder is left alone");
-        assert_eq!(quiet.gallery.entries.len(), 1, "but the gallery still lists it");
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&dir2);
-    }
-
-    #[test]
-    fn switching_the_watcher_off_forgets_what_was_waiting() {
-        let (mut app, _rx, dir) = gallery_app("off", true, false);
-        app.gallery.queue.push_back(dir.join("x.png"));
-        app.gallery.auto_printed = 3;
-        app.set_auto_print(false);
-        assert!(app.gallery.queue.is_empty() && app.gallery.auto_printed == 0 && !app.gallery.auto);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_dropped_picture_is_shown_ready_to_print_never_printed_by_itself() {
-        let (mut app, mut rx, dir) = gallery_app("drop", false, false);
-        let pic = dir.join("dropped.png");
-        write_png(&pic);
-        app.drop_files(&[dir.join("notes.txt"), pic.clone()]);
-        assert_eq!(app.mode, Mode::Image);
-        assert_eq!(app.source.as_ref().map(|s| s.name.as_str()), Some("dropped.png"));
-        assert!(rx.try_recv().is_err(), "a drop only shows the picture");
-
-        app.drop_files(&[dir.join("only.txt")]);
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("not a picture")));
-
-        app.link = Link::Online("p".into());
-        app.drop_files(&[pic]);
-        assert!(rx.try_recv().is_err(), "even connected, a drop waits for Print");
-        assert_eq!(app.source.as_ref().map(|s| s.name.as_str()), Some("dropped.png"));
-        assert!(app.status.contains("Print"), "the status says what to do next: {}", app.status);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn flames_burn_while_printing_then_give_way_to_smoke_that_clears() {
-        let mut app = App { fx_on: true, printing: Printing::Running { progress: 0.5 }, clock: 10.0, ..App::default() };
-        assert!(app.flame() > 0.5 && app.smoke() > 0.0 && app.smoke() < 0.5, "printing: flames and a light haze");
-        app.printing = Printing::Done { at: 10.0 };
-        app.clock = 10.5;
-        assert!(app.flame() > 0.0 && app.smoke() > 0.4, "just finished: the flames are dying and smoke is rising");
-        app.clock = 12.0;
-        assert_eq!(app.flame(), 0.0);
-        assert!(app.smoke() > 0.7, "later: no flames, only smoke");
-        app.clock = 15.5;
-        assert!(app.smoke() > 0.0 && app.smoke() < 0.15, "the smoke is nearly gone");
-        app.clock = 16.5;
-        assert_eq!(app.smoke(), 0.0);
-        app.composed = Ok(Bitmap::blank(5));
-        assert_eq!(app.tick_interval(), None, "and the window rests again (with a ticket on the paper)");
-        app.fx_on = false;
-        app.clock = 11.5;
-        assert_eq!(app.smoke(), 0.0, "no effects, no smoke");
-    }
-
-    #[test]
-    fn moving_a_slider_does_not_rescale_the_picture_again() {
-        let mut app = App::default();
-        app.source = Some(render::Source::from_image("t", image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([90, 90, 90, 255])))));
-        app.mode = Mode::Image;
-        app.refresh();
-        let first = app.prepared.as_ref().map(|(_, _, _, _, p)| p.identity());
-        assert!(first.is_some());
-        app.pic_opts.brightness = 0.4;
-        app.pic_opts.contrast = -0.3;
-        app.refresh();
-        assert_eq!(app.prepared.as_ref().map(|(_, _, _, _, p)| p.identity()), first, "same scaled picture: only the tone changed");
-        app.pic_opts.rotate = 1;
-        app.refresh();
-        assert_ne!(app.prepared.as_ref().map(|(_, _, _, _, p)| p.identity()), first, "a rotation needs a new one");
-    }
-
-    #[test]
-    fn the_label_cache_keeps_the_scaled_picture_between_identical_crops() {
-        // 300×120, left half black, right half white: moving the 30:14 window selects other pixels.
-        let mut rgba = image::RgbaImage::from_pixel(300, 120, image::Rgba([255, 255, 255, 255]));
-        for y in 0..120 {
-            for x in 0..150 {
-                rgba.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
-            }
-        }
-        let mut app = App::default();
-        app.preferred_kind = Some(protocol::Kind::Label);
-        app.mode = Mode::Image;
-        app.pic_opts.crop = Some(render::Crop::centered(30.0 / 14.0));
-        app.source = Some(render::Source::from_image("t", image::DynamicImage::ImageRgba8(rgba)));
-        let cached = |app: &App| app.label_prepared.as_ref().map(|(_, _, _, _, _, p)| p.identity());
-        let first = app.compose_image().expect("a label draws");
-        let scaled = cached(&app);
-        assert!(scaled.is_some(), "the scaled label is kept");
-        let second = app.compose_image().expect("a label draws");
-        assert_eq!(first, second, "the same crop gives the same label");
-        assert_eq!(cached(&app), scaled, "and does not rescale again");
-        // Brightness and contrast are cheap: they must not throw the scaled label away.
-        app.pic_opts.brightness = 0.3;
-        app.pic_opts.contrast = -0.2;
-        app.compose_image().expect("a label draws");
-        assert_eq!(cached(&app), scaled, "only the tone changed");
-        // A moved window is another scale, and another part of the picture.
-        app.pic_opts.crop = Some(render::Crop { aspect: 30.0 / 14.0, x: 0.1, y: 0.5 });
-        let moved = app.compose_image().expect("a label draws");
-        assert_ne!(cached(&app), scaled, "a moved window needs a new scale");
-        assert_ne!(moved, first, "and selects other pixels");
-    }
-
-    #[test]
-    fn a_short_press_on_a_thumbnail_picks_it_and_a_pull_onto_the_preview_shows_it() {
-        let (mut app, mut rx, dir) = gallery_app("dnd", false, true);
-        let pic = dir.join("dog.png");
-        write_png(&pic);
-
-        app.drag_start(pic.clone());
-        app.drag_move(1.0, 2.0);
-        app.drag_end(false);
-        assert_eq!(app.gallery.selected.as_deref(), Some(pic.as_path()), "a click picks it");
-        assert!(rx.try_recv().is_err(), "and does not print");
-
-        app.drag_start(pic.clone());
-        app.drag_move(120.0, 40.0);
-        app.over_stage = false;
-        app.drag_end(false);
-        assert!(rx.try_recv().is_err(), "let go away from the printer: nothing happens");
-
-        app.drag_start(pic.clone());
-        app.drag_move(300.0, 10.0);
-        app.over_stage = true;
-        app.drag_end(true);
-        assert!(rx.try_recv().is_err(), "a cancelled drag (Escape) prints nothing");
-
-        app.drag_start(pic.clone());
-        app.drag_move(300.0, 10.0);
-        app.over_stage = true;
-        app.drag_end(false);
-        assert!(rx.try_recv().is_err(), "let go over the printer: it is shown, not printed");
-        assert_eq!(app.source.as_ref().map(|s| s.name.as_str()), Some("dog.png"));
-        assert!(app.status.contains("Print"), "the status says what to do next: {}", app.status);
-        assert!(app.drag.is_none() && !app.over_stage && app.pointer.is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn printing_repeats_the_job_for_each_copy() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), link: Link::Online("p".into()), copies: 3, ..App::default() };
-        app.text = TextEdit::new("hi");
-        app.refresh();
-        app.print();
-        let Some(Cmd::Print(job)) = rx.try_recv().ok() else { panic!("no job sent") };
-        let activations = job.iter().filter(|c| c.as_slice() == [0x10, 0xFF, 0xF1, 0x03]).count();
-        assert_eq!(activations, 3);
-        assert!(app.printing.is_busy());
-    }
-
-    #[test]
-    fn cropped_preview_keeps_clickable_regions() {
-        let mut app = App::default();
-        app.text = TextEdit::new("line\n".repeat(400));
-        app.refresh();
-        println!("CROPTEST height={} cropped={} crop={} regions={}", app.composed.as_ref().unwrap().height, app.preview_cropped, app.preview_crop, app.regions.len());
-        assert!(app.preview_cropped, "long ticket is cropped for the preview");
-        assert!(!app.regions.is_empty(), "cropped tail still has in-place regions");
-        for r in &app.regions {
-            assert!(r.y1 <= 8000, "region outside the visible tail: {r:?}");
-        }
-    }
-
-    #[test]
-    fn scan_printers_sends_a_scan_without_dropping_the_link() {
-        let (mut app, mut rx) = online_app();
-        app.scan_printers();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Scan)), "a scan is asked for");
-        assert!(rx.try_recv().is_err(), "nothing else is sent");
-        assert!(matches!(app.link, Link::Online(_)), "the current link stays up");
-        assert!(app.scanning, "a scan is running");
-    }
-
-    #[test]
-    fn a_discovered_list_ends_the_scan() {
-        let mut app = App { scanning: true, ..App::default() };
-        app.apply(Event::Discovered(Vec::new()));
-        assert!(!app.scanning, "the scan is over");
-        app.scanning = true;
-        app.apply(Event::Error("scan failed".into()));
-        assert!(!app.scanning, "an error ends the scan too");
-    }
-}
+mod tests;

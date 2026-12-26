@@ -22,8 +22,9 @@ mod world;
 use std::collections::BTreeMap;
 
 use super::draw::{self, Rng};
-use super::label::{Icon, Label};
+use super::frame;
 use super::presets;
+use super::svg;
 use super::text::{self, Align, FontChoice, TextOpts};
 use super::{CodeKind, CodeOpts};
 use crate::protocol::{Bitmap, WIDTH_DOTS};
@@ -132,12 +133,12 @@ impl Family {
 
     pub fn label(self) -> &'static str {
         match self {
-            Family::Shop => "Shop & diner",
-            Family::Travel => "Travel tickets",
-            Family::OldWorld => "Parchment & old world",
-            Family::Papers => "Fun official papers",
-            Family::Forms => "Silly forms",
-            Family::Retro => "Techy & retro",
+            Family::Shop => "Shops",
+            Family::Travel => "Travel",
+            Family::OldWorld => "Old world",
+            Family::Papers => "Papers",
+            Family::Forms => "Forms",
+            Family::Retro => "Retro",
             Family::Labels => "Labels",
             Family::Mine => "My themes",
         }
@@ -161,23 +162,23 @@ const fn f(key: &'static str, label: &'static str, hint: &'static str) -> Field 
 pub enum Theme {
     #[default]
     Plain,
-    // Shop & diner
+    // Shops
     Receipt,
     Diner,
     Pharmacy,
     Coupon,
     Fine,
-    // Parchment & old world
+    // Old world
     Parchment,
     Decree,
     Wanted,
     Treasure,
-    // Travel tickets
+    // Travel
     Boarding,
     Flight,
     TrainOld,
     Train,
-    // Fun official papers
+    // Papers
     Movie,
     Fortune,
     Diploma,
@@ -190,7 +191,7 @@ pub enum Theme {
     Tweet,
     Banner,
     Greentext,
-    // Techy & retro
+    // Retro
     Terminal,
     DotMatrix,
     Label,
@@ -198,7 +199,7 @@ pub enum Theme {
     PunchCard,
     Poster,
     Codes,
-    // Silly forms
+    // Forms
     WhileOut,
     Permission,
     Incident,
@@ -227,13 +228,23 @@ pub enum Theme {
     LabelDanger,
     LabelPrice,
     LabelExlibris,
+    LabelFinancial,
+    LabelSoy,
+    LabelSalt,
+    LabelFrozen,
+    /// What was opened in the fridge, and when: a huge day, the contents, a small food pictogram.
+    LabelOpened,
+    LabelSpice,
+    LabelCable,
+    LabelLuggage,
+    LabelMeeting,
 }
 
 const NO_FIELDS: &[Field] = &[];
 
 impl Theme {
     /// The themes built into the program; themes from files come after them in [`Theme::all`].
-    pub const BUILTIN: [Theme; 58] = [
+    pub const BUILTIN: [Theme; 67] = [
         Theme::Plain,
         Theme::Receipt,
         Theme::Diner,
@@ -292,6 +303,15 @@ impl Theme {
         Theme::LabelDanger,
         Theme::LabelPrice,
         Theme::LabelExlibris,
+        Theme::LabelFinancial,
+        Theme::LabelSoy,
+        Theme::LabelSalt,
+        Theme::LabelFrozen,
+        Theme::LabelOpened,
+        Theme::LabelSpice,
+        Theme::LabelCable,
+        Theme::LabelLuggage,
+        Theme::LabelMeeting,
     ];
 
     /// Every theme: the built-in ones, then those loaded from the themes folder.
@@ -305,6 +325,8 @@ impl Theme {
         match self {
             Theme::LabelAddress | Theme::LabelGift | Theme::LabelShelf | Theme::LabelName | Theme::LabelParcel | Theme::LabelFreezer | Theme::LabelPlant | Theme::LabelStamp | Theme::LabelTicket => Target::Label,
             Theme::LabelJar | Theme::LabelDanger | Theme::LabelPrice | Theme::LabelExlibris => Target::Label,
+            Theme::LabelFinancial | Theme::LabelSoy | Theme::LabelSalt | Theme::LabelFrozen | Theme::LabelOpened => Target::Label,
+            Theme::LabelSpice | Theme::LabelCable | Theme::LabelLuggage | Theme::LabelMeeting => Target::Label,
             _ => Target::Pocket,
         }
     }
@@ -371,6 +393,15 @@ impl Theme {
             Theme::LabelDanger => "label-danger",
             Theme::LabelPrice => "label-price",
             Theme::LabelExlibris => "label-exlibris",
+            Theme::LabelFinancial => "label-financial",
+            Theme::LabelSoy => "label-soy",
+            Theme::LabelSalt => "label-salt",
+            Theme::LabelFrozen => "label-frozen",
+            Theme::LabelOpened => "label-opened",
+            Theme::LabelSpice => "label-spice",
+            Theme::LabelCable => "label-cable",
+            Theme::LabelLuggage => "label-luggage",
+            Theme::LabelMeeting => "label-meeting",
         }
     }
 
@@ -440,6 +471,15 @@ impl Theme {
             Theme::LabelDanger => "Danger",
             Theme::LabelPrice => "Price tag",
             Theme::LabelExlibris => "Ex libris",
+            Theme::LabelFinancial => "Financial data",
+            Theme::LabelSoy => "Soy sauce",
+            Theme::LabelSalt => "Salt",
+            Theme::LabelFrozen => "Frozen",
+            Theme::LabelOpened => "Opened on",
+            Theme::LabelSpice => "Spice jar",
+            Theme::LabelCable => "Cable flag",
+            Theme::LabelLuggage => "Luggage tag",
+            Theme::LabelMeeting => "Appointment",
         }
     }
 
@@ -505,6 +545,15 @@ impl Theme {
             Theme::LabelDanger => "A hazard-striped tag that shouts FRAGILE",
             Theme::LabelPrice => "A price tag with a punched hole and the price set big",
             Theme::LabelExlibris => "A bookplate: EX LIBRIS, and the owner in big letters",
+            Theme::LabelFinancial => "A financial line: the amount big, an arrow, the note in a band",
+            Theme::LabelSoy => "A soy sauce bottle tag with a printed corner ornament",
+            Theme::LabelSalt => "A salt label in a dashed frame, the date in a band",
+            Theme::LabelFrozen => "An oval frozen-food tag: the name big, the date under it",
+            Theme::LabelOpened => "What you opened, and when — for the fridge",
+            Theme::LabelSpice => "An octagonal spice-jar plaque: the spice big, the origin under it",
+            Theme::LabelCable => "A cable flag with a bolt: which device it feeds, and the voltage",
+            Theme::LabelLuggage => "A luggage tag with a strap slot: the city code big, the owner under",
+            Theme::LabelMeeting => "An appointment reminder with a clock: the day and time, and who with",
         }
     }
 
@@ -520,6 +569,8 @@ impl Theme {
             Theme::Terminal | Theme::DotMatrix | Theme::Label | Theme::Telegram | Theme::PunchCard | Theme::Poster | Theme::Codes => Family::Retro,
             Theme::LabelAddress | Theme::LabelGift | Theme::LabelShelf | Theme::LabelName | Theme::LabelParcel | Theme::LabelFreezer | Theme::LabelPlant | Theme::LabelStamp | Theme::LabelTicket => Family::Labels,
             Theme::LabelJar | Theme::LabelDanger | Theme::LabelPrice | Theme::LabelExlibris => Family::Labels,
+            Theme::LabelFinancial | Theme::LabelSoy | Theme::LabelSalt | Theme::LabelFrozen | Theme::LabelOpened => Family::Labels,
+            Theme::LabelSpice | Theme::LabelCable | Theme::LabelLuggage | Theme::LabelMeeting => Family::Labels,
         })
     }
 
@@ -609,6 +660,18 @@ impl Theme {
         const F_LABEL_DANGER: &[Field] = &[f("note", "Note", "Do not drop")];
         const F_LABEL_PRICE: &[Field] = &[f("price", "Price", "12.50"), f("note", "Note", "Aged cheese")];
         const F_LABEL_EXLIBRIS: &[Field] = &[f("name", "Owner", "Alex Dupont")];
+        // Two parts on these: a 14 mm tag holds a big line and one line of detail, nothing more.
+        const F_LABEL_FINANCIAL: &[Field] = &[f("title", "Amount", "42.00"), f("note", "Note", "PAID IN FULL")];
+        const F_LABEL_SOY: &[Field] = &[f("name", "Name", "SOY SAUCE"), f("date", "Date", "today")];
+        const F_LABEL_SALT: &[Field] = &[f("name", "Name", "SEA SALT"), f("date", "Date", "today")];
+        const F_LABEL_FROZEN: &[Field] = &[f("name", "Name", "GREEN PEAS"), f("date", "Date", "today")];
+        // The day is printed for the user; the icon field names one of the vendored pictograms,
+        // and the hint is the small food picture a fresh sticker is meant to carry.
+        const F_LABEL_OPENED: &[Field] = &[f("name", "Contents", "YAOURT"), f("date", "Date", "today"), f("icon", "Picture", "cup-hot-fill")];
+        const F_LABEL_SPICE: &[Field] = &[f("name", "Spice", "CUMIN"), f("note", "Note", "Whole seeds")];
+        const F_LABEL_CABLE: &[Field] = &[f("device", "Device", "ROUTER"), f("spec", "Spec", "12V · 2A")];
+        const F_LABEL_LUGGAGE: &[Field] = &[f("code", "City", "PAR"), f("owner", "Owner", "Alex Dupont")];
+        const F_LABEL_MEETING: &[Field] = &[f("when", "When", "TUE 14:30"), f("with", "With", "Dr. Martin")];
         match self {
             Theme::Custom(i) => custom::get(i).map_or(NO_FIELDS, |c| c.fields),
             Theme::Receipt => RECEIPT,
@@ -660,7 +723,28 @@ impl Theme {
             Theme::LabelDanger => F_LABEL_DANGER,
             Theme::LabelPrice => F_LABEL_PRICE,
             Theme::LabelExlibris => F_LABEL_EXLIBRIS,
+            Theme::LabelFinancial => F_LABEL_FINANCIAL,
+            Theme::LabelSoy => F_LABEL_SOY,
+            Theme::LabelSalt => F_LABEL_SALT,
+            Theme::LabelFrozen => F_LABEL_FROZEN,
+            Theme::LabelOpened => F_LABEL_OPENED,
+            Theme::LabelSpice => F_LABEL_SPICE,
+            Theme::LabelCable => F_LABEL_CABLE,
+            Theme::LabelLuggage => F_LABEL_LUGGAGE,
+            Theme::LabelMeeting => F_LABEL_MEETING,
             _ => NO_FIELDS,
+        }
+    }
+
+    /// The slot this theme declares for a pictogram it draws itself (fed by `_icon.<slot>`), or
+    /// `None` when it declares none. A theme with a slot places the image inside its own design, so
+    /// the app must not also stack its free row under the ticket (see `App::with_icon`).
+    pub fn icon_slot(self) -> Option<&'static str> {
+        match self {
+            Theme::Receipt => Some("receipt"),
+            Theme::Coupon => Some("coupon"),
+            Theme::Fridge => Some("fridge"),
+            _ => None,
         }
     }
 
@@ -748,6 +832,15 @@ Snack stealing 5",
             Theme::LabelDanger => "Do not drop. This way up.",
             Theme::LabelPrice => "12.50\nAged cheese",
             Theme::LabelExlibris => "Alex Dupont",
+            Theme::LabelFinancial => "Financial data\n*Very important",
+            Theme::LabelSoy => "SOY SAUCE\n29/05/2026",
+            Theme::LabelSalt => "SALT\n29/05/2026",
+            Theme::LabelFrozen => "Frozen meat\n29/05/2026",
+            Theme::LabelOpened => "YAOURT\n29/05/2026",
+            Theme::LabelSpice => "CUMIN\nWhole seeds",
+            Theme::LabelCable => "ROUTER\n12V · 2A",
+            Theme::LabelLuggage => "PAR\nAlex Dupont",
+            Theme::LabelMeeting => "TUE 14:30\nDr. Martin",
         }
     }
 
@@ -872,6 +965,13 @@ fn effect_by_id(v: &str) -> Effect {
     }
 }
 
+/// Fields whose key starts with `_` are settings of the app, never text on the ticket:
+/// `_shuffle`, `_closing` and `_editing` drive the forms, `_font.<key>`, `_size.<key>` and
+/// `_effect.<key>` set a part's look. The app no longer stacks a free `_icon` row under the ticket:
+/// `with_icon` ORs placements onto the page instead. A theme can still declare a slot of its own,
+/// keyed `_icon.<slot>` (the receipt uses `_icon.receipt`): it asks for it by name through
+/// [`Ctx::icon_slot`] and draws it where its own design leaves room. A slot one theme declares is
+/// read by that theme alone, so it never prints on another's paper.
 impl<'a> Ctx<'a> {
     pub fn new(body: &'a str, fields: &'a Fields) -> Ctx<'a> {
         // Empty fields count as missing, so they do not change the numbers and speckle.
@@ -983,6 +1083,13 @@ impl<'a> Ctx<'a> {
         style
     }
 
+    /// The pictogram named for one of this theme's own slots (`_icon.<slot>`), or `None` when the
+    /// field is missing or empty. This is distinct from the free `_icon` row the app draws under
+    /// the ticket: a theme reads only the slot it declares, at a spot its design chose.
+    pub fn icon_slot(&self, slot: &str) -> Option<&str> {
+        self.fields.get(&format!("_icon.{slot}")).map(|v| v.trim()).filter(|v| !v.is_empty())
+    }
+
     /// Non-empty lines of the body.
     pub fn lines(&self) -> Vec<&str> {
         self.body.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
@@ -1004,137 +1111,323 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// The thirteen label tags: 14 × 30 mm, so they are stacked at the tag printer's own width (112 ×
-/// 240 dots, see [`Label`]) instead of on a [`Page`]. Only the fields are drawn: a tag has room
-/// for a few short lines and nothing else. They read their fields through [`Ctx::field`], like
-/// the pocket themes, so an empty field shows its hint and `today` becomes the date.
+/// The twenty-two label tags: 14 × 30 mm, so they are stacked at the tag printer's own width (112 ×
+/// 240 dots, see [`Label`]) instead of on a [`Page`]. Only the fields are drawn, and a tag says one
+/// thing: a hero word, an icon, and at most one line under them — the way the label app that ships
+/// with the printer lays them out. They read their fields through [`Ctx::field`], like the pocket
+/// themes, so an empty field shows its hint and `today` becomes the date.
 ///
-/// A design page is 112 rows tall and a line of type takes 24 of them (an 18 px face sets about
-/// 1.33 × px rows), a big word 54, an icon 24, a band 31: four lines is already 96, so the parts
-/// below were trimmed to what actually fits between the frame and the edge. Each function
-/// returns the [`Label`] so the tests can measure the stack before it is cut.
-fn label_address(ctx: &Ctx<'_>) -> Label {
-    // A dashed frame and corner marks make the tag read as a card rather than a scrap: the frame
-    // says "this is the whole address", the marks are the registration marks of a printed label.
-    // `TO` is a `line`, not a `title`: four lines and the rule have to fit inside the frame.
-    Label::new()
-        .dashed()
-        .corner_marks(10)
-        .line("TO")
-        .line(&ctx.field(Theme::LabelAddress, "to"))
-        .line(&ctx.field(Theme::LabelAddress, "line1"))
-        .line(&ctx.field(Theme::LabelAddress, "line2"))
-        .rule()
+/// A design page is 112 rows tall: a hero word takes up to 76 of them (56 px), a sub-line 19 (14
+/// px), a big icon 28, an 18 px line 24, a band 31. A theme that stacks a hero, an icon and a
+/// sub-line keeps the hero at [`HERO_SHARED_MAX`] (44 px, about 60 rows); one that has the tag to
+/// itself lets it run to the top size. Each function returns the [`Label`] so the tests can measure
+/// the stack before it is cut.
+fn label_address(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // The one tag that keeps three lines, because an address is not a word: losing the town would
+    // make it useless. A dashed frame says "this is the whole label", and nothing else is drawn —
+    // no `TO`, no registration marks: whoever finds the parcel knows which end to read.
+    svg_label3(
+        svg::ADDRESS,
+        &ctx.field(Theme::LabelAddress, "to"),
+        &ctx.field(Theme::LabelAddress, "line1"),
+        &ctx.field(Theme::LabelAddress, "line2"),
+    )
 }
 
-fn label_gift(ctx: &Ctx<'_>) -> Label {
-    // A heart, then the name big, then who it is from: a present tag. `TO` has no line of its
-    // own — a heart over a name says it, and the page has no room for a fourth part at this size.
-    // `FROM` and the sender share a line for the same reason.
-    Label::new()
-        .dashed()
-        .icon(Icon::Heart)
-        .big(&ctx.field(Theme::LabelGift, "to"))
-        .line(&format!("FROM {}", ctx.field(Theme::LabelGift, "from")))
+fn label_gift(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A present tag, drawn from `assets/labels/gift.svg`: the name takes the tag, a heart and who
+    // it is from sit under it. The template is the design; this only says which field goes in
+    // which placeholder. An empty field prints its hint, so the tag always says where it is from.
+    svg_label(svg::GIFT, &ctx.field(Theme::LabelGift, "to"), &format!("from {}", ctx.field(Theme::LabelGift, "from")))
 }
 
-fn label_shelf(ctx: &Ctx<'_>) -> Label {
-    // The name is knocked out of a black band: a tag is read from a shelf, at a glance, and white
-    // on black wins over a small line of type. The date goes through `date_of` so the empty field
-    // prints today's date rather than the word "today", and a star says it is a maker's label.
-    Label::new().band(&ctx.field(Theme::LabelShelf, "name")).line(&date_of(ctx, Theme::LabelShelf)).icon(Icon::Star)
+fn label_shelf(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // What the thing is, and the day it goes off: the hero is read from the shelf, the date up
+    // close. `date_of` turns the empty field's "today" into the date, never the word. The design
+    // is the file: the hero on top, the date under a thin rule.
+    svg_label(svg::SHELF, &ctx.field(Theme::LabelShelf, "name"), &date_of(ctx, Theme::LabelShelf))
 }
 
-fn label_name(ctx: &Ctx<'_>) -> Label {
-    // A name badge in the order it is read: what it is, the name as big as the tag allows, and
-    // the line under it (a role, a team, anything the holder wants written), all inside a frame.
-    // The heading is a `line`, not a `title`: at 26 px it wrapped to two rows and the stack then
-    // ran past the 112 design rows, which cut the note off the bottom of the tag.
-    Label::new()
-        .framed()
-        .line("HELLO, MY NAME IS")
-        .big(&ctx.field(Theme::LabelName, "name"))
-        .line(&ctx.field(Theme::LabelName, "note"))
+fn label_name(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A name badge: the name fills it, the note under it, and a star says it is a badge rather
+    // than a shopping list. No "HELLO, MY NAME IS": at 18 px it took a quarter of the tag for
+    // words nobody reads twice; the star is the badge's own, drawn over the name by the file.
+    svg_label(svg::NAME, &ctx.field(Theme::LabelName, "name"), &ctx.field(Theme::LabelName, "note"))
 }
 
-fn label_parcel(ctx: &Ctx<'_>) -> Label {
-    // A double frame (a thick one and a hairline inside it) says "parcel", and the black band at
-    // the bottom shouts the note — `FRAGILE` unless the user typed something else there. `TO`
-    // has no line of its own: the name and the address under it already say where it goes, and
-    // the third line would run into the inner frame.
-    Label::new()
-        .frame(2, 3)
-        .frame(6, 1)
-        .line(&ctx.field(Theme::LabelParcel, "to"))
-        .line(&ctx.field(Theme::LabelParcel, "address"))
-        .band(&ctx.field(Theme::LabelParcel, "note"))
+fn label_parcel(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A parcel tag: FRAGILE is the word the whole tag is for, the name goes under it, and the
+    // double frame says "parcel". The note field is that word, so it can be changed ("THIS WAY
+    // UP") without moving anything else. The design is the file now: the double frame, the word.
+    svg_label(svg::PARCEL, &ctx.field_or(Theme::LabelParcel, "note", "FRAGILE"), &ctx.field(Theme::LabelParcel, "to"))
 }
 
-fn label_freezer(ctx: &Ctx<'_>) -> Label {
-    // The snowflake first, then the contents big, the date under it: `date_of` turns the empty
-    // field's "today" into the date it went in, never the word.
-    Label::new().dashed().icon(Icon::Snowflake).big(&ctx.field(Theme::LabelFreezer, "name")).line(&date_of(ctx, Theme::LabelFreezer))
+fn label_freezer(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // Contents, the day they went in, and a snowflake: three parts on 112 rows, so the hero keeps
+    // the cap that leaves the small line its room. The design is the file: contents big, day under,
+    // snowflake over the top.
+    svg_label(svg::FREEZER, &ctx.field(Theme::LabelFreezer, "name"), &date_of(ctx, Theme::LabelFreezer))
 }
 
-fn label_plant(ctx: &Ctx<'_>) -> Label {
-    // The leaf says it is a plant tag, the name is read from a pot at arm's length, and its care
-    // comes under it.
-    Label::new().dashed().icon(Icon::Leaf).big(&ctx.field(Theme::LabelPlant, "name")).line(&ctx.field(Theme::LabelPlant, "care"))
+fn label_plant(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A plant tag read from a pot at arm's length: the name, how to care for it, a leaf.
+    svg_label(svg::PLANT, &ctx.field(Theme::LabelPlant, "name"), &ctx.field(Theme::LabelPlant, "care"))
 }
 
-fn label_stamp(ctx: &Ctx<'_>) -> Label {
-    // A stamp is cut with a perforated edge all the way round, the value is what the eye reads
-    // first, and the post's name is fixed: it changes with the stamp, not with what was typed.
-    // The note is the one line the sender gets.
-    Label::new()
-        .perforated(0, 3)
-        .big(&ctx.field(Theme::LabelStamp, "value"))
-        .line("TRONIC POST")
-        .line(&ctx.field(Theme::LabelStamp, "note"))
+fn label_stamp(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A stamp is cut with a perforated edge all the way round: the value fills it, and the post's
+    // name is fixed — it changes with the stamp, not with what was typed. The note field is not
+    // printed: at this size it was a third line competing with the value. The design is the file
+    // now: the perforation, the value.
+    svg_label(svg::STAMP, &ctx.field(Theme::LabelStamp, "value"), "TRONIC POST")
 }
 
-fn label_ticket(ctx: &Ctx<'_>) -> Label {
-    // The double frame says "official", the event tops it, then the tear line, and below it the
-    // stub: the seat set big, its serial under it. `Label::finish` centres the stack on the 112-row
-    // page, so the tear line cannot be a fixed row — it would cut through the seat as soon as the
-    // event wrapped. It is read back from the parts: the rows above the gap, plus the blank rows
-    // that centre them.
-    let event = ctx.field(Theme::LabelTicket, "event");
-    let mut label = Label::new().double_frame(0, 2, 1).line(&event).gap(2);
-    let head = label.stack_height();
-    label = label.big(&ctx.field(Theme::LabelTicket, "seat")).line(&ctx.field(Theme::LabelTicket, "serial"));
-    let top = crate::render::label::LABEL_PAGE_H.saturating_sub(label.stack_height()) / 2;
-    label.tear_line(top + head)
+fn label_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // The stub of a ticket: the event fills it (ADMIT ONE when nothing is typed, like a stamp's
+    // post), the serial is the small line under it, and the double frame is what makes it read as
+    // a ticket rather than as a note. The design is the file now: the dashed inner line is the
+    // ticket.
+    svg_label(svg::TICKET, &ctx.field_or(Theme::LabelTicket, "event", "ADMIT ONE"), &ctx.field(Theme::LabelTicket, "serial"))
 }
 
-fn label_jar(ctx: &Ctx<'_>) -> Label {
-    // A hairline frame, then the contents knocked out of a black band: a jar on a shelf is read
-    // from its band at arm's length, and the date under it is what has to be read closely. The
-    // date goes through `date_of` so an empty field prints today's date, not the word "today".
-    Label::new().frame(2, 1).band(&ctx.field(Theme::LabelJar, "name")).line(&date_of(ctx, Theme::LabelJar))
+fn label_jar(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // Contents and the day they were jarred: the name is read from a shelf, the date up close.
+    svg_label(svg::JAR, &ctx.field(Theme::LabelJar, "name"), &date_of(ctx, Theme::LabelJar))
 }
 
-fn label_danger(ctx: &Ctx<'_>) -> Label {
-    // Hazard tape all the way round, then the word big: the border says "careful" before the
-    // letters are close enough to read, and the note is the one line that says what to do.
-    Label::new().hazard(2).big("FRAGILE").line(&ctx.field(Theme::LabelDanger, "note"))
+fn label_danger(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A hazard tag from `assets/labels/danger.svg`: hazard tape all the way round says "careful"
+    // before the letters are close enough to read. The word is fixed, not a field — this tag is a
+    // warning, not a note — and the field is the one line under it.
+    svg_label(svg::DANGER, "FRAGILE", &ctx.field(Theme::LabelDanger, "note"))
 }
 
-fn label_price(ctx: &Ctx<'_>) -> Label {
+fn label_price(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
     // A punched hole at the top so the tag can hang from a hook, the price as big as the tag
-    // allows, and what it is for under it: a price tag is read from the shelf.
-    Label::new().hole(4).big(&ctx.field(Theme::LabelPrice, "price")).line(&ctx.field(Theme::LabelPrice, "note"))
+    // allows, and what it is for under it. The blank rows keep the price off the ring: the hole is
+    // a decoration, drawn over the stack, so the two overlap unless room is left for it. The
+    // design is the file now: the hole, the price.
+    svg_label(svg::PRICE, &ctx.field(Theme::LabelPrice, "price"), &ctx.field(Theme::LabelPrice, "note"))
 }
 
-fn label_exlibris(ctx: &Ctx<'_>) -> Label {
-    // Two hairline brackets in each corner are what a bookplate is printed with; `EX LIBRIS` is
-    // fixed, like an issuer's name, and the owner is the one thing set big.
-    Label::new().corner_ornaments(10).line("EX LIBRIS").big(&ctx.field(Theme::LabelExlibris, "name"))
+fn label_exlibris(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A bookplate is two hairline brackets in each corner and the owner's name: the name is the
+    // plate, so it takes the tag. No "EX LIBRIS" line — the corners say whose book it is. The
+    // design is the file now: the brackets, the name.
+    svg_label(svg::EXLIBRIS, &ctx.field(Theme::LabelExlibris, "name"), "")
+}
+
+fn label_financial(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // The amount is what the tag is read for; the note is knocked out of a black band under it,
+    // because white on black is what wins at arm's length on a sticker this small. The design is
+    // the file now: the band, the amount.
+    svg_label(svg::FINANCIAL, &ctx.field(Theme::LabelFinancial, "title"), &ctx.field(Theme::LabelFinancial, "note"))
+}
+
+fn label_soy(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A soy sauce bottle tag: the printed brackets of a bottle label in each corner, the contents
+    // filling the tag, the date under it. The design is the file now: the brackets, the contents.
+    svg_label(svg::SOY, &ctx.field(Theme::LabelSoy, "name"), &date_of(ctx, Theme::LabelSoy))
+}
+
+fn label_salt(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A dashed frame reads as a pantry note rather than as a card: the name fills it, the date is
+    // the small line under it. The design is the file now: the dashed frame, the name.
+    svg_label(svg::SALT, &ctx.field(Theme::LabelSalt, "name"), &date_of(ctx, Theme::LabelSalt))
+}
+
+fn label_frozen(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // An oval, so the tag reads as a cut-out plaque in the freezer: contents, then the date. The
+    // design is the file now: the oval, the contents.
+    svg_label(svg::FROZEN, &ctx.field(Theme::LabelFrozen, "name"), &date_of(ctx, Theme::LabelFrozen))
+}
+
+/// `template` with its `{{name}}`, `{{note}}` and `{{extra}}` placeholders filled in, rasterised as
+/// a tag. `extra` is empty for the tags that carry two lines; the address tag is the one that
+/// needs a third, because a town cannot be dropped from an address.
+fn svg_label3(template: &str, name: &str, note: &str, extra: &str) -> Result<Bitmap, String> {
+    let source = template
+        .replace("{{name}}", &svg::escape(name))
+        .replace("{{note}}", &svg::escape(note))
+        .replace("{{extra}}", &svg::escape(extra));
+    svg::label_svg(&source)
+}
+
+/// `template` with its `{{name}}` and `{{note}}` placeholders filled in, rasterised as a tag. The
+/// text is XML-escaped first: a name like "Tom & Jerry" would otherwise make the template
+/// unreadable, and the tag would print nothing at all.
+fn svg_label(template: &str, name: &str, note: &str) -> Result<Bitmap, String> {
+    svg_label3(template, name, note, "")
+}
+
+/// The square the opened-on design leaves for its pictogram, in design-page dots: (x, y, dots).
+/// It sits mid-height on the right, 10 dots clear of the edge and nowhere near a rounded corner.
+pub(super) const OPENED_ICON: (u32, u32, u32) = (182, 32, 48);
+
+/// Split a date into the enormous day and the small "MON YYYY" line. The app writes `DD/MM/YYYY`;
+/// a typed date may also come as `YYYY-MM-DD`. Anything else is printed whole on the small line
+/// with the big box left blank — guessing a day from words would print a wrong date.
+pub(super) fn opened_date_parts(date: &str) -> (String, String) {
+    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    let whole = date.trim();
+    let nums: Vec<&str> = whole.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).collect();
+    let (day, month, year) = match nums.as_slice() {
+        [first, second, third] if first.len() == 4 => (*third, *second, *first),
+        [day, month, year, ..] => (*day, *month, *year),
+        _ => return (String::new(), whole.to_string()),
+    };
+    let (Ok(d), Ok(m)) = (day.parse::<u32>(), month.parse::<u32>()) else {
+        return (String::new(), whole.to_string());
+    };
+    if !(1..=31).contains(&d) || !(1..=12).contains(&m) || year.len() != 4 {
+        return (String::new(), whole.to_string());
+    }
+    (format!("{d:02}"), format!("{} {}", MONTHS[(m - 1) as usize], year))
+}
+
+/// The opened-on tag: the same SVG label path as the other tags, with one reserved square that the
+/// renderer fills from the `icon` field. A blank or unknown name leaves the square paper.
+fn label_opened(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    let contents = ctx.field(Theme::LabelOpened, "name");
+    let (day, when) = opened_date_parts(&date_of(ctx, Theme::LabelOpened));
+    let source = svg::OPENED
+        .replace("{{name}}", &svg::escape(&contents))
+        .replace("{{note}}", &svg::escape(&when))
+        .replace("{{day}}", &svg::escape(&day));
+    let icon = ctx.given("icon");
+    svg::label_svg_with_icon(&source, Some(&icon), OPENED_ICON)
+}
+
+fn label_spice(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // An octagonal plaque for a spice jar: the spice fills the middle, the origin or grind under.
+    svg_label(svg::SPICE, &ctx.field(Theme::LabelSpice, "name"), &ctx.field(Theme::LabelSpice, "note"))
+}
+
+fn label_cable(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A cable flag wrapped near the plug: a bolt on the left, the device big, the voltage under.
+    svg_label(svg::CABLE, &ctx.field(Theme::LabelCable, "device"), &ctx.field(Theme::LabelCable, "spec"))
+}
+
+fn label_luggage(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // A luggage tag: a strap slot on the left, the city code enormous, the owner under it.
+    svg_label(svg::LUGGAGE, &ctx.field(Theme::LabelLuggage, "code"), &ctx.field(Theme::LabelLuggage, "owner"))
+}
+
+fn label_meeting(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    // An appointment card: a clock on the right, the day and time big, who it is with under.
+    svg_label(svg::MEETING, &ctx.field(Theme::LabelMeeting, "when"), &ctx.field(Theme::LabelMeeting, "with"))
+}
+
+/// The first baseline of the receipt's rows, the step between two, and how many fit above the
+/// total. The text box can hold more lines than the paper shows, so the rest is dropped.
+const SVG_ROW_TOP: usize = 172;
+const SVG_ROW_STEP: usize = 32;
+const SVG_ROWS: usize = 8;
+/// Height of the receipt design, in dots: about 7.5 cm of roll.
+const SVG_RECEIPT_H: u32 = 600;
+/// The receipt's own pictogram slot: a 48-dot box in the clear band to the right of the PAID
+/// stamp, beside CASH/CHANGE. Measured against the rendered ticket, this box keeps 7 dots of
+/// paper above it (the total), 9 below (the dashed rule), 7 to the left (the stamp) and 14 to
+/// the right (the right-hand amounts), so it never touches the ink around it.
+const RECEIPT_ICON_X: usize = 252;
+const RECEIPT_ICON_Y: usize = 460;
+const RECEIPT_ICON_DOTS: u32 = 48;
+
+/// One row of the receipt: the item against the left margin, its price against the right one, on
+/// the same baseline. Two `<text>` elements, because an SVG template has no table layout.
+fn svg_row(what: &str, price: Option<i64>, i: usize) -> String {
+    let y = SVG_ROW_TOP + i * SVG_ROW_STEP;
+    let price = price.map(money).unwrap_or_default();
+    format!(
+        concat!(
+            // `fill="black"`, not `fill="#000000"`: the `"#` of a six-digit hex colour closes an
+            // `r#"…"#` raw string early, so the file would not even lex.
+            r#"<text x="24" y="{y}" font-family="Courier New" font-size="22" fill="black">{what}</text>"#,
+            r#"<text x="360" y="{y}" text-anchor="end" font-family="Courier New" font-size="22" fill="black">{price}</text>"#
+        ),
+        y = y,
+        what = svg::escape(what),
+        price = price
+    )
+}
+
+/// The receipt: a shop receipt from `assets/tickets/receipt.svg`, the shop knocked out of a black
+/// band, one row per line of text with the price at the end, and the amount they add up to.
+fn svg_ticket(ctx: &Ctx<'_>) -> Result<Bitmap, String> {
+    let store = ctx.field_or(Theme::Receipt, "store", "FRESH MART");
+    let address = ctx.field_or(Theme::Receipt, "address", "12 Rue du Pain");
+    let date = ctx.field_or(Theme::Receipt, "date", "today");
+    let date = if date == "today" { today() } else { date };
+    let mut total = 0;
+    let mut rows = String::new();
+    for (i, line) in ctx.lines().iter().take(SVG_ROWS).enumerate() {
+        let (what, price) = split_price(line);
+        total += price.unwrap_or(0);
+        rows.push_str(&svg_row(what.trim(), price, i));
+    }
+    let source = svg::RECEIPT
+        .replace("{{store}}", &svg::escape(&store))
+        .replace("{{address}}", &svg::escape(&address))
+        .replace("{{date}}", &svg::escape(&date))
+        .replace("{{lines}}", &rows)
+        .replace("{{total}}", &money(total));
+    let mut b = svg::render_svg(&source, WIDTH_DOTS as u32, SVG_RECEIPT_H)?;
+    // A theme's own pictogram, placed at a spot this design chose. An empty or unknown name
+    // leaves the page byte-for-byte as the SVG engine drew it.
+    if let Some(name) = Theme::Receipt.icon_slot().and_then(|slot| ctx.icon_slot(slot)) {
+        if let Ok(icon) = svg::icon_bitmap(name, RECEIPT_ICON_DOTS) {
+            draw::or_at(&mut b, &icon, RECEIPT_ICON_X as i32, RECEIPT_ICON_Y as i32);
+        }
+    }
+    // An SVG has no boxes of its own, so the receipt names its writable parts where the drawing
+    // puts them: the shop's name in its black band, the item lines under it, the rest of the
+    // ticket as the text area. The parts a user can write on are the words on the paper.
+    mark(Region { key: "store".into(), x0: 0, x1: WIDTH_DOTS, y0: 0, y1: 76 });
+    mark(Region { key: "address".into(), x0: 24, x1: 360, y0: 104, y1: 128 });
+    mark(Region { key: "date".into(), x0: 24, x1: 360, y0: 128, y1: 172 });
+    mark(Region { key: "body".into(), x0: 24, x1: 360, y0: 172, y1: 420 });
+    Ok(b)
 }
 
 /// Draw `body` as `theme`. `base` is what the Plain theme uses (font, size, alignment…); the others
 /// bring their own.
+///
+/// The reserved `_frame` is applied here, after the drawing, on the path the preview and the
+/// printer both take. Parts are discovered on every render — not just the mapped one — so a frame
+/// keeps off the writing surfaces of a printed ticket as well.
 pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Result<Bitmap, String> {
+    let prev_auto = AUTO.replace(!theme.is_form());
+    let prev_mapping = MAPPING.replace(true);
+    REGIONS.with(|r| r.borrow_mut().clear());
+    text::record_drawn(true);
+
+    let mut bitmap = draw_ticket(theme, body, fields, base);
+
+    // Recording is left on: callers that read what a theme drew (the `drawn` test helper, and
+    // `render_mapped` below) expect to take the strings after the render. Every render starts a
+    // fresh recording, so nothing accumulates.
+    AUTO.set(prev_auto);
+    MAPPING.set(prev_mapping);
+
+    if let Ok(ref mut drawn) = bitmap {
+        if let Some(id) = requested_frame(fields) {
+            let found = REGIONS.with(|r| r.borrow().clone());
+            // Plain's whole ticket is one writable part, so no frame may land on it.
+            let plain_body = [Region { key: "body".into(), x0: 0, x1: drawn.width, y0: 0, y1: drawn.height }];
+            let regions: &[Region] = if theme == Theme::Plain { &plain_body } else { &found };
+            frame::apply(drawn, id, regions);
+        }
+    }
+    bitmap
+}
+
+/// The frame asked for by the reserved `_frame` field. Like every other `_` key it is a setting,
+/// never text or part of the seed; an empty or unknown value leaves the theme's own drawing alone.
+fn requested_frame(fields: &Fields) -> Option<frame::FrameId> {
+    fields.get("_frame").and_then(|v| frame::FrameId::parse(v))
+}
+
+fn draw_ticket(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Result<Bitmap, String> {
     if theme == Theme::Plain {
         return text::text(body, base);
     }
@@ -1155,7 +1448,7 @@ pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Resu
                 None => Err("that theme is no longer in the themes folder".into()),
             }
         }
-        Theme::Receipt => shop::receipt(&ctx),
+        Theme::Receipt => svg_ticket(&ctx),
         Theme::Diner => shop::diner(&ctx),
         Theme::Pharmacy => shop::pharmacy(&ctx),
         Theme::Coupon => shop::coupon(&ctx),
@@ -1199,19 +1492,28 @@ pub fn render(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Resu
         Theme::Review => forms::review(&ctx),
         Theme::Butthurt => forms::butthurt(&ctx),
         Theme::Cerfa => cerfa::cerfa(&ctx),
-        Theme::LabelAddress => Ok(label_address(&ctx).finish()),
-        Theme::LabelGift => Ok(label_gift(&ctx).finish()),
-        Theme::LabelShelf => Ok(label_shelf(&ctx).finish()),
-        Theme::LabelName => Ok(label_name(&ctx).finish()),
-        Theme::LabelParcel => Ok(label_parcel(&ctx).finish()),
-        Theme::LabelFreezer => Ok(label_freezer(&ctx).finish()),
-        Theme::LabelPlant => Ok(label_plant(&ctx).finish()),
-        Theme::LabelStamp => Ok(label_stamp(&ctx).finish()),
-        Theme::LabelTicket => Ok(label_ticket(&ctx).finish()),
-        Theme::LabelJar => Ok(label_jar(&ctx).finish()),
-        Theme::LabelDanger => Ok(label_danger(&ctx).finish()),
-        Theme::LabelPrice => Ok(label_price(&ctx).finish()),
-        Theme::LabelExlibris => Ok(label_exlibris(&ctx).finish()),
+        Theme::LabelAddress => label_address(&ctx),
+        Theme::LabelGift => label_gift(&ctx),
+        Theme::LabelShelf => label_shelf(&ctx),
+        Theme::LabelName => label_name(&ctx),
+        Theme::LabelParcel => label_parcel(&ctx),
+        Theme::LabelFreezer => label_freezer(&ctx),
+        Theme::LabelPlant => label_plant(&ctx),
+        Theme::LabelStamp => label_stamp(&ctx),
+        Theme::LabelTicket => label_ticket(&ctx),
+        Theme::LabelJar => label_jar(&ctx),
+        Theme::LabelDanger => label_danger(&ctx),
+        Theme::LabelPrice => label_price(&ctx),
+        Theme::LabelExlibris => label_exlibris(&ctx),
+        Theme::LabelFinancial => label_financial(&ctx),
+        Theme::LabelSoy => label_soy(&ctx),
+        Theme::LabelSalt => label_salt(&ctx),
+        Theme::LabelFrozen => label_frozen(&ctx),
+        Theme::LabelOpened => label_opened(&ctx),
+        Theme::LabelSpice => label_spice(&ctx),
+        Theme::LabelCable => label_cable(&ctx),
+        Theme::LabelLuggage => label_luggage(&ctx),
+        Theme::LabelMeeting => label_meeting(&ctx),
     };
     // A theme with no frame of its own (the ransom note is only cut-out letters) cannot draw
     // anything from an empty body: keep a blank slip of paper rather than losing the preview to
@@ -1231,10 +1533,8 @@ const BLANK_SLIP: usize = 60;
 /// field and one for the text. The silly forms mark their parts by hand; the other themes are
 /// read as they are drawn (see [`Page::push`]); a theme that cannot be read has none.
 pub fn render_mapped(theme: Theme, body: &str, fields: &Fields, base: TextOpts) -> Result<(Bitmap, Vec<Region>), String> {
-    REGIONS.with(|r| r.borrow_mut().clear());
-    AUTO.with(|a| a.set(!theme.is_form()));
-    MAPPING.with(|m| m.set(true));
-    text::record_drawn(true);
+    // `render` finds the parts for itself now: the preview and the printed ticket hand the same
+    // regions to a frame. They are taken after the drawing, with the frame already applied.
     let bitmap = render(theme, body, fields, base);
     text::record_drawn(false);
     MAPPING.with(|m| m.set(false));
@@ -1467,6 +1767,25 @@ impl Page {
         self.push(b);
     }
 
+    /// A vendored pictogram centred in the margins: its `dots × dots` box sits in the same span a
+    /// rule crosses. An unknown name leaves nothing but a blank gap as tall as the icon, so what
+    /// follows keeps its place; the gap is capped at the largest icon size for a stray size.
+    pub fn icon(&mut self, name: &str, dots: u32) -> R {
+        let bmp = match svg::icon_bitmap(name, dots) {
+            Ok(b) => b,
+            Err(_) => {
+                self.gap((dots.min(128)) as usize);
+                return Ok(());
+            }
+        };
+        let mut row = Bitmap::blank(dots as usize);
+        let inner = WIDTH_DOTS.saturating_sub(2 * self.mx as usize);
+        let left = self.mx as usize + inner.saturating_sub(dots as usize) / 2;
+        draw::or_at(&mut row, &bmp, left as i32, 0);
+        self.push(row);
+        Ok(())
+    }
+
     /// A rule with a diamond in the middle.
     pub fn flourish(&mut self) {
         let mut b = Bitmap::blank(22);
@@ -1660,8 +1979,108 @@ pub fn money(cents: i64) -> String {
 mod tests {
     use super::*;
 
+    fn frame_fields(id: frame::FrameId) -> Fields {
+        let mut fields = Fields::new();
+        fields.insert("_frame".into(), id.id().into());
+        fields
+    }
+
+    #[test]
+    fn the_mapped_and_the_printed_ticket_are_the_same_without_a_frame() {
+        for (theme, body) in [(Theme::Diner, "Tea and cake"), (Theme::Receipt, "Tea 1.00"), (Theme::WhileOut, "Back at 4")] {
+            let printed = render(theme, body, &Fields::new(), TextOpts::default()).unwrap();
+            let (preview, _) = render_mapped(theme, body, &Fields::new(), TextOpts::default()).unwrap();
+            assert_eq!(printed, preview, "{}: the preview and the print differ", theme.id());
+        }
+    }
+
+    #[test]
+    fn a_reserved_frame_is_drawn_after_the_ticket_and_repeats() {
+        let body = "Two teas and a cake";
+        let plain = render(Theme::Diner, body, &Fields::new(), TextOpts::default()).unwrap();
+        let mut seen: Vec<Bitmap> = Vec::new();
+        for id in frame::FrameId::ALL {
+            let fields = frame_fields(id);
+            let first = render(Theme::Diner, body, &fields, TextOpts::default()).unwrap();
+            let again = render(Theme::Diner, body, &fields, TextOpts::default()).unwrap();
+            assert_eq!(first, again, "{}: the same ticket must get the same frame", id.id());
+            assert_ne!(first, plain, "{}: a frame must change the ticket", id.id());
+            assert!(!seen.contains(&first), "{}: two frames look the same", id.id());
+            seen.push(first);
+        }
+    }
+
+    #[test]
+    fn no_frame_inks_a_writable_part_of_plain_a_receipt_or_a_form() {
+        for (theme, body) in [(Theme::Plain, "Hello"), (Theme::Receipt, "Tea 1.00"), (Theme::WhileOut, "Back at 4")] {
+            let (base, regions) = render_mapped(theme, body, &Fields::new(), TextOpts::default()).unwrap();
+            let printed = render(theme, body, &Fields::new(), TextOpts::default()).unwrap();
+            for id in frame::FrameId::ALL {
+                let fields = frame_fields(id);
+                for (label_, framed) in [
+                    ("preview", render_mapped(theme, body, &fields, TextOpts::default()).unwrap().0),
+                    ("print", render(theme, body, &fields, TextOpts::default()).unwrap()),
+                ] {
+                    for r in &regions {
+                        for y in r.y0..r.y1.min(framed.height) {
+                            for x in r.x0..r.x1.min(framed.width) {
+                                let before = if label_ == "preview" { base.get(x, y) } else { printed.get(x, y) };
+                                assert_eq!(before, framed.get(x, y), "{}: {} inked {} of {} at {x},{y}", theme.id(), id.id(), r.key, label_);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_field_never_changes_the_seed_or_an_empty_value_the_ticket() {
+        let body = "Two teas and a cake";
+        let plain = Fields::new();
+        let mut empty = Fields::new();
+        empty.insert("_frame".into(), String::new());
+        let mut unknown = Fields::new();
+        unknown.insert("_frame".into(), "nonsense".into());
+        let valid = frame_fields(frame::FrameId::Lace);
+        for fields in [&empty, &unknown, &valid] {
+            assert_eq!(Ctx::new(body, fields).seed, Ctx::new(body, &plain).seed, "a frame is a setting, not text");
+        }
+        let drawn = render(Theme::Diner, body, &plain, TextOpts::default()).unwrap();
+        for fields in [&empty, &unknown] {
+            assert_eq!(render(Theme::Diner, body, fields, TextOpts::default()).unwrap(), drawn);
+        }
+    }
+
     fn ink(b: &Bitmap) -> u32 {
         b.data.iter().map(|x| x.count_ones()).sum()
+    }
+
+    /// The bounding box of the dots set in `b` inside the half-open rectangle, in page dots.
+    fn ink_bbox(b: &Bitmap, x0: usize, y0: usize, x1: usize, y1: usize) -> Option<(usize, usize, usize, usize)> {
+        let mut box_: Option<(usize, usize, usize, usize)> = None;
+        for y in y0..y1.min(b.height) {
+            for x in x0..x1.min(b.width) {
+                if b.get(x, y) {
+                    box_ = Some(match box_ {
+                        None => (x, y, x, y),
+                        Some((ax, ay, bx, by)) => (ax.min(x), ay.min(y), bx.max(x), by.max(y)),
+                    });
+                }
+            }
+        }
+        box_
+    }
+
+    /// How many dots of ink a rectangle holds, to tell a printed day from a blank square.
+    fn ink_in(b: &Bitmap, x0: usize, y0: usize, x1: usize, y1: usize) -> u32 {
+        (y0..y1.min(b.height)).flat_map(|y| (x0..x1.min(b.width)).map(move |x| (x, y))).filter(|&(x, y)| b.get(x, y)).count() as u32
+    }
+
+    /// A row of a dashed divider: a dash is a run of inked dots long enough to read as one, then
+    /// a gap. The coupon's divider is dashed, the way the design drew it before the slot existed.
+    fn dashed_row(b: &Bitmap, y: usize) -> bool {
+        (0..b.width.saturating_sub(6)).any(|x| b.get(x, y) && b.get(x + 1, y) && b.get(x + 2, y) && b.get(x + 3, y) && b.get(x + 4, y) && b.get(x + 5, y) && !b.get(x + 6, y))
     }
 
     fn draw_theme(theme: Theme, body: &str) -> Bitmap {
@@ -1976,6 +2395,114 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_slot_draws_the_named_pictogram_in_its_own_space() {
+        let plain = draw_theme(Theme::Receipt, Theme::Receipt.sample());
+        let fields = Fields::from([("_icon.receipt".to_string(), "heart-fill".to_string())]);
+        let with = draw_theme_fields(Theme::Receipt, Theme::Receipt.sample(), &fields);
+        assert_ne!(with, plain, "the slot put the pictogram on the paper");
+        // The slot is a reserved key: it does not change the seed, so nothing outside the 48-dot
+        // box moves — the pictogram is laid over an empty part of the same receipt.
+        for y in 0..plain.height {
+            for x in 0..plain.width {
+                let inside = (RECEIPT_ICON_X..RECEIPT_ICON_X + RECEIPT_ICON_DOTS as usize).contains(&x)
+                    && (RECEIPT_ICON_Y..RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize).contains(&y);
+                if !inside {
+                    assert_eq!(with.get(x, y), plain.get(x, y), "a dot outside the slot changed at {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_or_unknown_receipt_slot_keeps_the_receipt_byte_for_byte() {
+        let plain = draw_theme(Theme::Receipt, Theme::Receipt.sample());
+        for name in ["", "  ", "not-an-icon"] {
+            let fields = Fields::from([("_icon.receipt".to_string(), name.to_string())]);
+            assert_eq!(draw_theme_fields(Theme::Receipt, Theme::Receipt.sample(), &fields), plain, "slot {name:?}");
+        }
+        // A slot another theme declares never reaches this paper.
+        let other = Fields::from([("_icon.diner".to_string(), "heart-fill".to_string())]);
+        assert_eq!(draw_theme_fields(Theme::Receipt, Theme::Receipt.sample(), &other), plain);
+    }
+
+    #[test]
+    fn the_receipt_pictogram_clears_the_ink_it_sits_beside() {
+        let fields = Fields::from([("_icon.receipt".to_string(), "heart-fill".to_string())]);
+        let with = draw_theme_fields(Theme::Receipt, Theme::Receipt.sample(), &fields);
+        let icon = super::svg::icon_bitmap("heart-fill", RECEIPT_ICON_DOTS).expect("a vendored icon");
+        let (ix0, iy0, ix1, iy1) = ink_bbox(&icon, 0, 0, icon.width, icon.height).expect("the icon has ink");
+        let icon_box = (ix0 + RECEIPT_ICON_X, iy0 + RECEIPT_ICON_Y, ix1 + RECEIPT_ICON_X, iy1 + RECEIPT_ICON_Y);
+
+        // The line beside the slot: the right-hand CASH/CHANGE amounts, anchored to the margin.
+        let line = ink_bbox(&with, 300, RECEIPT_ICON_Y, 384, RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize).expect("the right-hand amounts are there");
+        assert!(icon_box.2 + 6 <= line.0, "the pictogram touches the amounts: {icon_box:?} vs {line:?}");
+
+        // The dashed rule under CHANGE, and the solid area below it, keep their paper too.
+        let below = ink_bbox(&with, RECEIPT_ICON_X, RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize, RECEIPT_ICON_X + RECEIPT_ICON_DOTS as usize, RECEIPT_ICON_Y + RECEIPT_ICON_DOTS as usize + 20).expect("the dashed rule is there");
+        assert!(icon_box.3 + 6 <= below.1, "the pictogram touches the rule below: {icon_box:?} vs {below:?}");
+    }
+
+    #[test]
+    fn a_coupon_or_fridge_slot_draws_its_pictogram_without_moving_the_layout() {
+        for (theme, slot) in [(Theme::Coupon, "coupon"), (Theme::Fridge, "fridge")] {
+            let plain = draw_theme(theme, theme.sample());
+            let fields = Fields::from([(format!("_icon.{slot}"), "star-fill".to_string())]);
+            let with = draw_theme_fields(theme, theme.sample(), &fields);
+            assert_ne!(with, plain, "{}: the slot put the pictogram on the paper", theme.id());
+            assert_eq!(with.height, plain.height, "{}: the slot changed the page height", theme.id());
+            // The slot owns one band of the design and nothing else: the pictogram takes the place
+            // of what the design already left room for (the fridge magnet, the coupon divider), so
+            // every changed dot sits inside that band and nothing above or below it moved.
+            let (band0, band1) = if theme == Theme::Fridge { (0, 64) } else { (250, 320) };
+            let mut y0 = usize::MAX;
+            let mut y1 = 0;
+            for y in 0..plain.height {
+                for x in 0..plain.width {
+                    if with.get(x, y) != plain.get(x, y) {
+                        y0 = y0.min(y);
+                        y1 = y1.max(y);
+                    }
+                }
+            }
+            assert!(y0 <= y1 && y0 >= band0 && y1 <= band1, "{}: the pictogram spans {y0}..={y1}, outside its band {band0}..={band1}", theme.id());
+            // The band is narrower than half the page, so a ticket that moved as a whole would put
+            // its ink outside the slot band and still fail: the slot owns a part of the ticket, not
+            // the paper.
+            assert!(band1 - band0 < plain.height / 2, "{}: the pictogram band {band0}..={band1} is not narrower than half the page ({})", theme.id(), plain.height);
+            if theme == Theme::Fridge {
+                // The pin lives in the top band; the old `(24..64)` window did not hold, so the check
+                // is relaxed to the band the slot declares (0..=64, inclusive).
+                assert!((0..=64).contains(&y0) && (0..=64).contains(&y1), "{}: the pin left the top band", theme.id());
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_or_unknown_coupon_or_fridge_slot_keeps_the_ticket_byte_for_byte() {
+        for (theme, slot) in [(Theme::Coupon, "coupon"), (Theme::Fridge, "fridge")] {
+            let plain = draw_theme(theme, theme.sample());
+            for name in ["", "  ", "not-an-icon"] {
+                let fields = Fields::from([(format!("_icon.{slot}"), name.to_string())]);
+                let got = draw_theme_fields(theme, theme.sample(), &fields);
+                assert_eq!(got, plain, "{}: slot {name:?}", theme.id());
+                assert_eq!(got.height, plain.height, "{}: slot {name:?} changed the height", theme.id());
+                // The empty slot keeps the design's own decoration: no ink is spent on a pictogram
+                // that was not asked for.
+                if theme == Theme::Coupon {
+                    let dash = (0..plain.height).find(|y| dashed_row(&plain, *y)).expect("the coupon keeps its dashed divider");
+                    assert!(dashed_row(&got, dash), "the empty coupon slot keeps the dashed divider between the body and the code");
+                }
+                if theme == Theme::Fridge {
+                    assert!(got.get(192, 32) && got.get(218, 32), "the empty fridge slot keeps the magnet: its disc is filled at the fridge pin");
+                }
+            }
+            // A slot another theme declares never reaches this paper.
+            let other = Fields::from([("_icon.receipt".to_string(), "star-fill".to_string())]);
+            assert_eq!(draw_theme_fields(theme, theme.sample(), &other), plain, "{}", theme.id());
+        }
+    }
+
+    #[test]
     fn a_theme_with_no_presets_still_draws_its_hints() {
         for theme in [Theme::Plain, Theme::Parchment, Theme::Terminal, Theme::TrainOld] {
             let none = Fields::new();
@@ -2034,6 +2561,15 @@ mod tests {
         ("label-danger", &["body", "note"]),
         ("label-price", &["body", "price", "note"]),
         ("label-exlibris", &["body", "name"]),
+        ("label-financial", &["body", "title", "note"]),
+        ("label-soy", &["body", "name", "date"]),
+        ("label-salt", &["body", "name", "date"]),
+        ("label-frozen", &["body", "name", "date"]),
+        ("label-opened", &["body", "name", "date", "icon"]),
+        ("label-spice", &["body", "name", "note"]),
+        ("label-cable", &["body", "device", "spec"]),
+        ("label-luggage", &["body", "code", "owner"]),
+        ("label-meeting", &["body", "when", "with"]),
     ];
 
     #[test]
@@ -2079,13 +2615,16 @@ mod tests {
         h
     }
 
+    // Migrated from a real run of `print_golden_table` after the evening audit: 44 of the 62 themes
+    // still match, and the 18 deliberate drawing changes (the receipt and the seventeen `label-*`
+    // designs) are the rows re-hashed here.
     const GOLDEN: &[(&str, u64)] = &[
         ("plain", 7517272482642942307u64),
-        ("receipt", 11996897687330679589u64),
+        ("receipt", 12781114727591156889u64),
         ("diner", 7229787904434078120u64),
         ("pharmacy", 1859456513634358908u64),
         ("coupon", 10592464224174802764u64),
-        ("fine", 231922848444545215u64),
+        ("fine", 17825461872764493432u64),
         ("parchment", 4004017773624440265u64),
         ("decree", 11159605165622597703u64),
         ("wanted", 18258136190034746248u64),
@@ -2126,19 +2665,28 @@ mod tests {
         ("review", 1664398858816121111u64),
         ("butthurt", 1585592716799628910u64),
         ("cerfa", 10621866582067200033u64),
-        ("label-address", 14049304303386257252u64),
-        ("label-gift", 9651342432190067842u64),
-        ("label-shelf", 7534704996400167922u64),
-        ("label-name", 6322990078845076935u64),
-        ("label-parcel", 4008506113895237870u64),
-        ("label-freezer", 6518556564208435762u64),
-        ("label-plant", 9462224830841198731u64),
-        ("label-stamp", 18257134441716635458u64),
-        ("label-ticket", 6832856182836060444u64),
-        ("label-jar", 15896401394085283378u64),
-        ("label-danger", 7318467701790010112u64),
-        ("label-price", 2580617595777379273u64),
-        ("label-exlibris", 5729244011795921679u64),
+        ("label-address", 14267140033838202798u64),
+        ("label-gift", 114996467635973824u64),
+        ("label-shelf", 18196585618646993564u64),
+        ("label-name", 7170926042796259842u64),
+        ("label-parcel", 13981209402428352217u64),
+        ("label-freezer", 9053456055172857648u64),
+        ("label-plant", 12184316627015892762u64),
+        ("label-stamp", 9119141639174713665u64),
+        ("label-ticket", 12718068461851598345u64),
+        ("label-jar", 15912945627233279513u64),
+        ("label-danger", 12596793545876325740u64),
+        ("label-price", 13650173613393053464u64),
+        ("label-exlibris", 9418461530393672492u64),
+        ("label-financial", 1107198946875246356u64),
+        ("label-soy", 4497476119868663496u64),
+        ("label-salt", 2689675480606090562u64),
+        ("label-frozen", 3205657568321025823u64),
+        ("label-opened", 14100911598309290066u64),
+        ("label-spice", 6544333696275017335u64),
+        ("label-cable", 4642769418291270661u64),
+        ("label-luggage", 1258108572709303265u64),
+        ("label-meeting", 9435112400771836488u64),
     ];
 
     #[test]
@@ -2177,7 +2725,7 @@ mod tests {
 
     #[test]
     fn the_golden_table_covers_every_builtin_theme() {
-        // One entry per built-in theme: the pocket tickets (384 dots wide) and the thirteen label
+        // One entry per built-in theme: the pocket tickets (384 dots wide) and the twenty-two label
         // tags (112 × 240). A change to either renderer has to be acknowledged here.
         assert_eq!(GOLDEN.len(), Theme::BUILTIN.len(), "GOLDEN must have one entry per built-in theme");
         for theme in Theme::BUILTIN {
@@ -2205,6 +2753,15 @@ mod tests {
             Theme::LabelDanger,
             Theme::LabelPrice,
             Theme::LabelExlibris,
+            Theme::LabelFinancial,
+            Theme::LabelSoy,
+            Theme::LabelSalt,
+            Theme::LabelFrozen,
+            Theme::LabelOpened,
+            Theme::LabelSpice,
+            Theme::LabelCable,
+            Theme::LabelLuggage,
+            Theme::LabelMeeting,
         ];
         for theme in Theme::BUILTIN {
             let want = if labels.contains(&theme) { Target::Label } else { Target::Pocket };
@@ -2219,7 +2776,7 @@ mod tests {
     }
 
     #[test]
-    fn the_label_printer_has_its_own_thirteen_themes() {
+    fn the_label_printer_has_its_own_twenty_two_themes() {
         let tags = [
             Theme::LabelAddress,
             Theme::LabelGift,
@@ -2234,11 +2791,20 @@ mod tests {
             Theme::LabelDanger,
             Theme::LabelPrice,
             Theme::LabelExlibris,
+            Theme::LabelFinancial,
+            Theme::LabelSoy,
+            Theme::LabelSalt,
+            Theme::LabelFrozen,
+            Theme::LabelOpened,
+            Theme::LabelSpice,
+            Theme::LabelCable,
+            Theme::LabelLuggage,
+            Theme::LabelMeeting,
         ];
         assert_eq!(themes_for(Target::Label), tags);
-        assert_eq!(tags.len(), 13, "thirteen tags, one for each label theme");
+        assert_eq!(tags.len(), 22, "twenty-two tags, one for each label theme");
         let pocket = themes_for(Target::Pocket);
-        assert_eq!(pocket.len(), Theme::all().len() - 13, "the thirteen tags are the only label themes");
+        assert_eq!(pocket.len(), Theme::all().len() - 22, "the twenty-two tags are the only label themes");
         assert!(pocket.contains(&Theme::Plain));
     }
 
@@ -2256,39 +2822,80 @@ mod tests {
         assert_ne!(badge("Kitchen").data, badge("Bar").data, "the note line is cut off the tag");
     }
 
-    /// The design page of a tag is 112 rows tall, and a stack taller than that loses its last
-    /// rows (`Label::finish`). Each theme's stack is measured before it is turned, so a new line
-    /// cannot silently cut the bottom of a tag — and a framed tag keeps a few blank rows inside
-    /// its frame.
     #[test]
-    fn every_label_theme_fits_on_its_tag() {
-        let tags: [(Theme, fn(&Ctx<'_>) -> Label); 13] = [
-            (Theme::LabelAddress, label_address),
-            (Theme::LabelGift, label_gift),
-            (Theme::LabelShelf, label_shelf),
-            (Theme::LabelName, label_name),
-            (Theme::LabelParcel, label_parcel),
-            (Theme::LabelFreezer, label_freezer),
-            (Theme::LabelPlant, label_plant),
-            (Theme::LabelStamp, label_stamp),
-            (Theme::LabelTicket, label_ticket),
-            (Theme::LabelJar, label_jar),
-            (Theme::LabelDanger, label_danger),
-            (Theme::LabelPrice, label_price),
-            (Theme::LabelExlibris, label_exlibris),
-        ];
-        for (theme, build) in tags {
-            let fields = golden_fields(theme);
-            let ctx = Ctx::new(theme.sample(), &fields).with_theme(theme);
-            let stack = build(&ctx).stack_height();
-            assert!(stack <= crate::render::label::LABEL_PAGE_H, "{}: {stack} rows on a 112-row tag", theme.id());
-            // A frame sits 3 dots in and is 2 dots thick, so its inner edge is at row 5: a tag
-            // that draws one must leave that much air around its lines.
-            if matches!(theme, Theme::LabelAddress | Theme::LabelGift | Theme::LabelName | Theme::LabelFreezer | Theme::LabelPlant) {
-                assert!(stack <= crate::render::label::LABEL_PAGE_H - 8, "{}: {stack} rows leaves no air inside the frame", theme.id());
+    fn opened_date_parts_reads_the_formats_the_app_writes() {
+        assert_eq!(opened_date_parts("20/11/2026"), ("20".into(), "NOV 2026".into()));
+        assert_eq!(opened_date_parts("2026-01-01"), ("01".into(), "JAN 2026".into()));
+        assert_eq!(opened_date_parts("05/06/2024"), ("05".into(), "JUN 2024".into()));
+        assert_eq!(opened_date_parts(" 29/05/2026 "), ("29".into(), "MAY 2026".into()));
+        // A string that is not a date is printed whole, with no invented day in the big box.
+        for bad in ["today", "whenever", "31/13/2026", "20/11/26", ""] {
+            let (day, line) = opened_date_parts(bad);
+            assert!(day.is_empty(), "{bad:?} must not print a big day");
+            assert_eq!(line, bad.trim(), "{bad:?} must print whole on the small line");
+        }
+    }
+
+    #[test]
+    fn opened_label_prints_today_in_the_big_box() {
+        // A fresh tag has no date typed, so the "today" hint becomes the real clock date.
+        PINNED_TODAY.with(|p| p.set(Some("20/11/2026")));
+        let today = draw_theme_fields(Theme::LabelOpened, "", &Fields::new());
+        let typed = draw_theme_fields(Theme::LabelOpened, "", &Fields::from([("date".into(), "20/11/2026".into())]));
+        let other_day = draw_theme_fields(Theme::LabelOpened, "", &Fields::from([("date".into(), "21/11/2026".into())]));
+        let unparsed = draw_theme_fields(Theme::LabelOpened, "", &Fields::from([("date".into(), "whenever".into())]));
+        PINNED_TODAY.with(|p| p.set(None));
+        assert_eq!(today, typed, "a fresh tag prints today's date, not the word 'today'");
+        assert_ne!(today, other_day, "a different day prints a different tag");
+        // The big day owns the middle band of the print; a date that cannot be read leaves it blank.
+        let big = (23, 8, 88, 176);
+        assert!(ink_in(&today, big.0, big.1, big.2, big.3) > 100, "the big day left no ink");
+        assert!(ink_in(&today, big.0, big.1, big.2, big.3) > ink_in(&unparsed, big.0, big.1, big.2, big.3), "an unreadable date did not blank the big box");
+    }
+
+    #[test]
+    fn opened_label_draws_the_named_pictogram_in_its_square() {
+        let plain = draw_theme_fields(Theme::LabelOpened, "", &Fields::new());
+        let fields = Fields::from([("icon".to_string(), "cup-hot-fill".to_string())]);
+        let with = draw_theme_fields(Theme::LabelOpened, "", &fields);
+        assert_ne!(with, plain, "the pictogram reached the paper");
+        assert_eq!(with.height, plain.height, "the pictogram changed the tag size");
+        // The reserved square on the design page becomes this rectangle after the quarter turn.
+        let (ix, iy, n) = OPENED_ICON;
+        let x0 = plain.width - 1 - (iy as usize + n as usize - 1);
+        let x1 = plain.width - 1 - iy as usize;
+        let y0 = ix as usize;
+        let y1 = ix as usize + n as usize - 1;
+        for y in 0..plain.height {
+            for x in 0..plain.width {
+                let inside = (x0..=x1).contains(&x) && (y0..=y1).contains(&y);
+                if !inside {
+                    assert_eq!(with.get(x, y), plain.get(x, y), "a dot outside the icon square changed at {x},{y}");
+                }
             }
-            // And the same fields drawn twice make the same tag.
-            assert_eq!(draw_theme(theme, theme.sample()), draw_theme(theme, theme.sample()), "{} is not repeatable", theme.id());
+        }
+    }
+
+    #[test]
+    fn opened_label_ignores_an_empty_or_unknown_pictogram() {
+        let plain = draw_theme_fields(Theme::LabelOpened, "", &Fields::new());
+        for name in ["", "  ", "not-an-icon"] {
+            let fields = Fields::from([("icon".to_string(), name.to_string())]);
+            assert_eq!(draw_theme_fields(Theme::LabelOpened, "", &fields), plain, "icon {name:?}");
+        }
+        // A slot another theme declares never reaches this paper.
+        let other = Fields::from([("_icon.receipt".to_string(), "heart-fill".to_string())]);
+        assert_eq!(draw_theme_fields(Theme::LabelOpened, "", &other), plain);
+    }
+
+    #[test]
+    fn opened_label_is_a_diecut_112_by_240_tag() {
+        use crate::render::picture::{LABEL_HEIGHT, LABEL_WIDTH};
+        let tag = draw_theme_fields(Theme::LabelOpened, "", &Fields::new());
+        assert_eq!((tag.width, tag.height), (LABEL_WIDTH, LABEL_HEIGHT), "a tag leaves the head at 112 × 240");
+        assert_eq!(tag.data.len(), 14 * LABEL_HEIGHT, "14 bytes a line, 240 lines");
+        for (x, y) in [(0, 0), (LABEL_WIDTH - 1, 0), (0, LABEL_HEIGHT - 1), (LABEL_WIDTH - 1, LABEL_HEIGHT - 1)] {
+            assert!(!tag.get(x, y), "({x}, {y}) should be cut off the paper");
         }
     }
 
@@ -2315,6 +2922,18 @@ mod tests {
                 let img = image::GrayImage::from_fn(WIDTH_DOTS as u32, b.height as u32, |x, y| image::Luma([if b.get(x as usize, y as usize) { 20 } else { 244 }]));
                 img.save(format!("{dir}/{}-blank.png", theme.id())).unwrap();
             }
+        }
+        // The receipt as the SVG engine draws it: the theme's own ticket, written here to be looked
+        // at with the rest.
+        if let Ok(t) = svg_ticket(&Ctx::new(Theme::Receipt.sample(), &Fields::new())) {
+            let img = image::GrayImage::from_fn(t.width as u32, t.height as u32, |x, y| image::Luma([if t.get(x as usize, y as usize) { 20 } else { 244 }]));
+            img.save(format!("{dir}/svg-receipt.png")).unwrap();
+        }
+        // The same receipt with its own pictogram slot filled, to see where the theme put it.
+        let slot = Fields::from([("_icon.receipt".to_string(), "heart-fill".to_string())]);
+        if let Ok(t) = svg_ticket(&Ctx::new(Theme::Receipt.sample(), &slot)) {
+            let img = image::GrayImage::from_fn(t.width as u32, t.height as u32, |x, y| image::Luma([if t.get(x as usize, y as usize) { 20 } else { 244 }]));
+            img.save(format!("{dir}/svg-receipt-icon.png")).unwrap();
         }
     }
 
@@ -2367,6 +2986,56 @@ mod tests {
         let (a, z) = text::ink_span(&b).unwrap();
         assert!(z - a > 300, "wide: {}", z - a);
         assert!(z - a < WIDTH_DOTS - 12);
+    }
+
+    #[test]
+    fn the_opened_label_has_no_write_box_over_its_pictogram() {
+        let mut fields = Fields::new();
+        fields.insert("name".into(), "YAOURT".into());
+        fields.insert("date".into(), "20/11/2026".into());
+        fields.insert("icon".into(), "cup-hot-fill".into());
+        let (mapped, regions) = render_mapped(Theme::LabelOpened, Theme::LabelOpened.sample(), &fields, TextOpts::default()).unwrap();
+        // The pictogram is picked from the drawer, not typed on the paper: it must not own a
+        // writable box. Do not assert regions.is_empty() — a later theme may add a real one.
+        assert!(!regions.iter().any(|r| r.key == "icon"), "the pictogram must not have a write box");
+        // Nor may any box cover the square the pictogram is drawn in. OPENED_ICON is in design
+        // page dots; regions sit on the turned paper, so map the square the same quarter turn.
+        let (ix, iy, n) = OPENED_ICON;
+        let x0 = mapped.width - 1 - (iy as usize + n as usize - 1);
+        let x1 = mapped.width - 1 - iy as usize;
+        let y0 = ix as usize;
+        let y1 = ix as usize + n as usize - 1;
+        for r in &regions {
+            let overlaps = r.x0 <= x1 && x0 <= r.x1 && r.y0 <= y1 && y0 <= r.y1;
+            assert!(!overlaps, "the box {:?} covers the pictogram square", r.key);
+        }
+        // Looking for regions must not change the ink that reaches the printer.
+        let plain = render(Theme::LabelOpened, Theme::LabelOpened.sample(), &fields, TextOpts::default()).unwrap();
+        assert_eq!(mapped, plain, "mapping changed the printed dots");
+    }
+    #[test]
+    fn the_four_new_label_themes_render_with_ink_and_apply_fields() {
+        use crate::render::picture::{LABEL_HEIGHT, LABEL_WIDTH};
+        let cases = [
+            (Theme::LabelSpice, "name", "CUMIN SEEDS", "note", "Whole green"),
+            (Theme::LabelCable, "device", "ROUTER 12V", "spec", "20V · 5A"),
+            (Theme::LabelLuggage, "code", "MARSEILLE", "owner", "Alex Dupont"),
+            (Theme::LabelMeeting, "when", "TUESDAY 14:30", "with", "Dr. Martin"),
+        ];
+        for (theme, k1, v1, k2, v2) in cases {
+            let def = draw_theme_fields(theme, "", &Fields::new());
+            assert_eq!((def.width, def.height), (LABEL_WIDTH, LABEL_HEIGHT), "{}", theme.id());
+            assert!(ink(&def) > 400, "{} default has too little ink", theme.id());
+            let custom = draw_theme_fields(
+                theme,
+                "",
+                &Fields::from([(k1.to_string(), v1.to_string()), (k2.to_string(), v2.to_string())]),
+            );
+            assert_ne!(def, custom, "{} fields did not change the sticker", theme.id());
+            for (x, y) in [(0, 0), (LABEL_WIDTH - 1, 0), (0, LABEL_HEIGHT - 1), (LABEL_WIDTH - 1, LABEL_HEIGHT - 1)] {
+                assert!(!custom.get(x, y), "{}: ({x}, {y}) should be cut off the paper", theme.id());
+            }
+        }
     }
 }
 

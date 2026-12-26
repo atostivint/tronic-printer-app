@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="112" viewBox="0 0 240 112">
+  <!-- An appointment card: a clock face on the right, the day and time big, who it is with under. -->
+  <rect width="240" height="112" fill="#ffffff"/>
+  <g stroke="#000000" stroke-width="4" stroke-linecap="round" fill="none">
+    <circle cx="206" cy="44" r="20"/>
+    <path d="M206 32 L206 44 L215 50"/>
+  </g>
+  <defs><clipPath id="inside"><rect x="8" y="8" width="168" height="96"/></clipPath></defs>
+  <g clip-path="url(#inside)">
+    <text data-fit="8,8,176,104" x="14" y="60" font-family="Arial" font-size="42" font-weight="bold" fill="#000000">{{name}}</text>
+    <text x="14" y="92" font-family="Arial" font-size="20" fill="#000000">{{note}}</text>
+  </g>
+</svg>

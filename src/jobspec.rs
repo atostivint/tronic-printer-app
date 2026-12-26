@@ -80,6 +80,15 @@ pub const THEMES: &[(&str, &str, &str)] = &[
     ("label-danger", "note", "A hazard-striped tag that shouts FRAGILE"),
     ("label-price", "price,note", "A price tag with a punched hole and the price set big"),
     ("label-exlibris", "name", "A bookplate: EX LIBRIS, and the owner in big letters"),
+    ("label-financial", "title,note", "A financial line: the amount big, an arrow, the note in a band"),
+    ("label-soy", "name,date", "A soy sauce bottle tag with a printed corner ornament"),
+    ("label-salt", "name,date", "A salt label in a dashed frame, the date in a band"),
+    ("label-frozen", "name,date", "An oval frozen-food tag: the name big, the date under it"),
+    ("label-opened", "name,date,icon", "What you opened and when, with a pictogram, for the fridge"),
+    ("label-spice", "name,note", "An octagonal spice-jar plaque: the spice big, the origin under it"),
+    ("label-cable", "device,spec", "A cable flag with a bolt: which device it feeds, and the voltage"),
+    ("label-luggage", "code,owner", "A luggage tag with a strap slot: the city code big, the owner under"),
+    ("label-meeting", "when,with", "An appointment reminder with a clock: the day and time, and who with"),
 ];
 
 /// What a job asks for: print one kind of thing, or ask about the printer.
