@@ -587,31 +587,27 @@ pub(crate) fn measurement_badge(s: &App, fit: f32) -> String {
     }
 }
 
-/// The compact single-line canvas header above the paper: the ticket's name and its measurement
-/// on the left, the favourite star and Reset on the right. It is as wide as the preview so it
-/// travels with the ticket, and its own padding holds Reset whole: the button used to be nested
-/// inside the 28 pt star row and was clipped against the border.
+/// The compact canvas header above the paper: the ticket's name and its measurement on the
+/// left, the favourite star and Reset on the right, and on a themed ticket its tagline as one
+/// quiet line under the name. It is at least 380 pt wide (a label preview is only 252 pt, which
+/// crushed the name between the badge, the star and Reset), and its own padding holds Reset
+/// whole: the button used to be nested inside the 28 pt star row and was clipped.
 pub(crate) fn title_card(s: &App, fit: f32) -> El {
     let theme = s.theme;
     let fav = s.is_fav_theme(theme);
     let name = if s.mode == Mode::Text { s.theme.name() } else { s.mode.label() };
-    let mut bar = row()
-        .key("canvas-header")
-        .w(preview_w(s))
-        .min_w(0.0)
-        .px(12.0)
-        .py(6.0)
+    // The header row: name and measurement on the left, star and Reset on the right. It sits
+    // inside the card column assembled below, which carries the padding, fill and border.
+    let mut head = row()
+        .w_full()
         .gap(8.0)
         .center_y()
-        .radius(10.0)
-        .fill(Color::WHITE.alpha(0.05))
-        .border(1.0, Color::WHITE.alpha(0.10))
         .child(text(name.to_string()).font(type_::TITLE).color(ink()).grow(1.0).min_w(0.0).truncate())
         .child(text(measurement_badge(s, fit)).font(type_::LABEL).color(dim()).truncate());
     // The favourite star only makes sense in Text mode: other modes print a ready-made ticket,
     // there is no theme to favourite there.
     if s.mode == Mode::Text {
-        bar = bar.child(
+        head = head.child(
             row()
                 .key("stage-fav")
                 .role("button")
@@ -633,7 +629,7 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
     }
     // Reset is a sibling of the star, never its child, and the bar's 6 pt vertical padding gives
     // the kit button its whole height.
-    bar = bar.child(
+    head = head.child(
         row().key("stage-reset").items_center().child(
             Button::new("Reset")
                 .variant(ButtonVariant::Ghost)
@@ -642,6 +638,32 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
                 .build(kit()),
         ),
     );
+    // The card: at least 380 pt wide, so a label's 252 pt preview does not crush the name
+    // between the badge, the star and Reset. Wider than the tag on purpose, never clipped.
+    let mut bar = col()
+        .key("canvas-header")
+        .w(preview_w(s).max(380.0))
+        .min_w(0.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(2.0)
+        .radius(10.0)
+        .fill(Color::WHITE.alpha(0.05))
+        .border(1.0, Color::WHITE.alpha(0.10))
+        .child(head);
+    // A themed ticket carries its tagline as one quiet line under the name. Plain is left out
+    // even though the picker gives it one: on the stage it would only repeat the obvious, and
+    // it must not add a line (or the height) to the plain ticket's header.
+    if s.mode == Mode::Text && theme != render::Theme::Plain && !theme.tagline().is_empty() {
+        bar = bar.child(
+            text(theme.tagline().to_string())
+                .key("canvas-tagline")
+                .font(type_::LABEL)
+                .color(dim())
+                .w_full()
+                .truncate(),
+        );
+    }
     bar
 }
 
@@ -675,7 +697,8 @@ pub(crate) fn copies_stepper(s: &App) -> El {
         .child(step("+", 1, "copies-plus", "More copies"))
 }
 
-/// The quick Feed key: pushes about 10 mm of paper out, refused while offline or busy.
+/// The quick Feed key (pocket only; the dock hides it on a label printer): pushes about 10 mm
+/// of paper out, refused while offline or busy.
 pub(crate) fn feed_button(s: &App) -> El {
     let offline = !matches!(s.link, Link::Online(_));
     let busy = s.printing.is_busy();
@@ -696,8 +719,8 @@ pub(crate) fn feed_button(s: &App) -> El {
 /// The label on the hero key while a job runs. Shared so the key and the feed tooltip never drift.
 pub(crate) const BUSY_LABEL: &str = "Printing…";
 
-/// The centered Print Action Dock under the printer: quick copies (pocket only), quick feed and
-/// the hero Print key. Printers now live in the top bar, so the old footer's pill, caret and
+/// The centered Print Action Dock under the printer: quick copies and quick feed (pocket only)
+/// and the hero Print key. Printers now live in the top bar, so the old footer's pill, caret and
 /// embedded printers panel are gone.
 pub(crate) fn atelier_action_dock(s: &App) -> El {
     let label = if s.printing.is_busy() { BUSY_LABEL } else { "Print" };
@@ -712,10 +735,12 @@ pub(crate) fn atelier_action_dock(s: &App) -> El {
         .fill(panel().alpha(0.72))
         .border(1.0, Color::WHITE.alpha(0.08))
         .flex_wrap();
+    // Copies and the quick Feed are pocket hardware truth: a label printer prints one tag at a
+    // time and has no 10 mm of roll to push out, so the dock keeps only the hero Print key there.
     if !s.on_a_label_printer() {
-        dock = dock.child(copies_stepper(s));
+        dock = dock.child(copies_stepper(s)).child(feed_button(s));
     }
-    dock = dock.child(feed_button(s)).child(hero_button(s, label.to_string(), false));
+    dock = dock.child(hero_button(s, label.to_string(), false));
     dock
 }
 
@@ -1175,7 +1200,7 @@ mod tests {
     }
 
     #[test]
-    fn action_dock_hides_copies_on_a_label_printer() {
+    fn action_dock_hides_copies_and_feed_on_a_label_printer() {
         let rt = scene(1140.0, |s| {
             s.preferred_kind = Some(protocol::Kind::Label);
             s.set_theme(render::Theme::LabelName);
@@ -1185,10 +1210,113 @@ mod tests {
         assert!(rt.state.on_a_label_printer(), "the scene is a label printer");
         assert!(has_key(&rt, "stage-footer"), "the label stage has no action dock");
         assert!(!has_key(&rt, "copies-stepper"), "a label printer must hide the copies stepper");
-        assert!(has_key(&rt, "feed-button"), "the dock lost its Feed key on a label stage");
+        assert!(!has_key(&rt, "feed-button"), "a label printer must hide the pocket Feed key");
         assert!(has_key(&rt, "print"), "the dock lost its Print key on a label stage");
         let docks = rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref() == Some("stage-footer")).count();
         assert_eq!(docks, 1, "the label stage builds the action dock exactly once");
+
+        // Pocket keeps both pocket-only keys beside Print.
+        let pocket = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.text = rune::TextEdit::new("Write me");
+            s.refresh();
+        });
+        assert!(!pocket.state.on_a_label_printer(), "the pocket scene is not a label printer");
+        assert!(has_key(&pocket, "copies-stepper"), "the pocket dock lost its copies stepper");
+        assert!(has_key(&pocket, "feed-button"), "the pocket dock lost its Feed key");
+        assert!(has_key(&pocket, "print"), "the pocket dock lost its Print key");
+    }
+
+    #[test]
+    fn canvas_header_label_min_width_holds_a_long_theme_name_whole() {
+        // A label preview is 252 pt wide; the header bar holds at least 380 pt so the name,
+        // the millimetre badge, the star and Reset all fit whole, in that order, unclipped.
+        let inside = |inner: [f32; 4], outer: [f32; 4]| {
+            inner[0] >= outer[0] - 0.75
+                && inner[1] >= outer[1] - 0.75
+                && inner[0] + inner[2] <= outer[0] + outer[2] + 0.75
+                && inner[1] + inner[3] <= outer[1] + outer[3] + 0.75
+        };
+        for theme in [render::Theme::LabelMeeting, render::Theme::LabelLuggage] {
+            let rt = scene(1140.0, |s| {
+                s.drawer_open = false;
+                s.preferred_kind = Some(protocol::Kind::Label);
+                s.set_theme(theme);
+                s.text = rune::TextEdit::new("Label");
+                s.refresh();
+            });
+            assert!(rt.state.on_a_label_printer(), "the scene is a label printer");
+            let header = rect(&rt, "canvas-header");
+            assert!(header[2] >= 380.0 - 0.75, "{theme:?}: header is {} pt wide, under the 380 minimum: {:?}", header[2], header);
+            let badge_text = measurement_badge(&rt.state, 1.0);
+            assert!(has_text(&rt, &badge_text), "{theme:?}: the header lost its badge {badge_text:?}");
+            let els = rt.elements();
+            let by_text = |text: &str| {
+                let e = els
+                    .iter()
+                    .find(|e| !e.exiting && e.text.as_deref() == Some(text))
+                    .unwrap_or_else(|| panic!("{theme:?}: no element with text {text:?}"));
+                (e.rect, e.visible)
+            };
+            let (title, title_visible) = by_text(theme.name());
+            let (badge, badge_visible) = by_text(&badge_text);
+            let fav = rect(&rt, "stage-fav");
+            let reset = rect(&rt, "stage-reset");
+            for (what, r) in [("title", title), ("badge", badge), ("stage-fav", fav), ("Reset", reset)] {
+                assert!(inside(r, header), "{theme:?}: {what} {:?} leaves the header {:?}", r, header);
+            }
+            // The name and the badge are drawn whole: nothing is clipped away by the bar.
+            assert!(title_visible[2] >= title[2] - 0.75 && title_visible[3] >= title[3] - 0.75,
+                "{theme:?}: the name {:?} is clipped to {:?} inside {:?}", title, title_visible, header);
+            assert!(badge_visible[2] >= badge[2] - 0.75 && badge_visible[3] >= badge[3] - 0.75,
+                "{theme:?}: the badge {:?} is clipped to {:?} inside {:?}", badge, badge_visible, header);
+            // Left to right, no two of them sit on each other.
+            assert!(title[0] + title[2] <= badge[0] + 0.75, "{theme:?}: title {:?} crowds the badge {:?}", title, badge);
+            assert!(badge[0] + badge[2] <= fav[0] + 0.75, "{theme:?}: badge {:?} crowds the star {:?}", badge, fav);
+            assert!(fav[0] + fav[2] <= reset[0] + 0.75, "{theme:?}: star {:?} crowds Reset {:?}", fav, reset);
+        }
+    }
+
+    #[test]
+    fn canvas_header_tagline_shows_on_themed_tickets_and_never_on_plain() {
+        // Plain: no tagline line, so the header keeps its one-line height.
+        let plain = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.text = rune::TextEdit::new("Write me");
+            s.refresh();
+        });
+        assert!(!has_key(&plain, "canvas-tagline"), "Plain grew a tagline line");
+        let plain_header = rect(&plain, "canvas-header");
+
+        // Receipt: its tagline sits inside the header as its own line, clear of Reset,
+        // and the header grows by that line over the plain one.
+        let themed = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.set_theme(render::Theme::Receipt);
+            s.refresh();
+        });
+        let tagline = render::Theme::Receipt.tagline();
+        assert!(!tagline.is_empty(), "the test theme needs a tagline");
+        assert!(has_text(&themed, tagline), "the themed header lost its tagline {tagline:?}");
+        let header = rect(&themed, "canvas-header");
+        let line = rect(&themed, "canvas-tagline");
+        assert!(line[0] >= header[0] - 0.75
+            && line[1] >= header[1] - 0.75
+            && line[0] + line[2] <= header[0] + header[2] + 0.75
+            && line[1] + line[3] <= header[1] + header[3] + 0.75,
+            "the tagline {:?} leaves the header {:?}", line, header);
+        let reset = rect(&themed, "stage-reset");
+        assert!(line[1] >= reset[1] + reset[3] - 0.75, "the tagline {:?} sits on Reset {:?}", line, reset);
+        assert!(header[3] > plain_header[3] + 8.0, "the tagline line added no height: themed {:?} plain {:?}", header, plain_header);
+
+        // Outside Text mode the theme is not the ticket on show, so no tagline either.
+        let codes = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.set_theme(render::Theme::Receipt);
+            s.mode = Mode::Codes;
+            s.refresh();
+        });
+        assert!(!has_key(&codes, "canvas-tagline"), "Codes grew a tagline line");
     }
 
     #[test]
