@@ -351,9 +351,9 @@ fn an_empty_family_header_is_not_drawn() {
 
 #[test]
 fn the_label_stage_draws_its_controls_once() {
-    // The pair (the connection pill and the Print key) is built once: `label_stage` puts it in
-    // the flow under the turned case (`label_controls`), and `paper` skips the overlay there.
-    // A label stage with its sheet is the case that owns the pair.
+    // Whether the stage takes the turned label layout is decided once: a label stage with its
+    // sheet stands beside its turned case, while the centered Print Action Dock
+    // (`atelier_action_dock`, key `stage-footer`) is built once by `paper()` for both layouts.
     assert!(label_stage_draws_controls(true, true), "a label stage with a sheet owns the pair");
     // A pocket stage, with or without paper, keeps the overlay that travels over the stage.
     assert!(!label_stage_draws_controls(false, true), "a pocket ticket keeps the overlay");

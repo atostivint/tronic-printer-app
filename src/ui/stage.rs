@@ -190,11 +190,11 @@ pub(crate) fn label_stage_is_side_by_side(label: bool) -> bool {
     label
 }
 
-/// Whether the label stage builds the machine's controls itself, in the flow under its turned case
-/// (`label_controls`). The pair is built exactly once: a label stage draws it in the flow and the
-/// footer row (`print_footer`) under the scene is skipped, or the stage is a pocket one and the
-/// footer row is the pair. A label printer with no sheet yet is drawn as the pocket layout — no
-/// label stage is built at all — so the footer row is then its only pair and must stay.
+/// Whether the stage uses the turned label layout: a label printer with a sheet stands beside
+/// its turned case, while a pocket ticket or an empty label stage keeps the pocket layout. The
+/// controls are not built per layout: `paper()` renders one centered Print Action Dock
+/// (`atelier_action_dock`, key `stage-footer`) under the scene for both, with the Label write
+/// bar (when the theme needs it) below that dock.
 pub(crate) fn label_stage_draws_controls(label: bool, has_paper: bool) -> bool {
     label_stage_is_side_by_side(label) && has_paper
 }
@@ -269,9 +269,10 @@ pub(crate) fn slit_x_w(label: bool) -> (f32, f32) {
 
 /// The printer as it looks on the desk: a soft white cube with the paper leaving a slit across its
 /// top, one lamp low on the front (blue when connected, amber while working or connecting, red
-/// when off) and a USB-C port on the side. Its controls (the connection pill and the Print key)
-/// are now a full-width footer row under the scene (`print_footer`), no longer drawn over the
-/// stage on this front or beside a shrunk case. The ticket stands above it and runs into the slit.
+/// when off) and a USB-C port on the side. Its controls are not drawn on this front: `paper()`
+/// renders one centered Print Action Dock (`atelier_action_dock`, key `stage-footer`) under the
+/// scene, below the printer and its ticket, for both pocket and label stages. The ticket stands
+/// above the printer and runs into the slit.
 /// The lamp's colour without a scene: linked and idle is blue, amber while working or
 /// connecting, red when off. The view used to choose inline; a pure helper lets the four
 /// states be asserted directly (TP-150).
@@ -327,9 +328,9 @@ pub(crate) fn printer_body(s: &App, armed: bool) -> El {
                 .child(rim(w - 40.0)),
         );
     }
-    // No controls are built here: the pair now lives in a footer row under the scene (`print_footer`),
-    // so a long ticket no longer hands it to the side. Only the lamp stays as the
-    // case's live part.
+    // No controls are built here: the centered Print Action Dock is rendered separately by
+    // `paper()` (`atelier_action_dock`, key `stage-footer`), so a long ticket never hands the
+    // controls to the side. Only the lamp stays as the case's live part.
     let lamp = if label {
         let mut ring = el()
             .absolute(262.0, 186.0)
@@ -904,9 +905,10 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
             let max_text = ((w - tw) / 2.0 - GHOST_GAP - GHOST_EDGE - 2.0 * GHOST_PAD_X - 1.0).min(GHOST_TEXT_W);
             let talk = Talk::new(&line, typing, max_text);
             let stack = (talk.w.max(GHOST_BODY_W), talk.h + GHOST_TAIL_GAP + GHOST_BODY_H);
-            // TK's room: the window under the top bar. The Print key no longer overlays the stage
-            // (it lives in the footer row `print_footer`), so no rectangle is cut out of the room;
-            // it goes with the stage into window points.
+            // TK's room: the window under the top bar. The Print key lives in the centered Print
+            // Action Dock (`atelier_action_dock`, key `stage-footer`) under the scene, not over
+            // the stage, so no rectangle is cut out of the room; it goes with the stage into
+            // window points.
             let room = Room {
                 rect: (0.0, top, ww, (wh - top).max(0.0)),
                 print: None,
@@ -936,11 +938,10 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
             });
         }
     }
-// The pill and the key travel as one row: on the case while it can wear them, beside it once a
-    // long ticket has shrunk it. The row keeps its key across both places, so Rune glides the pair
-    // from one to the other instead of jumping. A label stage builds its controls in the flow under
-    // the turned case (`label_controls`), where they never turn, so the overlay is not added there:
-    // doing so would draw the pill and the Print key twice on the same stage.
+    // Nothing overlays the stage here: the controls are the centered Print Action Dock
+    // (`atelier_action_dock`, key `stage-footer`) that `paper()` renders under the scene for
+    // both layouts, with the Label write bar below it. Dragging over the stage only arms the drop
+    // target.
     if armed {
         // A picture lands on the preview; a theme tile dressed the text and prints it.
         let what = if s.drag.as_ref().is_some_and(|d| d.theme.is_some()) { "Let go to print" } else { "Let go to preview" };
