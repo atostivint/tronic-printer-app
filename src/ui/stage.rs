@@ -1,15 +1,17 @@
 //! The stage: the printer, its ticket, the label case and the print controls.
 
 use rune::tok::type_;
-use rune::{Color, Drag, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Progress, glyphs};
+use rune::{Color, Drag, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Progress};
 use crate::app::{App, Link, Mode};
 use crate::fx;
+use crate::jobs::clamp_copies;
+use crate::protocol;
 use crate::render::{self, Family};
 use crate::style::{self, amber, coral, dim, ink, panel, pink, red};
 use crate::voice;
 
-use super::{PRINT_W, PRINT_H, FOLD_W, FOLD_H, HIT, GHOST_SIDE_MIN_W, GHOST_TEXT_W, GHOST_PAD_X, GHOST_BODY_W, GHOST_BODY_H, GHOST_TAIL_GAP, GHOST_GAP, GHOST_EDGE, Talk, Room, GhostPlace, kit, hit_area, print_key, label_online, status_pill, printers_panel, ghost_paper, ghost_beside, ghost_place, ghost_flying, write_layer, icon_layer, write_bar};
+use super::{PRINT_W, PRINT_H, HIT, GHOST_SIDE_MIN_W, GHOST_TEXT_W, GHOST_PAD_X, GHOST_BODY_W, GHOST_BODY_H, GHOST_TAIL_GAP, GHOST_GAP, GHOST_EDGE, Talk, Room, GhostPlace, kit, hit_area, print_key, label_online, ghost_paper, ghost_beside, ghost_place, ghost_flying, write_layer, icon_layer, write_bar};
 
 /// Thumbnails per row in the gallery, and their size in points.
 pub(crate) const THUMB: f32 = 80.0;
@@ -27,8 +29,13 @@ pub(crate) fn ticket_family(s: &App) -> Option<Family> {
     if s.mode == Mode::Text { s.theme.family() } else { None }
 }
 
-/// The gap between the pill and the key inside that row.
-pub(crate) const CONTROLS_GAP: f32 = 10.0;
+/// What the disabled Print key says while no printer is connected: the picker lives in the
+/// top bar now, so the old footer's "press the pill" line no longer points anywhere.
+pub(crate) const OFFLINE_HELP: &str = "Connect a printer from the top bar";
+
+/// What the quick Feed key prints on its face: the same 80-dot tear-off the printer takes after
+/// every ticket, about 10 mm.
+pub(crate) const FEED_LABEL: &str = "Feed 10mm";
 
 /// The Print key. On the case its disabled face is a light grey with dark lettering (the palette's
 /// dim is made for dark panels and vanishes on the white shell); beside the case, on the stage's
@@ -42,7 +49,7 @@ pub(crate) fn hero_button(s: &App, label: String, on_case: bool) -> El {
     // The tooltip explains the greyed key: offline it names the reason (the fix lives at the top
     // right), otherwise it is the key's own name.
     let help = if !matches!(s.link, Link::Online(_)) {
-        voice::no_printer().to_string()
+        OFFLINE_HELP.to_string()
     } else if label_blocked {
         voice::label_pictures_only().to_string()
     } else {
@@ -157,65 +164,6 @@ pub(crate) fn error_banner(s: &App, reason: String) -> El {
     banner
 }
 
-/// The connection pill and the Print key as a plain footer row under the stage: pill on the left,
-/// key on the right. No absolute placement, no scaling with the case.
-pub(crate) fn print_footer(s: &App) -> El {
-    let label = if s.printing.is_busy() { "Printing." } else { "Print" };
-    let caret_label = if s.printers_open { "Close the printers" } else { "Open the printers" };
-    let mut out = col().w_full().gap(8.0);
-    // Nothing to print with: say why the key is greyed out, and where the fix lives, on one dim
-    // line above the row — the picker sits far away at the top right.
-    if matches!(s.link, Link::Offline) {
-        out = out.child(text(voice::no_printer().to_string()).font(type_::LABEL).color(dim()).wrap());
-    }
-    out = out.child(
-        row()
-            .key("stage-footer")
-            .w_full()
-            .gap(CONTROLS_GAP)
-            .center_y()
-            .child(
-                row()
-                    .gap(0.0)
-                    .radius(999.0)
-                    .fill(panel())
-                    .border(1.0, Color::WHITE.alpha(0.08))
-                    .child(status_pill(s, true))
-                    .child(
-                        row()
-                            .size(FOLD_W, FOLD_H)
-                            .center()
-                            .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(dim()).rotate(if s.printers_open { std::f32::consts::PI } else { 0.0 }).a11y_hidden())
-                            .child(hit_area(
-                                if s.printers_open { "printer-fold-shut".to_string() } else { "printer-fold-open".to_string() },
-                                caret_label.to_string(), Some(caret_label.to_string()),
-                                FOLD_W, FOLD_H, (HIT, HIT),
-                                |s: &mut App| s.toggle_printers(),
-                            )),
-                    ),
-            )
-            .child(row().grow(1.0))
-            .child(hero_button(s, label.to_string(), false)),
-    );
-    if s.printers_open {
-        out = out.child(printers_panel(s));
-    }
-    out
-}
-
-/// The machine's controls on a label stage: the connection pill and then the Print key, upright
-/// and in the flow under the turned case, where nothing turns them.
-pub(crate) fn label_controls(s: &App) -> El {
-    let label = if s.printing.is_busy() { "Printing…" } else { "Print" };
-    row()
-        .key("stage-controls")
-        .h(PRINT_H)
-        .gap(CONTROLS_GAP)
-        .center_y()
-        .child(status_pill(s, false))
-        .child(hero_button(s, label.to_string(), false))
-}
-
 /// Size of the printer picture (`assets/printer.svg`) and where its parts sit in it. The live parts
 /// (chrome lip, flames, lamp, lightning) are placed with these numbers, so keep them in step with
 /// the picture.
@@ -242,11 +190,11 @@ pub(crate) fn label_stage_is_side_by_side(label: bool) -> bool {
     label
 }
 
-/// Whether the label stage builds the machine's controls itself, in the flow under its turned case
-/// (`label_controls`). The pair is built exactly once: a label stage draws it in the flow and the
-/// footer row (`print_footer`) under the scene is skipped, or the stage is a pocket one and the
-/// footer row is the pair. A label printer with no sheet yet is drawn as the pocket layout — no
-/// label stage is built at all — so the footer row is then its only pair and must stay.
+/// Whether the stage uses the turned label layout: a label printer with a sheet stands beside
+/// its turned case, while a pocket ticket or an empty label stage keeps the pocket layout. The
+/// controls are not built per layout: `paper()` renders one centered Print Action Dock
+/// (`atelier_action_dock`, key `stage-footer`) under the scene for both, with the Label write
+/// bar (when the theme needs it) below that dock.
 pub(crate) fn label_stage_draws_controls(label: bool, has_paper: bool) -> bool {
     label_stage_is_side_by_side(label) && has_paper
 }
@@ -321,9 +269,10 @@ pub(crate) fn slit_x_w(label: bool) -> (f32, f32) {
 
 /// The printer as it looks on the desk: a soft white cube with the paper leaving a slit across its
 /// top, one lamp low on the front (blue when connected, amber while working or connecting, red
-/// when off) and a USB-C port on the side. Its controls (the connection pill and the Print key)
-/// are now a full-width footer row under the scene (`print_footer`), no longer drawn over the
-/// stage on this front or beside a shrunk case. The ticket stands above it and runs into the slit.
+/// when off) and a USB-C port on the side. Its controls are not drawn on this front: `paper()`
+/// renders one centered Print Action Dock (`atelier_action_dock`, key `stage-footer`) under the
+/// scene, below the printer and its ticket, for both pocket and label stages. The ticket stands
+/// above the printer and runs into the slit.
 /// The lamp's colour without a scene: linked and idle is blue, amber while working or
 /// connecting, red when off. The view used to choose inline; a pure helper lets the four
 /// states be asserted directly (TP-150).
@@ -379,9 +328,9 @@ pub(crate) fn printer_body(s: &App, armed: bool) -> El {
                 .child(rim(w - 40.0)),
         );
     }
-    // No controls are built here: the pair now lives in a footer row under the scene (`print_footer`),
-    // so a long ticket no longer hands it to the side. Only the lamp stays as the
-    // case's live part.
+    // No controls are built here: the centered Print Action Dock is rendered separately by
+    // `paper()` (`atelier_action_dock`, key `stage-footer`), so a long ticket never hands the
+    // controls to the side. Only the lamp stays as the case's live part.
     let lamp = if label {
         let mut ring = el()
             .absolute(262.0, 186.0)
@@ -420,6 +369,20 @@ pub(crate) fn printer_body(s: &App, armed: bool) -> El {
         bar
     };
     m.child(lamp)
+}
+
+/// A dimmed pocket-printer silhouette kept under the ticket while nothing is connected: the
+/// ticket stays anchored to a machine-shaped shadow instead of floating in empty space. It has
+/// its own key (`printer-silhouette`, not `printer-case`): only a live link draws the full case.
+pub(crate) fn printer_silhouette(s: &App) -> El {
+    let mut m = col().key("printer-silhouette").w(MACHINE_W).h(MACHINE_H).opacity(0.30);
+    if let Some(art) = &s.printer_art {
+        m = m.child(el().absolute(0.0, 0.0).size(MACHINE_W, MACHINE_H).pixels_fit(art.pixels(), SurfaceFit::Fit));
+    } else {
+        // Before the picture is decoded (and in headless tests) a soft block still marks the spot.
+        m = m.child(el().absolute(0.0, 40.0).size(MACHINE_W, MACHINE_H - 40.0).radius(60.0).fill(Color::WHITE.alpha(0.12)));
+    }
+    m
 }
 
 /// What happens on top of the printer and the ticket: the chrome lip of the slit, flames and heat
@@ -487,13 +450,9 @@ pub(crate) fn label_stage(s: &App, armed: bool, sheet: El, k: f32, case_visible:
     } else {
         pair
     };
-    col()
-        .key("stage-group")
-        .gap(LABEL_CONTROLS_GAP)
-        .items_start()
-        .child(pair)
-        // Under the case rather than under the pair: the controls belong to the machine.
-        .child(col().w(LABEL_CASE_W * k).items_center().child(label_controls(s)))
+    // The print controls are the stage's one centered action dock (`atelier_action_dock`),
+    // built beside the pocket stage too: the pair itself only carries the turned case and its tag.
+    col().key("stage-group").items_start().child(pair)
 }
 
 /// The width of the preview sheet, in points: the composed bitmap's real width plus its paper
@@ -617,62 +576,158 @@ pub(crate) fn fav_label(fav: bool) -> &'static str {
     if fav { "Remove from favourites" } else { "Add to favourites" }
 }
 
-/// The theme's name and its readout, as a card the width of the preview, sitting directly above
-/// the ticket inside the stage so it travels with it instead of spanning the whole window.
+/// The measurement badge on the canvas header: a label is always its 30 × 14 mm tag; a pocket
+/// ticket gives its length in cm and how much it is scaled to fit the stage.
+pub(crate) fn measurement_badge(s: &App, fit: f32) -> String {
+    if s.on_a_label_printer() {
+        "30×14 mm · 100%".to_string()
+    } else {
+        let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
+        format!("{cm} · fit {:.0}%", fit * 100.0)
+    }
+}
+
+/// The compact single-line canvas header above the paper: the ticket's name and its measurement
+/// on the left, the favourite star and Reset on the right. It is as wide as the preview so it
+/// travels with the ticket, and its own padding holds Reset whole: the button used to be nested
+/// inside the 28 pt star row and was clipped against the border.
 pub(crate) fn title_card(s: &App, fit: f32) -> El {
     let theme = s.theme;
     let fav = s.is_fav_theme(theme);
-    let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
-    let size = text(format!("{cm} · fit {:.0}%", fit * 100.0)).font(type_::LABEL).color(if fit < 0.999 { coral() } else { ink().alpha(0.75) }).w(112.0).truncate();
     let name = if s.mode == Mode::Text { s.theme.name() } else { s.mode.label() };
-    let mut head = row()
-        .w_full()
-        .gap(12.0)
+    let mut bar = row()
+        .key("canvas-header")
+        .w(preview_w(s))
+        .min_w(0.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(8.0)
         .center_y()
-        .child(text(name.to_string()).font(type_::TITLE).color(ink()).grow(1.0).min_w(0.0).truncate());
+        .radius(10.0)
+        .fill(Color::WHITE.alpha(0.05))
+        .border(1.0, Color::WHITE.alpha(0.10))
+        .child(text(name.to_string()).font(type_::TITLE).color(ink()).grow(1.0).min_w(0.0).truncate())
+        .child(text(measurement_badge(s, fit)).font(type_::LABEL).color(dim()).truncate());
     // The favourite star only makes sense in Text mode: other modes print a ready-made ticket,
     // there is no theme to favourite there.
     if s.mode == Mode::Text {
-        // No 36 pt overlay here: the Reset button is a child of this same 28 pt row and sits at
-        // [629, 110, 59, 24] while the star is at [616, 114.5, 13, 15]. A centred 36 pt hit box
-        // would span the Reset button and swallow its press. Measured exception, see TP-173 tests.
-        head = head.child(
+        bar = bar.child(
             row()
                 .key("stage-fav")
                 .role("button")
-                .label(fav_label(fav))
-                .focusable(true)
                 .size(28.0, 28.0)
                 .radius(8.0)
                 .center()
-                .fill(if fav { amber().alpha(0.18) } else { Color::WHITE.alpha(0.04) })
-                .on_press(move |s: &mut App| s.toggle_fav_theme(theme))
-                .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { amber() } else { dim() }))
-                .child(
-                    Button::new("Reset")
-                        .variant(ButtonVariant::Ghost)
-                        .help("Clear everything written on this ticket")
-                        .on_press(move |s: &mut App| s.reset_writing())
-                        .build(kit()),
-                ),
+                .fill(if fav { coral().alpha(0.18) } else { Color::WHITE.alpha(0.04) })
+                .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { coral() } else { dim() }).a11y_hidden())
+                // The visual stays a compact 28 pt tile; the press target is its own 36 pt
+                // overlay, centred on the glyph and clear of Reset beside it.
+                .child(hit_area(
+                    "stage-fav-hit".to_string(),
+                    fav_label(fav).to_string(),
+                    Some(fav_label(fav).to_string()),
+                    28.0, 28.0, (HIT, HIT),
+                    move |s: &mut App| s.toggle_fav_theme(theme),
+                )),
         );
     }
-    let sub = row()
-        .w_full()
-        .gap(12.0)
+    // Reset is a sibling of the star, never its child, and the bar's 6 pt vertical padding gives
+    // the kit button its whole height.
+    bar = bar.child(
+        row().key("stage-reset").items_center().child(
+            Button::new("Reset")
+                .variant(ButtonVariant::Ghost)
+                .help("Clear everything written on this ticket")
+                .on_press(move |s: &mut App| s.reset_writing())
+                .build(kit()),
+        ),
+    );
+    bar
+}
+
+/// The copies stepper of the action dock: − N +, clamped to the printer's 1..5. Absent on a label
+/// printer, where one print is one label and a count would only lie.
+pub(crate) fn copies_stepper(s: &App) -> El {
+    let step = |glyph: &'static str, delta: i32, key: &'static str, say: &'static str| {
+        row()
+            .key(key)
+            .role("button")
+            .label(say.to_string())
+            .focusable(true)
+            .size(24.0, 24.0)
+            .radius(12.0)
+            .center()
+            .fill(Color::WHITE.alpha(0.06))
+            .help(say.to_string())
+            .on_press(move |s: &mut App| {
+                let next = (s.copies as i32 + delta).clamp(1, crate::jobs::MAX_COPIES as i32) as usize;
+                s.copies = clamp_copies(next);
+                s.touch();
+            })
+            .child(text(glyph.to_string()).font(type_::BODY).color(ink()).a11y_hidden())
+    };
+    row()
+        .key("copies-stepper")
+        .gap(4.0)
         .center_y()
-        .child(size);
-    col().gap(6.0).padding(12.0).radius(12.0).w(preview_w(s)).fill(Color::TRANSPARENT).border(1.0, Color::WHITE.alpha(0.08)).child(head).child(sub)
+        .child(step("−", -1, "copies-minus", "Fewer copies"))
+        .child(text(format!("{}", s.copies)).key("copies-count").font(type_::BODY).color(ink()).w(16.0).align(rune::Align::Center))
+        .child(step("+", 1, "copies-plus", "More copies"))
+}
+
+/// The quick Feed key: pushes about 10 mm of paper out, refused while offline or busy.
+pub(crate) fn feed_button(s: &App) -> El {
+    let offline = !matches!(s.link, Link::Online(_));
+    let busy = s.printing.is_busy();
+    let disabled = offline || busy;
+    row().key("feed-button").child(
+        Button::new(FEED_LABEL)
+            .variant(ButtonVariant::Ghost)
+            .disabled(disabled)
+            .help(if offline { OFFLINE_HELP } else if busy { BUSY_LABEL } else { "Feed about 10 mm of paper" })
+            .on_press(|s: &mut App| {
+                s.feed(protocol::TEAR_OFF_DOTS);
+                s.touch();
+            })
+            .build(kit()),
+    )
+}
+
+/// The label on the hero key while a job runs. Shared so the key and the feed tooltip never drift.
+pub(crate) const BUSY_LABEL: &str = "Printing…";
+
+/// The centered Print Action Dock under the printer: quick copies (pocket only), quick feed and
+/// the hero Print key. Printers now live in the top bar, so the old footer's pill, caret and
+/// embedded printers panel are gone.
+pub(crate) fn atelier_action_dock(s: &App) -> El {
+    let label = if s.printing.is_busy() { BUSY_LABEL } else { "Print" };
+    let mut dock = row()
+        .key("stage-footer")
+        .gap(6.0)
+        .center_y()
+        .items_center()
+        .padding(4.0)
+        .px(6.0)
+        .radius(24.0)
+        .fill(panel().alpha(0.72))
+        .border(1.0, Color::WHITE.alpha(0.08))
+        .flex_wrap();
+    if !s.on_a_label_printer() {
+        dock = dock.child(copies_stepper(s));
+    }
+    dock = dock.child(feed_button(s)).child(hero_button(s, label.to_string(), false));
+    dock
 }
 
 /// The stage, and TK floating over the window below it (`None` while he has no room or no
 /// place): the scene is one element, his layer another, so `view` can pin him over everything.
 pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), tk_room: Option<WindowRoom>) -> (El, Option<El>) {
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
-    // There is no point drawing a printer when none is connected. The case (and its slit effects)
-    // only appears from Online onward; while Offline or Connecting the stage keeps the ticket and
-    // the ghost, so there is still something to read and write on.
+    // A full printer case (and its slit effects) only appears from Online onward. While Offline
+    // on a pocket printer a dimmed silhouette stays under the ticket so it does not float in
+    // empty space; Connecting keeps just the ticket and the ghost.
     let case_visible = matches!(s.link, Link::Online(_));
+    let silhouette = matches!(s.link, Link::Offline) && !s.on_a_label_printer();
     let turned = has_paper && s.preview_turned();
     // A long ticket is scaled down to fit whole on the stage, never below half size; while a part
     // is being typed on it goes back to full size, and the sheet's window keeps the size it had
@@ -773,10 +828,13 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
         // it a left pad equal to its right one for a plain ticket, a long one and a turned label.
         let group_w = stage_group_w(MACHINE_W * k, w_px * fit);
         let mut pocket = col().key("stage-group").w(group_w);
-        // Only a connected printer has a body and slit effects. The sheet is pinned to the group's
-        // foot independently of those layers, so leaving them out moves nothing the user writes on.
+        // Only a connected printer has a full body and slit effects; offline, a dimmed
+        // silhouette still anchors the paper. The sheet is pinned to the group's foot
+        // independently of those layers, so swapping them moves nothing the user writes on.
         if case_visible {
             pocket = pocket.child(at_machine(printer_body(s, armed), k));
+        } else if silhouette {
+            pocket = pocket.child(at_machine(printer_silhouette(s), k));
         }
         pocket = pocket.child(
             col()
@@ -847,9 +905,10 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
             let max_text = ((w - tw) / 2.0 - GHOST_GAP - GHOST_EDGE - 2.0 * GHOST_PAD_X - 1.0).min(GHOST_TEXT_W);
             let talk = Talk::new(&line, typing, max_text);
             let stack = (talk.w.max(GHOST_BODY_W), talk.h + GHOST_TAIL_GAP + GHOST_BODY_H);
-            // TK's room: the window under the top bar. The Print key no longer overlays the stage
-            // (it lives in the footer row `print_footer`), so no rectangle is cut out of the room;
-            // it goes with the stage into window points.
+            // TK's room: the window under the top bar. The Print key lives in the centered Print
+            // Action Dock (`atelier_action_dock`, key `stage-footer`) under the scene, not over
+            // the stage, so no rectangle is cut out of the room; it goes with the stage into
+            // window points.
             let room = Room {
                 rect: (0.0, top, ww, (wh - top).max(0.0)),
                 print: None,
@@ -879,11 +938,10 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
             });
         }
     }
-// The pill and the key travel as one row: on the case while it can wear them, beside it once a
-    // long ticket has shrunk it. The row keeps its key across both places, so Rune glides the pair
-    // from one to the other instead of jumping. A label stage builds its controls in the flow under
-    // the turned case (`label_controls`), where they never turn, so the overlay is not added there:
-    // doing so would draw the pill and the Print key twice on the same stage.
+    // Nothing overlays the stage here: the controls are the centered Print Action Dock
+    // (`atelier_action_dock`, key `stage-footer`) that `paper()` renders under the scene for
+    // both layouts, with the Label write bar below it. Dragging over the stage only arms the drop
+    // target.
     if armed {
         // A picture lands on the preview; a theme tile dressed the text and prints it.
         let what = if s.drag.as_ref().is_some_and(|d| d.theme.is_some()) { "Let go to print" } else { "Let go to preview" };
@@ -912,6 +970,9 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
     }
     stage = stage.child(title_card(s, fit));
     stage = stage.child(drop_zone);
+    // One centered Print Action Dock under the scene for both layouts; on a label printer the
+    // write bar (when the theme needs it) sits under the dock, never over the case or the tag.
+    stage = stage.child(atelier_action_dock(s));
     if let Some(bar) = write_bar_el {
         stage = stage.child(bar);
     }
@@ -920,9 +981,6 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
     // the 600 pt printer case, the turned label pair — and the row, which cannot shrink the three
     // fixed columns, grew past the window and had the settings column clipped at its right edge.
     let mut out = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).gap(stage_foot_gap()).child(stage);
-    if !side_by_side {
-        out = out.child(print_footer(s));
-    }
     if s.printing.is_busy() {
         out = out.child(Progress::new(Some(s.printing.progress())).build(kit()));
     }
@@ -991,4 +1049,249 @@ pub(crate) fn drag_ghost(s: &App) -> Option<El> {
         None => tile,
     };
     Some(tile.absolute(x - THUMB / 2.0, y - THUMB / 2.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Printing;
+    use rune::Runtime;
+    use std::collections::BTreeMap;
+
+    /// Build the real headless view at one window size and settle it for a few frames.
+    fn scene(width: f32, setup: impl FnOnce(&mut App)) -> Runtime<App> {
+        let mut app = App::default();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        app.images = Some(rune::ImageCache::new(waker));
+        setup(&mut app);
+        let mut rt = Runtime::new(app, crate::ui::view, (width, 940.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("no element keyed {key} in the headless tree"))
+            .rect
+    }
+
+    fn named(rt: &Runtime<App>) -> BTreeMap<String, [f32; 4]> {
+        let mut m = BTreeMap::new();
+        for e in rt.elements() {
+            if let Some(key) = e.key {
+                m.entry(key).or_insert(e.rect);
+            }
+        }
+        m
+    }
+
+    fn has_key(rt: &Runtime<App>, key: &str) -> bool {
+        rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn has_text(rt: &Runtime<App>, text: &str) -> bool {
+        rt.elements().into_iter().any(|e| !e.exiting && e.text.as_deref() == Some(text))
+    }
+
+    fn center_of(rt: &Runtime<App>, key: &str) -> (f32, f32) {
+        let r = rect(rt, key);
+        (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+    }
+
+    fn click_at(rt: &mut Runtime<App>, at: (f32, f32)) {
+        rt.pointer_down(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn canvas_header_holds_reset_whole_inside_its_bar() {
+        for width in [1140.0, 1280.0, 1600.0] {
+            let rt = scene(width, |s| {
+                s.drawer_open = false;
+                s.text = rune::TextEdit::new("Write me");
+                s.refresh();
+            });
+            let header = rect(&rt, "canvas-header");
+            let reset = rect(&rt, "stage-reset");
+            assert!(header[2] > 0.0 && header[3] > 0.0, "@{width}: the canvas header has no box");
+            // The bar's 12 pt horizontal and 6 pt vertical padding contain Reset whole.
+            assert!(reset[0] >= header[0] + 12.0 - 0.75, "@{width}: Reset starts outside the header padding: {:?} in {:?}", reset, header);
+            assert!(reset[0] + reset[2] <= header[0] + header[2] - 12.0 + 0.75, "@{width}: Reset is clipped at the right edge: {:?} in {:?}", reset, header);
+            assert!(reset[1] >= header[1] + 6.0 - 0.75, "@{width}: Reset starts above the header padding: {:?} in {:?}", reset, header);
+            assert!(reset[1] + reset[3] <= header[1] + header[3] - 6.0 + 0.75, "@{width}: Reset is clipped at the bottom: {:?} in {:?}", reset, header);
+            // Its visible word is whole inside the button, and no ancestor clip cuts it.
+            let els = rt.elements();
+            let reset_path = els.iter().find(|e| e.key.as_deref() == Some("stage-reset")).unwrap().path.clone();
+            let prefix = format!("{reset_path}/");
+            let label = els
+                .iter()
+                .find(|e| !e.exiting && e.path.starts_with(&prefix) && e.text.as_deref() == Some("Reset"))
+                .expect("the Reset button lost its visible word");
+            assert!(label.rect[0] >= reset[0] - 0.75 && label.rect[0] + label.rect[2] <= reset[0] + reset[2] + 0.75,
+                "@{width}: the Reset word leaves its button: {:?} in {:?}", label.rect, reset);
+            assert!(label.visible[2] >= label.rect[2] - 0.75 && label.visible[3] >= label.rect[3] - 0.75,
+                "@{width}: the Reset word is clipped: visible {:?} of {:?}", label.visible, label.rect);
+        }
+        // Reset answers a real press: a dirty ticket is cleared back to the theme's sample.
+        let mut rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.text = rune::TextEdit::new("Something typed");
+            s.refresh();
+        });
+        assert_eq!(rt.state.text.display().0, "Something typed");
+        let at = center_of(&rt, "stage-reset");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.text.display().0, render::Theme::Plain.sample(), "Reset did not clear the ticket");
+    }
+
+    #[test]
+    fn canvas_header_measures_pocket_and_label_tickets() {
+        let mut pocket = App::default();
+        pocket.composed = Ok(protocol::Bitmap::blank_at(protocol::WIDTH_DOTS, 240));
+        let cm = render::length_cm(pocket.composed.as_ref().unwrap());
+        assert_eq!(measurement_badge(&pocket, 0.93), format!("{cm:.1} cm · fit 93%"));
+        let label = App { preferred_kind: Some(protocol::Kind::Label), ..App::default() };
+        assert_eq!(measurement_badge(&label, 0.5), "30×14 mm · 100%");
+
+        let rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.preferred_kind = Some(protocol::Kind::Label);
+            s.set_theme(render::Theme::LabelName);
+            s.text = rune::TextEdit::new("Label");
+            s.refresh();
+        });
+        assert!(has_text(&rt, "30×14 mm · 100%"), "the label header lost its millimetre badge");
+        let header = rect(&rt, "canvas-header");
+        let reset = rect(&rt, "stage-reset");
+        assert!(reset[0] + reset[2] <= header[0] + header[2] - 12.0 + 0.75,
+            "label header clips Reset: {:?} in {:?}", reset, header);
+    }
+
+    #[test]
+    fn action_dock_hides_copies_on_a_label_printer() {
+        let rt = scene(1140.0, |s| {
+            s.preferred_kind = Some(protocol::Kind::Label);
+            s.set_theme(render::Theme::LabelName);
+            s.text = rune::TextEdit::new("Label");
+            s.refresh();
+        });
+        assert!(rt.state.on_a_label_printer(), "the scene is a label printer");
+        assert!(has_key(&rt, "stage-footer"), "the label stage has no action dock");
+        assert!(!has_key(&rt, "copies-stepper"), "a label printer must hide the copies stepper");
+        assert!(has_key(&rt, "feed-button"), "the dock lost its Feed key on a label stage");
+        assert!(has_key(&rt, "print"), "the dock lost its Print key on a label stage");
+        let docks = rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref() == Some("stage-footer")).count();
+        assert_eq!(docks, 1, "the label stage builds the action dock exactly once");
+    }
+
+    #[test]
+    fn action_dock_disables_print_and_feed_offline_without_the_press_the_pill_line() {
+        let mut rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+        });
+        assert!(matches!(rt.state.link, Link::Offline));
+        assert!(!has_text(&rt, crate::voice::no_printer()), "the old press-the-pill line is rendered");
+        assert!(!has_text(&rt, "PRINTERS"), "the embedded printers panel is rendered");
+        let els = rt.elements();
+        let print = els.iter().find(|e| e.key.as_deref() == Some("print")).expect("the hero Print key is missing");
+        assert_eq!(print.help.as_deref(), Some(OFFLINE_HELP), "offline Print points at the top bar");
+        let feed_wrap = els.iter().find(|e| e.key.as_deref() == Some("feed-button")).expect("the Feed key is missing");
+        let feed_prefix = format!("{}/", feed_wrap.path);
+        let feed = els.iter().find(|e| e.path.starts_with(&feed_prefix) && e.role == "button").expect("the Feed button is missing");
+        assert_eq!(feed.help.as_deref(), Some(OFFLINE_HELP), "offline Feed points at the top bar");
+
+        // Both keys are inert offline: a click changes neither the job state nor the error.
+        let at = center_of(&rt, "print");
+        click_at(&mut rt, at);
+        let at = center_of(&rt, "feed-button");
+        click_at(&mut rt, at);
+        assert!(rt.state.error.is_none(), "an offline click produced an error: {:?}", rt.state.error);
+        assert_eq!(rt.state.printing, Printing::Idle, "an offline click started a job");
+        assert!(!rt.state.printing.is_busy());
+    }
+
+    #[test]
+    fn action_dock_print_shows_ctrl_p_and_printing_while_busy() {
+        let rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.text = rune::TextEdit::new("Hello");
+            s.refresh();
+        });
+        let els = rt.elements();
+        let print = els.iter().find(|e| e.key.as_deref() == Some("print")).expect("the hero Print key is missing");
+        assert!(print.help.as_deref().is_some_and(|h| h.contains(App::print_shortcut_label())), "the Print hint is missing: {:?}", print.help);
+
+        let busy = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.printing = Printing::Running { progress: 0.4 };
+        });
+        assert!(has_text(&busy, BUSY_LABEL), "a busy Print key does not say Printing…");
+        assert!(!has_text(&busy, crate::voice::no_printer()));
+    }
+
+    #[test]
+    fn action_dock_copies_stepper_clamps_between_one_and_five() {
+        let mut rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+        });
+        assert_eq!(rt.state.copies, 1);
+        for _ in 0..8 {
+            let at = center_of(&rt, "copies-plus");
+            click_at(&mut rt, at);
+        }
+        assert_eq!(rt.state.copies, 5, "the dock stepper must stop at five copies");
+        for _ in 0..8 {
+            let at = center_of(&rt, "copies-minus");
+            click_at(&mut rt, at);
+        }
+        assert_eq!(rt.state.copies, 1, "the dock stepper must stop at one copy");
+    }
+
+    #[test]
+    fn action_dock_feed_sends_the_feed_command_when_online() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.cmd = Some(tx);
+            s.text = rune::TextEdit::new("Hello");
+            s.refresh();
+        });
+        let at = center_of(&rt, "feed-button");
+        click_at(&mut rt, at);
+        let Ok(crate::ble::Cmd::Print(job)) = rx.try_recv() else { panic!("the Feed key sent no job") };
+        assert_eq!(job, protocol::feed_only(protocol::TEAR_OFF_DOTS), "the Feed key must send protocol::feed_only");
+        assert!(rt.state.printing.is_busy(), "a feed job is tracked like a print");
+    }
+
+    #[test]
+    fn label_write_bar_sits_below_the_action_dock_and_clear_of_the_scene() {
+        let rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.preferred_kind = Some(protocol::Kind::Label);
+            s.link = Link::Online("DP-L13".into());
+            s.set_theme(render::Theme::LabelName);
+            s.text = rune::TextEdit::new("Label");
+            s.refresh();
+            // A label theme whose parts have no box on the 30 × 14 mm tag: the write bar shows.
+            s.regions.clear();
+        });
+        let named = named(&rt);
+        assert!(named.contains_key("write-bar"), "the label scene needs a write bar here");
+        let group = *named.get("stage-group").expect("the label scene has no stage group");
+        let dock = *named.get("stage-footer").expect("the label scene has no action dock");
+        let bar = *named.get("write-bar").expect("the label scene has no write bar");
+        assert!(dock[1] >= group[1] + group[3] - 1.0, "the dock overlaps the printer/ticket: dock {:?} group {:?}", dock, group);
+        assert!(bar[1] >= dock[1] + dock[3] - 1.0, "the write bar overlaps the dock: bar {:?} dock {:?}", bar, dock);
+        assert!(has_key(&rt, "copies-stepper") == false, "the label dock still shows copies");
+    }
 }

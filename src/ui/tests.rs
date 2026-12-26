@@ -351,9 +351,9 @@ fn an_empty_family_header_is_not_drawn() {
 
 #[test]
 fn the_label_stage_draws_its_controls_once() {
-    // The pair (the connection pill and the Print key) is built once: `label_stage` puts it in
-    // the flow under the turned case (`label_controls`), and `paper` skips the overlay there.
-    // A label stage with its sheet is the case that owns the pair.
+    // Whether the stage takes the turned label layout is decided once: a label stage with its
+    // sheet stands beside its turned case, while the centered Print Action Dock
+    // (`atelier_action_dock`, key `stage-footer`) is built once by `paper()` for both layouts.
     assert!(label_stage_draws_controls(true, true), "a label stage with a sheet owns the pair");
     // A pocket stage, with or without paper, keeps the overlay that travels over the stage.
     assert!(!label_stage_draws_controls(false, true), "a pocket ticket keeps the overlay");
@@ -809,26 +809,31 @@ fn the_footer_fits_the_stage_and_stays_below_the_printer() {
 // headless tree can say whether it was drawn at all.
 #[test]
 fn the_printer_case_only_shows_once_a_printer_is_connected() {
-    // Offline is the default link: the empty scene keeps the ghost but draws no case.
-    let (offline, _) = scene_at(1140.0, scene_text);
-    assert!(!offline.contains_key("printer-case"), "the offline stage still draws a printer case");
-    assert!(offline.contains_key("ghost-face"), "the offline stage lost its ghost");
+    // Offline is the default link: the empty scene keeps the ghost, draws no full case, and
+    // keeps only a dimmed silhouette as a soft anchor under the paper.
+    let rt = picked_scene(scene_text);
+    assert!(has_key(&rt, "ghost-face"), "the offline stage lost its ghost");
+    assert!(!has_key(&rt, "printer-case"), "the offline stage draws a full printer case");
+    let sil = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("printer-silhouette"))
+        .expect("the offline pocket stage lost its dimmed silhouette");
+    assert!(sil.opacity < 0.6, "the offline silhouette is not dimmed: opacity {}", sil.opacity);
 
-    // A written ticket keeps its paper while offline, with the case still gone.
+    // A written ticket keeps its paper and its dimmed anchor while offline, never the full case.
     let (offline_paper, _) = scene_at(1140.0, |s: &mut App| {
         s.text = rune::TextEdit::new("Hello from Windows!");
         s.refresh();
     });
     assert!(offline_paper.contains_key("paper"), "the offline stage lost its paper");
     assert!(!offline_paper.contains_key("printer-case"), "an offline ticket still draws a printer case");
+    assert!(offline_paper.contains_key("printer-silhouette"), "the offline ticket lost its anchor");
 
-    // Connecting hides it too.
+    // Connecting draws neither the full case nor the offline silhouette.
     let (connecting, _) = scene_at(1140.0, |s: &mut App| {
         s.link = Link::Connecting;
     });
     assert!(!connecting.contains_key("printer-case"), "the connecting stage draws a printer case");
 
-    // From Online onward the case is back.
+    // From Online onward the full case is back.
     let (online, _) = scene_at(1140.0, |s: &mut App| {
         s.link = Link::Online("Mini Pocket Printer_BLE".into());
     });
@@ -890,7 +895,7 @@ fn isolated_hit_targets_are_at_least_36_points() {
     // DESIGN.md's rule: an isolated control's invisible overlay is HIT×HIT even when the
     // glyph it covers is smaller. The visual keeps its old size — only the press box grows.
     let text = picked_scene(scene_text);
-    for key in ["fold-open", "printer-fold-open", "right-caret-theme", "right-caret-print", "right-caret-app"] {
+    for key in ["fold-open", "right-caret-theme", "right-caret-print", "right-caret-app"] {
         let r = rect_of(&text, key);
         assert!(r[2] >= HIT && r[3] >= HIT, "{key} hit box is {:?}, expected ≥{HIT}×{HIT}", r);
     }
@@ -899,20 +904,26 @@ fn isolated_hit_targets_are_at_least_36_points() {
     assert!(star[2] >= HIT && star[3] >= HIT, "the gallery star's hit box is {:?}", star);
     let shut = rect_of(&gallery, "fold-shut");
     assert!(shut[2] >= HIT && shut[3] >= HIT, "fold-shut's hit box is {:?}", shut);
-    let printers = picked_scene(|s: &mut App| { s.printers_open = true; });
-    let printers_shut = rect_of(&printers, "printer-fold-shut");
-    assert!(printers_shut[2] >= HIT && printers_shut[3] >= HIT, "printer-fold-shut's hit box is {:?}", printers_shut);
 }
 
 #[test]
-fn stage_fav_is_the_documented_36pt_exception() {
-    // Its row also holds Reset, measured at [629, 110, 59, 24] beside the star at
-    // [616, 114.5, 13, 15]. A centred 36 pt box spans the Reset button and steals its press,
-    // so this one control keeps its 28 pt visual box. Every other isolated control is ≥36.
+fn stage_favourite_has_a_36pt_hit_area_beside_reset() {
+    // The star's visual tile stays compact, but its press target is a full 36 pt hit box and
+    // sits beside Reset, not on top of it: the old 28 pt exception is gone.
     let rt = picked_scene(scene_text);
     let fav = rect_of(&rt, "stage-fav");
-    assert!((fav[2] - 28.0).abs() <= 0.5 && (fav[3] - 28.0).abs() <= 0.5,
-        "stage-fav must stay 28 pt to leave Reset clickable, got {:?}", fav);
+    assert!(fav[2] <= 28.5 && fav[3] <= 28.5, "the star's visual tile stays compact: {:?}", fav);
+    let hit = rect_of(&rt, "stage-fav-hit");
+    assert!(hit[2] >= HIT && hit[3] >= HIT, "the star hit box is {:?}, expected ≥{HIT}×{HIT}", hit);
+    let reset = rect_of(&rt, "stage-reset");
+    assert!(hit[0] + hit[2] <= reset[0] + 0.5,
+        "the star's hit box {:?} overlaps Reset {:?}", hit, reset);
+    let mut rt = picked_scene(scene_text);
+    let theme = rt.state.theme;
+    assert!(!rt.state.is_fav_theme(theme));
+    let at = center_of(&rt, "stage-fav-hit");
+    click_at(&mut rt, at);
+    assert!(rt.state.is_fav_theme(theme), "clicking the star toggles the favourite");
 }
 
 #[test]
@@ -1874,31 +1885,23 @@ fn clicking_right_caret_moves_the_one_open_section_then_closes_it() {
 }
 
 #[test]
-fn offline_pill_opens_the_printers_panel_and_its_caret_shuts_it() {
-    let mut rt = picked_scene(scene_text);
-    assert!(matches!(rt.state.link, Link::Offline), "the pill is only a shortcut when offline");
-    assert!(has_key(&rt, "status-pill"), "the offline pill is missing from the stage footer");
-    assert!(has_key(&rt, "printer-fold-open"), "the printers panel starts folded");
-    assert!(!has_key(&rt, "printer-fold-shut"), "the shut caret is already up");
-    assert!(!has_text(&rt, "PRINTERS"), "the printers panel is already open");
-    let at = center_of(&rt, "status-pill");
-    let picked = rt.element_at(at.0, at.1).expect("nothing pickable at the offline pill's centre");
-    assert!(picked.path().contains("status-pill"), "the press did not land inside the status pill: {}", picked.path());
-    click_at(&mut rt, at);
-
-    assert!(rt.state.printers_open, "the offline pill did not open the printers panel");
-    assert!(has_key(&rt, "printer-fold-shut"), "the caret now closes the panel");
-    assert!(!has_key(&rt, "printer-fold-open"), "the open caret is gone");
-    assert!(has_text(&rt, "PRINTERS"), "the panel caption is not laid out");
-    assert!(has_text(&rt, "No printer connected"), "the panel's status row is not laid out");
-    settle(&mut rt);
-    assert_pickable(&rt, "printer-fold-shut");
-    let at = center_of(&rt, "printer-fold-shut");
-    click_at(&mut rt, at);
-
-    assert!(!rt.state.printers_open, "the caret did not shut the printers panel");
-    assert!(has_key(&rt, "printer-fold-open"), "the open caret is back");
-    assert!(!has_text(&rt, "PRINTERS"), "the panel is still laid out after folding");
+fn offline_stage_drops_the_printers_footer_and_shows_the_action_dock() {
+    // The old stage footer (status pill, fold caret, embedded printers panel and the "press the
+    // pill" line) is gone: printers are chosen from the top bar's popover. The stage keeps a
+    // single centered action dock instead.
+    let rt = picked_scene(scene_text);
+    assert!(matches!(rt.state.link, Link::Offline), "the scene under test is offline");
+    assert!(!has_key(&rt, "status-pill"), "the old footer pill is still in the stage");
+    assert!(!has_key(&rt, "printer-fold-open"), "the old printers caret is still in the stage");
+    assert!(!has_key(&rt, "printer-fold-shut"), "the old open printers caret is still in the stage");
+    assert!(!has_text(&rt, "PRINTERS"), "the embedded printers panel is still rendered");
+    assert!(!has_text(&rt, "No printer connected"), "the old printers panel status is still rendered");
+    assert!(!has_text(&rt, crate::voice::no_printer()), "the old press-the-pill line is still rendered");
+    assert!(has_key(&rt, "stage-footer"), "the action dock is missing");
+    assert!(has_key(&rt, "copies-stepper"), "the action dock lost its copies stepper");
+    assert!(has_key(&rt, "feed-button"), "the action dock lost its Feed key");
+    assert!(has_key(&rt, "print"), "the action dock lost its Print key");
+    assert!(!rt.state.printers_open, "the scene does not open the removed panel");
 }
 
 /// The picked gallery cell sits on the accent panel with the accent's own ink; the press still

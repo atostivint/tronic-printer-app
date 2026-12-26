@@ -1715,6 +1715,26 @@ impl App {
         }
     }
 
+    /// Push the paper out by `dots` dots without printing anything (80 dots is about 10 mm).
+    /// Same gates as a print: refused in review mode, while offline or busy, and on a label
+    /// printer whose protocol this app does not speak. Returns whether the job was sent.
+    pub fn feed(&mut self, dots: u8) -> bool {
+        if self.review_mode {
+            self.error = Some("Review mode: printing is disabled.".into());
+            self.status = REVIEW_STATUS.into();
+            return false;
+        }
+        if !self.printer_ready() {
+            return false;
+        }
+        if self.on_a_label_printer() {
+            self.error = Some(voice::label_unprintable().into());
+            return false;
+        }
+        self.error = None;
+        self.send_job(protocol::feed_only(dots))
+    }
+
     /// Something arrived on the named pipe.
     pub fn handle_ipc(&mut self, msg: IpcMsg, now: Instant) {
         match msg {
@@ -2594,6 +2614,56 @@ fn reveal(text: &str, elapsed: f64) -> (String, bool) {
     let shown = ((elapsed.max(0.0) * TYPE_CPS) as usize).min(total);
     let typing = shown < total || elapsed < total as f64 / TYPE_CPS + 0.12;
     (text.chars().take(shown).collect(), typing)
+}
+
+#[cfg(test)]
+mod feed_tests {
+    use super::*;
+
+    fn online_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<Cmd>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App { link: Link::Online("Mini Pocket Printer_BLE".into()), cmd: Some(tx), ..App::default() };
+        app.error = None;
+        (app, rx)
+    }
+
+    #[test]
+    fn feed_pushes_the_tear_off_line_only_when_online_idle_and_pocket() {
+        // Online and idle: one feed job, byte-for-byte the command the printer takes.
+        let (mut app, mut rx) = online_app();
+        assert!(app.feed(protocol::TEAR_OFF_DOTS), "an online idle pocket printer takes a feed");
+        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("a feed job was sent") };
+        assert_eq!(job, protocol::feed_only(protocol::TEAR_OFF_DOTS), "the feed reuses protocol::feed_only");
+        assert_eq!(app.status, "Printing…");
+
+        // Offline: refused, nothing sent.
+        let (mut app, mut rx) = online_app();
+        app.link = Link::Offline;
+        assert!(!app.feed(protocol::TEAR_OFF_DOTS), "offline refuses to feed");
+        assert!(rx.try_recv().is_err(), "offline sends nothing");
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("not connected")), "the reason names the link: {:?}", app.error);
+
+        // Busy: refused, nothing sent.
+        let (mut app, mut rx) = online_app();
+        app.printing = Printing::Sending;
+        assert!(!app.feed(protocol::TEAR_OFF_DOTS), "a busy printer refuses to feed");
+        assert!(rx.try_recv().is_err(), "busy sends nothing");
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("busy")), "the reason names the busy state: {:?}", app.error);
+
+        // Label printer: its protocol has no feed line.
+        let (mut app, mut rx) = online_app();
+        app.preferred_kind = Some(protocol::Kind::Label);
+        assert!(!app.feed(protocol::TEAR_OFF_DOTS), "a label printer refuses the pocket feed");
+        assert!(rx.try_recv().is_err(), "label sends nothing");
+        assert_eq!(app.error.as_deref(), Some(voice::label_unprintable()));
+
+        // Review mode: no radio, refused before anything is composed or sent.
+        let (mut app, mut rx) = online_app();
+        app.review_mode = true;
+        assert!(!app.feed(protocol::TEAR_OFF_DOTS), "review mode refuses to feed");
+        assert!(rx.try_recv().is_err(), "review mode sends nothing");
+        assert_eq!(app.status, REVIEW_STATUS);
+    }
 }
 
 #[cfg(test)]
