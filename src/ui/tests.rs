@@ -2,7 +2,7 @@ use super::*;
 
 use rune::tok::type_;
 use rune::Color;
-use crate::app::{App, Link, Mode, Popover, RightSection};
+use crate::app::{App, Link, Mode, Popover};
 use crate::protocol;
 use crate::render::{self, EcLevel, Family, FontChoice, FrameId};
 use crate::style::{self, amber, coral, ink, on_accent, red};
@@ -19,26 +19,21 @@ fn a_second_dialog_request_is_not_an_error_worth_a_banner() {
 }
 
 #[test]
-fn the_themes_panel_is_wider_than_the_settings_panel() {
-    // The galleries column frames the stage on the left and is wider than the printer/settings
-    // column on the right: the thumbnails were squeezed there. The printer/settings column
-    // keeps its 320 because its segmented controls overflowed at 280; the leftover 20 pt keeps
-    // the stage centred, so nothing is taken from the stage to give the galleries more.
-    assert_eq!(SIDE_PANEL_W, 340.0);
-    assert_eq!(SETTINGS_PANEL_W, 320.0);
-    assert!(SIDE_PANEL_W > SETTINGS_PANEL_W, "the galleries column is the wider one");
-    // The extra it takes is handed back on the stage's right, so the paper stays in the middle
-    // of the window: the room on either side of the stage is the same, to the row's gap (the
-    // spacer is a child of the row, which spaces every child — see the test below).
-    assert_eq!(SCENE_SPACER_W, 20.0);
-    let left = SIDE_PANEL_W;
-    let right = SETTINGS_PANEL_W + SCENE_SPACER_W;
-    assert!((left - right).abs() < 1e-6, "the stage is off centre: {left} pt left, {right} pt right");
-    // And the wider column does buy a row of three thumbnails where the settings column wrapped
-    // them two by two.
-    let row_of_three = 3.0 * THEME_W + 2.0 * 10.0;
-    assert!(row_of_three <= SIDE_PANEL_W - 2.0 * PAD, "three thumbnails do not fit the galleries column");
-    assert!(row_of_three > SETTINGS_PANEL_W - 2.0 * PAD, "the wider column buys nothing");
+fn the_library_drawer_is_the_only_left_column() {
+    // Atelier: the library is a 280 pt drawer on the left and there is no right settings
+    // column or spacer any more. Open, it stands beside the stage without overlapping it;
+    // shut, it is not built at all and the stage takes the whole body row.
+    assert_eq!(ATELIER_LIBRARY_W, 280.0);
+    let (open, _) = scene_at(1140.0, |s: &mut App| { s.drawer_open = true; });
+    let lib = *open.get("atelier-library").expect("drawer open but no library");
+    assert!((lib[2] - ATELIER_LIBRARY_W).abs() <= 1.0, "library is {} pt wide, expected {ATELIER_LIBRARY_W}", lib[2]);
+    let stage = *open.get("stage-frame").expect("no stage beside the library");
+    assert!(lib[0] + lib[2] <= stage[0] + 1.0, "the library {:?} overlaps the stage {:?}", lib, stage);
+    let (shut, _) = scene_at(1140.0, |s: &mut App| { s.drawer_open = false; });
+    assert!(!shut.contains_key("atelier-library"), "the library stands while the drawer is shut");
+    let stage_shut = *shut.get("stage-frame").expect("no stage in the shut scene");
+    assert!(stage_shut[2] > stage[2], "shutting the drawer does not give the stage more room");
+    assert!(stage_shut[0] <= lib[0] + 1.0, "the shut stage does not start where the library stood: {:?} vs {:?}", stage_shut, lib);
 }
 
 #[test]
@@ -68,68 +63,61 @@ fn the_group_is_centred_and_its_footer_stays_close() {
 }
 
 #[test]
-fn the_stage_gives_way_to_the_settings_column() {
-    // The row is three fixed columns, a spacer and one soft child, the scene. Its width has to
+fn the_stage_gives_way_to_the_library() {
+    // The body row is the library (when open) and one soft child, the stage. Its width has to
     // come from the row and not from its content: the printer's case is 600 pt wide and the
-    // turned label pair wider still, so a content-sized scene made the row overflow and the
-    // settings column was clipped at the right edge (the Scan key). These are the numbers the
-    // layout hands out on the smallest window, added up.
+    // turned label pair wider still. These are the numbers the layout hands out on the
+    // smallest window, added up.
     const WINDOW: f32 = 1140.0; // the smallest the app opens at (`main.rs`, `min_size`)
     const FRAME: f32 = 24.0; // the window's own padding, in `view()`
-    const GAP: f32 = 16.0; // the gap between the row's children, in `view()`
+    const GAP: f32 = 12.0; // the gap between the row's children, in `view()`
     let inner = WINDOW - 2.0 * FRAME;
-    assert_eq!((SIDE_PANEL_W, SCENE_SPACER_W, SETTINGS_PANEL_W), (340.0, 20.0, 320.0), "the columns, as the brief fixes them");
-    // The settings column is always on the right now. With the drawer open the row is
-    // galleries, gap, stage, gap, spacer, gap, settings; shut, the rail takes the galleries'
-    // place on the left and the stage keeps the whole middle of the window. The open row is the
-    // tightest, so that is the one the stage has to survive.
-    let stage = inner - (SIDE_PANEL_W + SCENE_SPACER_W + SETTINGS_PANEL_W + 3.0 * GAP);
-    assert!(stage > 0.0, "the fixed columns and their gaps leave the stage nothing: {stage}");
-    let row = SIDE_PANEL_W + GAP + stage + GAP + SCENE_SPACER_W + GAP + SETTINGS_PANEL_W;
+    assert_eq!(ATELIER_LIBRARY_W, 280.0, "the library width, as the Atelier design fixes it");
+    // With the drawer open the row is library, gap, stage; shut, the stage keeps the whole
+    // row. The open row is the tightest, so that is the one the stage has to survive.
+    let stage = inner - (ATELIER_LIBRARY_W + GAP);
+    assert!(stage > 0.0, "the library and its gap leave the stage nothing: {stage}");
+    let row = ATELIER_LIBRARY_W + GAP + stage;
     assert!((row - inner).abs() < 1e-3, "the row asks for {row} pt inside {inner} pt");
-    // Shut, the rail and the settings column are the row: rail, gap, stage, gap, settings.
-    let stage_shut = inner - (RAIL_W + SETTINGS_PANEL_W + 2.0 * GAP);
-    assert!(stage_shut > stage, "the shut rail does not give the stage more room");
-    assert!(stage_shut > 0.0, "the rail and the settings column leave the stage nothing: {stage_shut}");
-    // The turned label case and its tag are wider than that: `label_scene_k` is given the real
-    // stage width and shrinks the pair whole, so nothing spills onto the galleries.
+    // Shut, the stage alone is the row and gets the library's room back.
+    let stage_shut = inner;
+    assert!(stage_shut > stage, "shutting the drawer does not give the stage more room");
+    assert!(stage_shut > 0.0, "the shut stage has no room: {stage_shut}");
+    // The turned label case and its tag: `label_scene_k` is given the real stage width and
+    // shrinks the pair whole when it must, so nothing spills onto the library. At the open
+    // drawer's stage width on the smallest window the pair now stands whole.
     let tag_w = 252.0; // the label sheet, as `a_label_printer_sits_beside_the_label` measures it
     let pair_w = label_pair_w(tag_w);
     let k = label_scene_k(Some(700.0), Some(stage), pair_w);
-    assert!(k < 0.999, "the pair is not shrunk to the stage: k {k}");
+    assert!(k <= 1.0, "the pair scale grows past whole: k {k}");
     assert!(pair_w * k <= stage - 2.0 * STAGE_PAD + 1e-3, "the turned case runs off the stage: {}", pair_w * k);
     assert!(k >= MACHINE_MIN, "the pair sinks below MACHINE_MIN: {k}");
 }
 
 #[test]
-fn the_scene_spacer_sits_after_the_stage() {
-    // The room the wider galleries column takes is given back on the stage's right by a child
-    // of the row, between the stage and the settings column — not by a margin on the stage: a
-    // margin sits outside the row's layout box, so the row kept asking for the stage's whole
-    // width plus its spacer and the settings column was pushed past the right edge (the Scan
-    // key was cut). The test above adds the row up; this one is about the balance it buys.
-    const GAP: f32 = 16.0; // the gap between the row's children, in `view()`
-    // Drawer open: the galleries column stands left, the spacer and the settings column right.
-    // The spacer brings a gap of its own, so the scene sits half a gap (8 pt) left of the
-    // window's middle — well inside the 30 pt the wider column would drift it with no spacer
-    // at all, and no longer outside the window.
-    let left = SIDE_PANEL_W + GAP;
-    let right = GAP + SCENE_SPACER_W + GAP + SETTINGS_PANEL_W;
-    assert!((right - left - GAP).abs() < 1e-3, "the spacer no longer balances the columns: {left} left, {right} right");
-    assert!(right > left, "the spacer is gone: the stage drifts {left} left, {right} right");
-    // Either way the stage's middle is within 16 pt of the window's.
-    assert!(((left - right) / 2.0).abs() <= 16.0, "the open stage is off centre");
-    // The shut stage is not measured here any more: with the rail shut (72 pt) against the
-    // settings column's 320 it leans 248 pt right of the window's middle — the shape the rail's
-    // row asks for, and the one the stage gives way to.
+fn the_stage_sits_twelve_points_right_of_the_library() {
+    // Atelier: the body row is library, gap, stage — nothing else. The 12 pt row gap is the
+    // whole separation; there is no spacer child balancing a right column that no longer
+    // exists. Measured on the real tree, as the row actually lays it out.
+    let (named, _) = scene_at(1140.0, |s: &mut App| { s.drawer_open = true; });
+    let lib = *named.get("atelier-library").expect("drawer open but no library");
+    let stage = *named.get("stage-frame").expect("no stage beside the library");
+    let gap = stage[0] - (lib[0] + lib[2]);
+    assert!((gap - 12.0).abs() <= 1.0, "the stage sits {gap} pt right of the library, expected the 12 pt row gap");
+    assert!(!named.contains_key("right-panels"), "the legacy right column is still built");
 }
 
 #[test]
-fn the_left_column_is_the_rail_or_the_gallery() {
-    assert_eq!(left_column_w(false), 72.0);
-    assert_eq!(left_column_w(true), 340.0);
-    assert_eq!(rail_tile_side(), 60.0);
-    assert!(TABS_W + 8.0 + FOLD_W <= SIDE_PANEL_W - 2.0 * PAD, "the tabs and the caret do not fit the panel's head");
+fn the_left_column_is_the_library_or_nothing() {
+    // Atelier: no mode rail and no legacy themes panel. Shut, there is no left column at all;
+    // open, the library stands in its place.
+    let (shut, _) = scene_at(1140.0, |s: &mut App| { s.drawer_open = false; });
+    assert!(!shut.contains_key("mode-rail"), "the legacy mode rail is still built while shut");
+    assert!(!shut.contains_key("themes-panel"), "the legacy gallery panel is still built while shut");
+    let (open, _) = scene_at(1140.0, |s: &mut App| { s.drawer_open = true; });
+    assert!(open.contains_key("atelier-library"), "the library is missing while open");
+    assert!(!open.contains_key("mode-rail"), "the legacy mode rail is still built while open");
+    assert!(!open.contains_key("themes-panel"), "the legacy gallery panel is still built while open");
 }
 
 #[test]
@@ -195,15 +183,15 @@ fn a_label_printer_sits_beside_the_label() {
         assert!(used <= drop_h + 1e-3, "{drop_h}: pair, gap and controls take {used}");
     }
     // A narrow stage shrinks the pair across rather than letting the tag run off its right edge.
-    // With both panels open and the galleries 60 pt wider, the stage is at its tightest on the
-    // smallest window: the label still has to fit, whole, in what is left.
+    // The tightest real stage is the smallest window with the library open beside it: the
+    // label still has to fit, whole, in what is left — and at that width it stands whole.
     let window = 1140.0; // the smallest the app opens at (`main.rs`, `min_size`)
-    // Galleries, gap, stage, gap, spacer, gap, settings: three gaps in the open row.
-    let narrow = window - 2.0 * 24.0 - SIDE_PANEL_W - SETTINGS_PANEL_W - SCENE_SPACER_W - 3.0 * 16.0;
+    // Window padding, library, one row gap, then the stage.
+    let narrow = window - 2.0 * 24.0 - ATELIER_LIBRARY_W - 12.0;
     let k = label_scene_k(Some(700.0), Some(narrow), pair_w);
-    assert!(k < 0.999, "a narrow stage must shrink the pair: {k}");
+    assert!((k - 1.0).abs() < 1e-6, "the pair is shrunk on the tightest real stage: k {k}");
     assert!(pair_w * k <= narrow - 2.0 * STAGE_PAD + 1e-3, "the pair runs off a narrow stage: {}", pair_w * k);
-    assert!(k >= MACHINE_MIN, "the pair shrinks below MACHINE_MIN: {k}");
+    assert!(k >= MACHINE_MIN, "the pair sinks below MACHINE_MIN: {k}");
     // The pair is narrower than a full stage: it stands there whole, nothing clipped.
     let w = 1140.0 - 2.0 * STAGE_PAD;
     assert!(label_pair_w(sheet_w) <= w, "the pair runs off the stage: {}", label_pair_w(sheet_w));
@@ -212,8 +200,9 @@ fn a_label_printer_sits_beside_the_label() {
 
 // ---- TP-207 C1: choosing a font you can actually see -----------------------
 fn scene_text_fonts(s: &mut App) {
-    // Plain is the default theme: the font chips live only on a plain sheet.
-    s.drawer_open = true;
+    // Plain is the default theme: the font trigger (and its popover) live only on a plain sheet.
+    s.drawer_open = false;
+    s.active_popover = Some(Popover::Fonts);
 }
 
 #[test]
@@ -224,10 +213,10 @@ fn all_fifteen_fonts_are_offered_with_plain_names() {
     assert!(names.contains(&"Newspaper"), "Playbill reads as a newspaper face: {names:?}");
     let (named, _) = scene_at(1140.0, scene_text_fonts);
     for f in FontChoice::ALL {
-        assert!(named.contains_key(&format!("font-chip-{}", f.id())), "{} has no chip", f.id());
-        assert!(named.contains_key(&format!("font-name-{}", f.id())), "{} has no visible name", f.id());
+        assert!(named.contains_key(&format!("toolbar-font-option-{}", f.id())), "{} has no chip", f.id());
+        assert!(named.contains_key(&format!("toolbar-font-option-name-{}", f.id())), "{} has no visible name", f.id());
     }
-    assert!(named.contains_key("font-resolved-face"), "the real face is not named");
+    assert!(named.contains_key("toolbar-font-resolved-face"), "the real face is not named");
 }
 
 #[test]
@@ -278,34 +267,35 @@ fn an_unknown_font_in_a_preset_falls_back_to_sans_without_breaking_the_chooser()
     // choice no fallback is allowed to produce, so a missing assignment fails the test too.
     let seen = std::cell::Cell::new(FontChoice::Symbols);
     let (named, _) = measured_scene(1140.0, |s: &mut App| {
-        s.drawer_open = true;
+        s.drawer_open = false;
+        s.active_popover = Some(Popover::Fonts);
         s.presets = vec![bad.clone()];
         s.apply_preset("Odd");
         seen.set(s.text_opts.font);
     });
     assert_eq!(bad.font, "Comic Sans", "the preset itself was not rewritten");
     assert_eq!(seen.get(), FontChoice::Sans, "an unknown saved font must land on Sans, not {}", seen.get().label());
-    assert!(named.contains_key("font-chips"), "the chooser broke on an unknown saved font");
-    assert!(named.contains_key("font-resolved-face"));
+    assert!(named.contains_key("toolbar-font-scroll"), "the chooser broke on an unknown saved font");
+    assert!(named.contains_key("toolbar-font-resolved-face"));
 }
 
 #[test]
-fn font_chips_stay_inside_the_card_at_every_width() {
+fn font_chips_stay_inside_the_popover_at_every_width() {
     for width in SCENE_WIDTHS {
         let (named, _) = scene_at(width, scene_text_fonts);
-        let card = *named.get("settings-card").unwrap_or_else(|| panic!("@{width}: no settings card"));
+        let card = *named.get("toolbar-popover").unwrap_or_else(|| panic!("@{width}: no fonts popover"));
         assert_finite(&format!("card @{width}"), card);
         for f in FontChoice::ALL {
-            let key = format!("font-chip-{}", f.id());
+            let key = format!("toolbar-font-option-{}", f.id());
             let chip = *named.get(&key).unwrap_or_else(|| panic!("@{width}: no {key}"));
             assert_finite(&format!("{key} @{width}"), chip);
             assert!(chip[0] >= card[0] - 1.0 && chip[0] + chip[2] <= card[0] + card[2] + 1.0,
-                "@{width}: {key} {:?} leaves the card {:?}", chip, card);
+                "@{width}: {key} {:?} leaves the popover {:?}", chip, card);
             assert!(chip[2] >= 100.0, "@{width}: {key} is too narrow to hold its name: {:?}", chip);
         }
-        let face = *named.get("font-resolved-face").expect("the resolved face is named");
+        let face = *named.get("toolbar-font-resolved-face").expect("the resolved face is named");
         assert!(face[0] >= card[0] - 1.0 && face[0] + face[2] <= card[0] + card[2] + 1.0,
-            "@{width}: the face line {:?} leaves the card {:?}", face, card);
+            "@{width}: the face line {:?} leaves the popover {:?}", face, card);
     }
 }
 
@@ -720,10 +710,12 @@ fn the_stage_and_its_paper_fit_the_columns_at_every_width() {
             let (named, _) = scene_at(width, setup);
             let stage = *named.get("stage-frame").unwrap_or_else(|| panic!("{scene} @{width}: no stage-frame"));
             assert!(stage[2] > 0.0 && stage[3] > 0.0, "{scene} @{width}: the stage has no room: {:?}", stage);
-            // The stage must not cross the fixed right column.
-            if let Some(&right) = named.get("right-panels") {
-                assert!(stage[0] + stage[2] <= right[0] + 1.0, "{scene} @{width}: the stage ({:?}) crosses the right column ({:?})", stage, right);
+            // The stage must not cross the library when it stands, and must stay inside
+            // the window's own padding: there is no right column to run into any more.
+            if let Some(&lib) = named.get("atelier-library") {
+                assert!(stage[0] >= lib[0] + lib[2] - 1.0, "{scene} @{width}: the stage ({:?}) crosses the library ({:?})", stage, lib);
             }
+            assert!(stage[0] + stage[2] <= width - 24.0 + 1.0, "{scene} @{width}: the stage ({:?}) runs past the window's right padding", stage);
             // The sheet, when there is one, sits wholly inside the stage.
             if let Some(&paper) = named.get("paper") {
                 assert!(paper[0] >= stage[0] - 1.0 && paper[0] + paper[2] <= stage[0] + stage[2] + 1.0,
@@ -739,29 +731,30 @@ fn an_open_gallery_never_overlaps_the_stage() {
         // The form scene opens the drawer; that is the tightest layout.
         let (named, _) = scene_at(width, scene_form);
         let stage = *named.get("stage-frame").expect("a form has a stage");
-        let drawer = *named.get("themes-panel").unwrap_or_else(|| panic!("@{width}: drawer open but no gallery panel"));
+        let drawer = *named.get("atelier-library").unwrap_or_else(|| panic!("@{width}: drawer open but no library"));
         assert!(drawer[0] + drawer[2] <= stage[0] + 1.0,
             "@{width}: the gallery {:?} overlaps the stage {:?}", drawer, stage);
     }
 }
 
 #[test]
-fn the_pictogram_viewport_is_three_lines_and_its_chips_fit_the_card() {
-    // The picker lives in Text mode. A fixed 80 pt viewport must not grow with the
-    // number of icons, and its wrapped chip rows must stay inside the card.
-    let lines = ICON_CHIP * 3.0 + ICON_CHIP_GAP * 2.0;
-    assert_eq!(lines, 80.0, "three lines of chips are 80 pt");
+fn the_pictogram_viewport_is_fixed_and_its_chips_fit_the_popover() {
+    // The picker lives in the Pictograms popover. A fixed 150 pt viewport must not grow with
+    // the number of icons, and its wrapped chip rows must stay inside the viewport.
+    fn receipt_with_picker(s: &mut App) {
+        scene_receipt_icon(s);
+        s.active_popover = Some(Popover::Pictograms);
+    }
     for width in SCENE_WIDTHS {
-        let (named, _) = scene_at(width, scene_receipt_icon);
-        let viewport = *named.get("pictogram-scroll").unwrap_or_else(|| panic!("@{width}: no pictogram picker"));
-        assert!((viewport[3] - lines).abs() <= 1.0, "@{width}: the picker is {} pt tall, expected {lines}", viewport[3]);
-        // True picker chips only: `icon-handle-*` are drag handles drawn on the
-        // paper, and `icon-none` is the special "remove all" chip. Neither is
-        // a wrapped picker chip.
-        let chips: Vec<(&String, [f32; 4])> = named.iter().filter(|(k, _)| k.starts_with("icon-") && !k.starts_with("icon-handle-") && !k.starts_with("icon-none")).map(|(k, r)| (k, *r)).collect();
-        assert!(!chips.is_empty(), "@{width}: no pictogram chips were drawn");
-        // Chips scrolled below the 80 pt window are legitimately outside it; only
-        // those whose rect intersects the viewport must sit inside it.
+        let (named, _) = scene_at(width, receipt_with_picker);
+        let viewport = *named.get("toolbar-icons-scroll").unwrap_or_else(|| panic!("@{width}: no pictogram picker"));
+        assert!((viewport[3] - 150.0).abs() <= 1.0, "@{width}: the picker is {} pt tall, expected 150", viewport[3]);
+        // True picker chips only: the trigger, the clear row and the count badge share the
+        // prefix but are not grid chips.
+        let chips: Vec<(&String, [f32; 4])> = named.iter().filter(|(k, _)| k.starts_with("toolbar-pictogram-") && !k.starts_with("toolbar-pictograms-") && k.as_str() != "toolbar-pictogram-count" && !k.starts_with("toolbar-pictograms")).map(|(k, r)| (k, *r)).collect();
+        assert_eq!(chips.len(), render::svg::ICONS.len(), "@{width}: one hit box per icon, drew {}", chips.len());
+        // Chips scrolled below the 150 pt window are legitimately outside it; only those
+        // whose rect intersects the viewport must sit inside it.
         let intersects = |chip: [f32; 4]| {
             chip[0] < viewport[0] + viewport[2] && chip[0] + chip[2] > viewport[0]
                 && chip[1] < viewport[1] + viewport[3] && chip[1] + chip[3] > viewport[1]
@@ -769,22 +762,24 @@ fn the_pictogram_viewport_is_three_lines_and_its_chips_fit_the_card() {
         let mut visible = 0usize;
         for (key, chip) in &chips {
             assert_finite(&format!("chip @{width}"), *chip);
-            // No chip may be wider than the card that holds the picker.
-            assert!(chip[2] <= viewport[2] + 1.0, "@{width}: chip {key} is wider than the card: {:?}", chip);
+            // No chip may be wider than the viewport that holds the picker.
+            assert!(chip[2] <= viewport[2] + 1.0, "@{width}: chip {key} is wider than the viewport: {:?}", chip);
             if intersects(*chip) {
                 visible += 1;
-                // These keys are the 28 pt hit boxes, centred on the 24 pt swatches: each
-                // overhangs its swatch by 2 pt into the card's padding. The old ±1 pt bound
-                // measured the swatch; allow that deliberate overhang plus the same 1 pt slack.
-                let pad = (ICON_PITCH - ICON_CHIP) * 0.5 + 1.0;
+                // These keys are the 36 pt hit boxes centred on the 30 pt swatches: each
+                // overhangs its swatch by 3 pt. Allow that deliberate overhang plus 1 pt slack.
+                let pad = 4.0;
                 assert!(chip[0] >= viewport[0] - pad && chip[0] + chip[2] <= viewport[0] + viewport[2] + pad,
                     "@{width}: a chip {:?} leaves the picker {:?}", chip, viewport);
-                assert!(chip[1] >= viewport[1] - pad && chip[1] + chip[3] <= viewport[1] + viewport[3] + pad,
+                // Vertically the scroll content may run past the foot (the partly shown
+                // last row is clipped when painted, and scrolling reaches it): what must
+                // hold is that no chip starts above the viewport or below its foot.
+                assert!(chip[1] >= viewport[1] - pad && chip[1] <= viewport[1] + viewport[3] + pad,
                     "@{width}: a chip {:?} leaves the picker {:?}", chip, viewport);
             }
         }
-        // At least one full row of nine chips must be visible.
-        assert!(visible >= 9, "@{width}: only {visible} chips visible, expected at least one full row of nine");
+        // At least one full row of eight chips must be visible.
+        assert!(visible >= 8, "@{width}: only {visible} chips visible, expected at least one full row of eight");
     }
 }
 
@@ -895,15 +890,15 @@ fn isolated_hit_targets_are_at_least_36_points() {
     // DESIGN.md's rule: an isolated control's invisible overlay is HIT×HIT even when the
     // glyph it covers is smaller. The visual keeps its old size — only the press box grows.
     let text = picked_scene(scene_text);
-    for key in ["fold-open", "right-caret-theme", "right-caret-print", "right-caret-app"] {
+    for key in ["top-printer-pill", "app-settings-gear"] {
         let r = rect_of(&text, key);
         assert!(r[2] >= HIT && r[3] >= HIT, "{key} hit box is {:?}, expected ≥{HIT}×{HIT}", r);
     }
     let gallery = picked_scene(|s: &mut App| { s.drawer_open = true; });
     let star = rect_of(&gallery, "theme-plain-star");
     assert!(star[2] >= HIT && star[3] >= HIT, "the gallery star's hit box is {:?}", star);
-    let shut = rect_of(&gallery, "fold-shut");
-    assert!(shut[2] >= HIT && shut[3] >= HIT, "fold-shut's hit box is {:?}", shut);
+    let shut = rect_of(&gallery, "atelier-library-collapse");
+    assert!(shut[2] >= HIT && shut[3] >= HIT, "the library collapse hit box is {:?}", shut);
 }
 
 #[test]
@@ -928,28 +923,27 @@ fn stage_favourite_has_a_36pt_hit_area_beside_reset() {
 
 #[test]
 fn tight_grid_hit_boxes_keep_their_pitch_without_overlap() {
-    // Picker: a 28 pt overlay on each 24 pt swatch, gap 4 pt → neighbours meet, never share a
-    // press. Forcing HIT here would overlap and make one chip swallow the next one's click.
-    let rt = picked_scene(scene_receipt_icon);
+    // Picker: a 36 pt overlay on each 30 pt swatch, gap 6 pt → neighbours meet exactly at
+    // the 36 pt pitch, never share a press.
+    let rt = picked_scene(scene_picker);
     let mut chips: Vec<[f32; 4]> = rt.elements().into_iter()
-        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("icon-") && !k.starts_with("icon-handle-")))
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("toolbar-pictogram-") && k != "toolbar-pictogram-count"))
         .map(|e| e.rect).collect();
-    assert_eq!(chips.len(), render::svg::ICONS.len() + 1, "one hit box per picker chip");
+    assert_eq!(chips.len(), render::svg::ICONS.len(), "one hit box per picker chip");
     for r in &chips {
-        assert!((r[2] - ICON_PITCH).abs() <= 0.5 && (r[3] - ICON_PITCH).abs() <= 0.5,
-            "a picker hit box is {:?}, expected {ICON_PITCH}×{ICON_PITCH}", r);
+        assert!((r[2] - 36.0).abs() <= 0.5 && (r[3] - 36.0).abs() <= 0.5,
+            "a picker hit box is {:?}, expected 36×36", r);
     }
     assert_disjoint(&chips, "picker");
 
-    // Palette: 22 pt chip + 6 pt gap = the same 28 pt pitch, same honest exception.
-    let app = picked_scene(|s: &mut App| { s.drawer_open = false; s.right_open = Some(RightSection::App); });
+    // Palette: the named chips of the App popover are full 36 pt rows in a two-column grid.
+    let app = picked_scene(|s: &mut App| { s.drawer_open = false; s.active_popover = Some(Popover::App); });
     let mut palettes: Vec<[f32; 4]> = app.elements().into_iter()
-        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("palette-") && !k.starts_with("palette-dot-")))
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("palette-chip-")))
         .map(|e| e.rect).collect();
-    assert_eq!(palettes.len(), style::PaletteId::ALL.len(), "one hit box per palette");
+    assert_eq!(palettes.len(), style::PaletteId::ALL.len(), "one chip per palette");
     for r in &palettes {
-        assert!((r[2] - ICON_PITCH).abs() <= 0.5 && (r[3] - ICON_PITCH).abs() <= 0.5,
-            "a palette hit box is {:?}, expected {ICON_PITCH}×{ICON_PITCH}", r);
+        assert!(r[3] >= HIT - 0.5, "a palette chip is {:?}, expected at least {HIT} pt tall", r);
     }
     assert_disjoint(&palettes, "palette");
 
@@ -964,14 +958,17 @@ fn tight_grid_hit_boxes_keep_their_pitch_without_overlap() {
 fn clicking_a_pictogram_overlay_calls_add_icon() {
     let mut rt = picked_scene(scene_picker);
     assert!(rt.state.placements.is_empty(), "the picker scene starts with no pictogram");
-    let at = center_of(&rt, "icon-heart-fill");
+    // The first icon in the vendored list leads the popover grid, inside its viewport.
+    let name = render::svg::ICONS[0].0;
+    let key = format!("toolbar-pictogram-{name}");
+    let at = center_of(&rt, &key);
     // The topmost element at the chip's centre is the transparent overlay, not the swatch.
     let picked = rt.element_at(at.0, at.1).expect("nothing pickable at the chip centre");
-    assert_eq!(picked.key(), Some("icon-heart-fill"), "the overlay must take the press, got {:?}", picked.key());
-    assert!((rect_of(&rt, "icon-heart-fill")[2] - ICON_PITCH).abs() <= 0.5, "the press target is the 28 pt overlay");
+    assert_eq!(picked.key(), Some(key.as_str()), "the overlay must take the press, got {:?}", picked.key());
+    assert!((rect_of(&rt, &key)[2] - 36.0).abs() <= 0.5, "the press target is the 36 pt overlay");
     click_at(&mut rt, at);
     assert_eq!(rt.state.placements.len(), 1, "one click through the overlay pinned one pictogram");
-    assert_eq!(rt.state.placements[0].name, "heart-fill", "the overlay called add_icon with the chip's name");
+    assert_eq!(rt.state.placements[0].name, name, "the overlay called add_icon with the chip's name");
 }
 
 /// Drive a real headless click. Press and release are separate pointer events with a frame
@@ -996,13 +993,12 @@ fn drag_by(rt: &mut rune::Runtime<App>, from: (f32, f32), delta: (f32, f32)) {
     rt.frame(1.0 / 60.0);
 }
 
-/// A Text scene with no placements but `heart-fill` highlighted, so that chip leads the
-/// picker (right after "none") and is guaranteed inside the three-line viewport.
+/// A Text scene with the Pictograms popover open, so the picker grid is on screen.
 fn scene_picker(s: &mut App) {
     s.drawer_open = false;
     s.set_theme(render::Theme::Receipt);
     s.text = rune::TextEdit::new("");
-    s.set_icon("heart-fill");
+    s.active_popover = Some(Popover::Pictograms);
     s.refresh();
 }
 
@@ -1029,10 +1025,13 @@ fn a_handle_over_a_field_wins_the_press() {
     let y1 = (r[1] + r[3]).min(field.rect[1] + field.rect[3]);
     assert!(x1 - x0 > 1.0 && y1 - y0 > 1.0, "the handle {:?} does not overlap the store field {:?}", r, field.rect);
     let at = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
-    // A real point pick, not a look at paint order: the topmost element at that spot.
-    // Both placements share the default spot, so the topmost handle is icon-handle-1 —
-    // still a pictogram handle, which is the invariant (a handle beats a field here).
-    let picked = rt.element_at(at.0, at.1).unwrap_or_else(|| panic!("nothing pickable at {at:?}"));
+    // A real point pick inside the stage, not a look at paint order: the topmost stage
+    // element at that spot. Scoped to the stage subtree because TK's full-room layer
+    // ('tk-room', a handler-less box) paints over the whole scene without taking presses —
+    // real press dispatch is handler-based, this geometry pick is not. Both placements
+    // share the default spot, so the topmost handle is icon-handle-1 - still a pictogram
+    // handle, which is the invariant (a handle beats a field here).
+    let picked = rt.element_at_in("stage-frame", at.0, at.1).unwrap_or_else(|| panic!("nothing pickable at {at:?}"));
     let key = picked.key().unwrap_or("");
     assert!(
         key.starts_with("icon-handle-"),
@@ -1048,34 +1047,29 @@ fn a_handle_over_a_field_wins_the_press() {
 
 #[test]
 fn all_picker_chips_can_be_reached_by_scrolling() {
-    let rt = picked_scene(scene_receipt_icon);
+    let rt = picked_scene(scene_picker);
     let vp = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("pictogram-scroll"))
+        .find(|e| e.key.as_deref() == Some("toolbar-icons-scroll"))
         .expect("no pictogram-scroll viewport")
         .rect;
     let chips: Vec<(String, [f32; 4])> = rt
         .elements()
         .into_iter()
-        .filter_map(|e| e.key.and_then(|k| (k.starts_with("icon-") && !k.starts_with("icon-handle-")).then_some((k, e.rect))))
+        .filter_map(|e| e.key.and_then(|k| (k.starts_with("toolbar-pictogram-") && k != "toolbar-pictogram-count").then_some((k, e.rect))))
         .collect();
     assert_eq!(
         chips.len(),
-        render::svg::ICONS.len() + 1,
-        "expected the 'none' chip + {} icons, drew {}",
+        render::svg::ICONS.len(),
+        "expected {} icons, drew {}",
         render::svg::ICONS.len(),
         chips.len()
     );
-    assert_eq!(chips[0].0, "icon-none", "the 'none' chip must lead the picker");
-    // `scene_receipt_icon` pins star-fill last, so it is the chosen pictogram and leads the
-    // alphabetical chip list (after 'none'), however far down it would otherwise sit.
-    assert_eq!(
-        chips[1].0,
-        "icon-star-fill",
-        "the chosen pictogram must lead the icon chips: first three are {:?}",
-        &chips[..3]
-    );
+    // The grid follows the vendored list order: every icon is drawn exactly once, in order.
+    for (i, (key, _)) in chips.iter().enumerate() {
+        assert_eq!(key, &format!("toolbar-pictogram-{}", render::svg::ICONS[i].0), "chip {i} out of order");
+    }
     let below = chips.iter().filter(|(_, r)| r[1] >= vp[1] + vp[3] - 1.0).count();
     assert!(below > 0, "all {} chips fit the {:.0} pt viewport — scrolling is not needed", chips.len(), vp[3]);
     let overflow = chips.iter().any(|(_, r)| r[1] + r[3] > vp[1] + vp[3] + 1.0);
@@ -1083,11 +1077,12 @@ fn all_picker_chips_can_be_reached_by_scrolling() {
 }
 
 #[test]
-fn a_heavy_pick_does_not_grow_the_card() {
+fn a_heavy_pick_does_not_grow_the_popover() {
     fn no_icons(s: &mut App) {
         s.drawer_open = false;
         s.set_theme(render::Theme::Receipt);
         s.text = rune::TextEdit::new("");
+        s.active_popover = Some(Popover::Pictograms);
         s.refresh();
     }
     fn three_icons(s: &mut App) {
@@ -1098,22 +1093,21 @@ fn a_heavy_pick_does_not_grow_the_card() {
     }
     let (empty, _) = scene_at(1140.0, no_icons);
     let (heavy, _) = scene_at(1140.0, three_icons);
-    let lines = ICON_CHIP * 3.0 + ICON_CHIP_GAP * 2.0;
-    let empty_vp = *empty.get("pictogram-scroll").expect("no picker in the empty scene");
-    let heavy_vp = *heavy.get("pictogram-scroll").expect("no picker in the heavy scene");
-    assert!((empty_vp[3] - lines).abs() <= 1.0, "empty picker is {} pt, not {lines}", empty_vp[3]);
-    assert!((heavy_vp[3] - lines).abs() <= 1.0, "heavy picker is {} pt, not {lines}", heavy_vp[3]);
+    let empty_vp = *empty.get("toolbar-icons-scroll").expect("no picker in the empty scene");
+    let heavy_vp = *heavy.get("toolbar-icons-scroll").expect("no picker in the heavy scene");
+    assert!((empty_vp[3] - 150.0).abs() <= 1.0, "empty picker is {} pt, not 150", empty_vp[3]);
+    assert!((heavy_vp[3] - 150.0).abs() <= 1.0, "heavy picker is {} pt, not 150", heavy_vp[3]);
     assert!(
         (heavy_vp[3] - empty_vp[3]).abs() < 0.5,
         "three icons grew the viewport from {} to {} pt",
         empty_vp[3],
         heavy_vp[3]
     );
-    let empty_panel = *empty.get("right-panels").expect("no right panel in the empty scene");
-    let heavy_panel = *heavy.get("right-panels").expect("no right panel in the heavy scene");
+    let empty_panel = *empty.get("toolbar-popover").expect("no popover in the empty scene");
+    let heavy_panel = *heavy.get("toolbar-popover").expect("no popover in the heavy scene");
     assert!(
         (heavy_panel[1] + heavy_panel[3] - (empty_panel[1] + empty_panel[3])).abs() < 1.0,
-        "three icons moved the right panel's foot from {} to {}",
+        "three icons moved the popover's foot from {} to {}",
         empty_panel[1] + empty_panel[3],
         heavy_panel[1] + heavy_panel[3]
     );
@@ -1139,13 +1133,15 @@ fn the_connected_lamp_is_blue() {
 fn clicking_a_pictogram_chip_adds_a_placement() {
     let mut rt = picked_scene(scene_picker);
     assert!(rt.state.placements.is_empty(), "the picker scene starts with no pictogram");
-    let at = center_of(&rt, "icon-heart-fill");
-    assert!(rt.contains("icon-heart-fill", at.0, at.1), "the chip's centre is not inside its box");
+    let name = render::svg::ICONS[0].0;
+    let key = format!("toolbar-pictogram-{name}");
+    let at = center_of(&rt, &key);
+    assert!(rt.contains(&key, at.0, at.1), "the chip's centre is not inside its box");
     click_at(&mut rt, at);
     // State after the interaction: the chip's on_press called add_icon.
     assert_eq!(rt.state.placements.len(), 1, "one click pinned one pictogram");
-    assert_eq!(rt.state.placements[0].name, "heart-fill", "the clicked chip's pictogram was pinned");
-    assert_eq!(rt.state.icon, "heart-fill", "the clicked chip is the highlighted one");
+    assert_eq!(rt.state.placements[0].name, name, "the clicked chip's pictogram was pinned");
+    assert_eq!(rt.state.icon, name, "the clicked chip is the highlighted one");
 }
 
 #[test]
@@ -1165,7 +1161,9 @@ fn dragging_a_handle_on_the_paper_moves_only_it() {
     // fit, so its drawn width gives us the fit the drag handler divides the travel by.
     let fit = handle[2] / 40.0;
     assert!(fit > 0.0 && fit <= 1.001, "handle width {} gives an impossible fit {}", handle[2], fit);
-    let picked = rt.element_at(at.0, at.1).expect("nothing pickable at the handle centre");
+    // Scoped to the stage subtree, as in a_handle_over_a_field_wins_the_press: TK's
+    // handler-less room box covers the window geometrically but takes no presses.
+    let picked = rt.element_at_in("stage-frame", at.0, at.1).expect("nothing pickable at the handle centre");
     assert_eq!(picked.key(), Some("icon-handle-0"), "the press picked {:?}, not handle-0", picked.key());
 
     let before = (rt.state.placements[0].x, rt.state.placements[0].y);
@@ -1185,10 +1183,13 @@ fn dragging_a_handle_on_the_paper_moves_only_it() {
 
 #[test]
 fn clicking_none_removes_every_pictogram() {
-    let mut rt = picked_scene(scene_receipt_icon);
+    let mut rt = picked_scene(|s: &mut App| {
+        scene_receipt_icon(s);
+        s.active_popover = Some(Popover::Pictograms);
+    });
     assert_eq!(rt.state.placements.len(), 2, "the icon scene pins two pictograms");
-    let at = center_of(&rt, "icon-none");
-    assert!(rt.contains("icon-none", at.0, at.1), "the none chip's centre is not inside it");
+    let at = center_of(&rt, "toolbar-pictograms-clear");
+    assert!(rt.contains("toolbar-pictograms-clear", at.0, at.1), "the none chip's centre is not inside it");
     click_at(&mut rt, at);
     assert!(rt.state.placements.is_empty(), "clicking none unpins every pictogram");
     assert!(rt.state.icon.is_empty(), "no pictogram stays highlighted");
@@ -1262,6 +1263,7 @@ fn two_saved_presets(s: &mut App) {
     // Leave the ticket on something else, so a chip applying a preset is visible in state.
     s.set_theme(render::Theme::Diner);
     s.text = rune::TextEdit::new("autre chose");
+    s.active_popover = Some(Popover::Presets);
 }
 
 #[test]
@@ -1269,8 +1271,8 @@ fn clicking_a_preset_chip_puts_its_theme_and_body_back() {
     let (mut rt, file) = preset_scene(two_saved_presets);
     assert_eq!(rt.state.presets().len(), 2);
     assert_eq!(rt.state.theme, render::Theme::Diner, "the scene starts on another theme");
-    let at = center_of(&rt, "preset-recu");
-    assert!(rt.contains("preset-recu", at.0, at.1), "the chip's centre is not inside its box");
+    let at = center_of(&rt, "toolbar-preset-recu");
+    assert!(rt.contains("toolbar-preset-recu", at.0, at.1), "the chip's centre is not inside its box");
     click_at(&mut rt, at);
     assert_eq!(rt.state.theme, render::Theme::Plain, "the chip put its theme back");
     assert_eq!(rt.state.text.display().0, "premier ticket", "and the body saved with it");
@@ -1280,8 +1282,8 @@ fn clicking_a_preset_chip_puts_its_theme_and_body_back() {
 #[test]
 fn clicking_a_preset_cross_removes_only_that_name() {
     let (mut rt, file) = preset_scene(two_saved_presets);
-    let at = center_of(&rt, "preset-del-magasin");
-    assert!(rt.contains("preset-del-magasin", at.0, at.1), "the cross's centre is not inside its box");
+    let at = center_of(&rt, "toolbar-preset-del-magasin");
+    assert!(rt.contains("toolbar-preset-del-magasin", at.0, at.1), "the cross's centre is not inside its box");
     click_at(&mut rt, at);
     assert_eq!(rt.state.presets().len(), 1, "one name was removed");
     assert_eq!(rt.state.presets()[0].name, "recu", "the other name is untouched");
@@ -1289,15 +1291,17 @@ fn clicking_a_preset_cross_removes_only_that_name() {
 }
 
 #[test]
-fn the_preset_chip_row_stays_one_line_tall() {
+fn the_preset_rows_each_stay_one_line_tall() {
     let (rt, file) = preset_scene(two_saved_presets);
-    let chips = rect_of(&rt, "preset-chips");
-    assert!((chips[3] - 24.0).abs() <= 0.5, "the chip row is {} pt tall, expected 24", chips[3]);
-    for key in ["preset-recu", "preset-magasin"] {
+    let list = rect_of(&rt, "toolbar-preset-list");
+    for key in ["toolbar-preset-recu", "toolbar-preset-magasin"] {
         let chip = rect_of(&rt, key);
         assert_finite(key, chip);
-        assert!(chip[1] >= chips[1] - 1.0 && chip[1] + chip[3] <= chips[1] + chips[3] + 1.0,
-            "{key} {:?} leaves the one-line row {:?}", chip, chips);
+        assert!(chip[3] <= 33.0, "{key} is {} pt tall, expected one 32 pt line", chip[3]);
+        assert!(chip[0] >= list[0] - 1.0 && chip[0] + chip[2] <= list[0] + list[2] + 1.0,
+            "{key} {:?} leaves the preset list {:?}", chip, list);
+        assert!(chip[1] >= list[1] - 1.0 && chip[1] + chip[3] <= list[1] + list[3] + 1.0,
+            "{key} {:?} leaves the preset list {:?}", chip, list);
     }
     let _ = std::fs::remove_file(&file);
 }
@@ -1337,8 +1341,8 @@ fn clicking_ink_white_on_black_inverts_the_text_ticket() {
     let normal = rt.state.composed.clone().expect("a composed text ticket");
     let ink_before: u32 = normal.data.iter().map(|b| b.count_ones()).sum();
     assert!(!rt.state.text_opts.invert, "the scene starts black on white");
-    let at = center_of(&rt, "ink-white-on-black");
-    assert!(rt.contains("ink-white-on-black", at.0, at.1), "the option's centre is pickable");
+    let at = center_of(&rt, "toolbar-ink-white");
+    assert!(rt.contains("toolbar-ink-white", at.0, at.1), "the option's centre is pickable");
     click_at(&mut rt, at);
     assert!(rt.state.text_opts.invert, "the chip set invert on the Text tab");
     rt.state.refresh();
@@ -1355,8 +1359,8 @@ fn clicking_ink_white_on_black_inverts_the_image() {
         s.image_more_open = false;
     });
     assert!(!rt.state.pic_opts.invert, "the scene starts black on white");
-    let at = center_of(&rt, "ink-white-on-black");
-    assert!(rt.contains("ink-white-on-black", at.0, at.1), "the option's centre is pickable");
+    let at = center_of(&rt, "toolbar-ink-white");
+    assert!(rt.contains("toolbar-ink-white", at.0, at.1), "the option's centre is pickable");
     click_at(&mut rt, at);
     assert!(rt.state.pic_opts.invert, "the chip set invert on the Image tab");
 }
@@ -1368,19 +1372,19 @@ fn both_ink_options_are_visible_outside_more_with_opposite_swatches() {
         s.mode = Mode::Image;
         s.image_more_open = false;
     });
-    // Both choices sit on the top strip, with More shut.
-    let a = rect_of(&rt, "ink-black-on-white");
-    let b = rect_of(&rt, "ink-white-on-black");
-    assert_finite("ink-black-on-white", a);
-    assert_finite("ink-white-on-black", b);
+    // Both choices sit on the editor toolbar, with More shut.
+    let a = rect_of(&rt, "toolbar-ink-black");
+    let b = rect_of(&rt, "toolbar-ink-white");
+    assert_finite("toolbar-ink-black", a);
+    assert_finite("toolbar-ink-white", b);
     assert!(a[2] > 0.0 && a[3] > 0.0 && b[2] > 0.0 && b[3] > 0.0, "both options are drawn");
     let els = rt.elements();
-    // A card holds 264 pt inside: the column's 320 minus its 2×16 padding minus the card's
-    // 2×12. A chip whose label runs past that edge is clipped — the defect this guards against.
-    let panel = rect_of(&rt, "right-panels");
-    let inner_l = panel[0] + PAD + CARD_PAD;
-    let inner_r = panel[0] + panel[2] - PAD - CARD_PAD;
-    for (key, full) in [("ink-black-on-white", "Black on white"), ("ink-white-on-black", "White on black")] {
+    // The toolbar's inner width is the window minus its 12 pt padding on either side. A chip
+    // whose label runs past that edge is clipped — the defect this guards against.
+    let panel = rect_of(&rt, "editor-toolbar");
+    let inner_l = panel[0] + 12.0;
+    let inner_r = panel[0] + panel[2] - 12.0;
+    for (key, full) in [("toolbar-ink-black", "Black on white"), ("toolbar-ink-white", "White on black")] {
         // The full phrase survives as the accessible name and tooltip; only the visible name is short.
         let chip = els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key} chip"));
         assert_eq!(chip.label.as_deref(), Some(full), "{key} lost its full accessible name");
@@ -1394,8 +1398,8 @@ fn both_ink_options_are_visible_outside_more_with_opposite_swatches() {
             .unwrap_or_else(|| panic!("no {key} swatch"))
             .clone()
     };
-    let light = swatch("ink-black-on-white-swatch");
-    let dark = swatch("ink-white-on-black-swatch");
+    let light = swatch("toolbar-ink-black-swatch");
+    let dark = swatch("toolbar-ink-white-swatch");
     assert_ne!(light.fill, dark.fill, "the two swatches use opposite paper");
     // The ink sits on the "A" child, not on the swatch wrapper: `ElementInfo::text_color` is
     // read from a node's own text, and the wrapper only holds the paper fill. Both glyphs are
@@ -1407,8 +1411,8 @@ fn both_ink_options_are_visible_outside_more_with_opposite_swatches() {
             .text_color
             .unwrap_or_else(|| panic!("{key} glyph has no ink colour"))
     };
-    let light_ink = glyph("ink-black-on-white-glyph");
-    let dark_ink = glyph("ink-white-on-black-glyph");
+    let light_ink = glyph("toolbar-ink-black-glyph");
+    let dark_ink = glyph("toolbar-ink-white-glyph");
     assert_ne!(light_ink, dark_ink, "the two swatches use opposite ink");
     let brightness = |c: Color| c.r + c.g + c.b;
     assert!(brightness(light_ink) < brightness(dark_ink), "black on white uses dark ink, white on black uses cream ink");
@@ -1418,12 +1422,12 @@ fn both_ink_options_are_visible_outside_more_with_opposite_swatches() {
     rt.frame(1.0 / 60.0);
     let opened = rt.elements();
     assert!(!opened.iter().any(|e| e.label.as_deref() == Some("Invert")), "Invert is still inside More");
-    assert!(opened.iter().any(|e| e.key.as_deref() == Some("ink-white-on-black")), "Ink left the strip when More opened");
+    assert!(opened.iter().any(|e| e.key.as_deref() == Some("toolbar-ink-white")), "Ink left the strip when More opened");
 }
 
-/// TP-163: every visible row of the Theme settings card must stay inside the card's inner
-/// width, not just Ink. The card is keyed in `right_panels`; its own measured rect gives the
-/// right edge (the 12 pt card padding is the only thing between content and the edge). A
+/// TP-163: every visible row of the editor toolbar must stay inside its inner width, not
+/// just Ink. The toolbar is keyed `editor-toolbar`; its own measured rect gives the right
+/// edge (the 12 pt toolbar padding is the only thing between content and the edge). A
 /// clipped label is still in the tree with a rect that runs past that edge, so measuring the
 /// headless tree catches it without a screenshot.
 #[test]
@@ -1445,26 +1449,22 @@ fn no_settings_row_is_clipped_at_any_width() {
         s.drawer_open = false;
         s.mode = Mode::Text;
         s.set_theme(render::Theme::Plain);
-        s.right_open = Some(RightSection::Theme);
         s.refresh();
     }
     fn image(s: &mut App) {
         s.drawer_open = false;
         s.mode = Mode::Image;
         s.image_more_open = true;
-        s.right_open = Some(RightSection::Theme);
         s.refresh();
     }
     fn codes(s: &mut App) {
         s.drawer_open = false;
         s.mode = Mode::Codes;
-        s.right_open = Some(RightSection::Theme);
         s.refresh();
     }
     fn terminal(s: &mut App) {
         s.drawer_open = false;
         s.mode = Mode::Terminal;
-        s.right_open = Some(RightSection::Theme);
         s.refresh();
     }
 
@@ -1479,10 +1479,10 @@ fn no_settings_row_is_clipped_at_any_width() {
             let els = rt.elements();
             let card = els
                 .iter()
-                .find(|e| e.key.as_deref() == Some("settings-card"))
-                .unwrap_or_else(|| panic!("{mode} @{width}: no settings-card in the tree"));
+                .find(|e| e.key.as_deref() == Some("editor-toolbar"))
+                .unwrap_or_else(|| panic!("{mode} @{width}: no editor-toolbar in the tree"));
             let prefix = format!("{}/", card.path);
-            let inner_r = card.rect[0] + card.rect[2] - CARD_PAD;
+            let inner_r = card.rect[0] + card.rect[2] - 12.0;
             let mut clipped = Vec::new();
             for e in &els {
                 if e.exiting || e.opacity <= 0.0 || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 {
@@ -1504,7 +1504,7 @@ fn no_settings_row_is_clipped_at_any_width() {
                     ));
                 }
             }
-            assert!(clipped.is_empty(), "{mode} @{width}: {} row(s) past the card edge ({inner_r:.1}):\n{}", clipped.len(), clipped.join("\n"));
+            assert!(clipped.is_empty(), "{mode} @{width}: {} row(s) past the toolbar edge ({inner_r:.1}):\n{}", clipped.len(), clipped.join("\n"));
         }
     }
 }
@@ -1577,11 +1577,11 @@ fn gallery_pictures_control_sets_and_persists_the_limit() {
     let mut rt = picked_scene(|s: &mut App| {
         s.drawer_open = false;
         s.mode = Mode::Text;
-        s.right_open = Some(RightSection::App);
+        s.active_popover = Some(Popover::App);
     });
     let els = rt.elements();
-    let control = els.iter().find(|e| e.key.as_deref() == Some("gallery-limit"))
-        .unwrap_or_else(|| panic!("no gallery-limit control in the App card"));
+    let control = els.iter().find(|e| e.key.as_deref() == Some("popover-gallery-limit"))
+        .unwrap_or_else(|| panic!("no gallery-limit control in the App popover"));
     let prefix = format!("{}/", control.path);
     let segment = els.iter()
         .find(|e| e.path.starts_with(&prefix) && e.key.as_deref() == Some("segment2"))
@@ -1599,24 +1599,24 @@ fn gallery_pictures_control_sets_and_persists_the_limit() {
 
 /// TP-169: the two new gallery controls wrap inside the App card instead of running past it.
 #[test]
-fn app_settings_rows_stay_inside_the_card() {
+fn app_settings_rows_stay_inside_the_popover() {
     for width in SCENE_WIDTHS {
         let mut app = App::default();
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         app.images = Some(rune::ImageCache::new(waker));
-        app.right_open = Some(RightSection::App);
+        app.active_popover = Some(Popover::App);
         let mut rt = rune::Runtime::new(app, view, (width, 940.0), rune::Env::new(false, 1.0));
         for _ in 0..3 {
             rt.invalidate();
             rt.frame(1.0 / 60.0);
         }
         let els = rt.elements();
-        let card = els.iter().find(|e| e.key.as_deref() == Some("app-settings-card"))
-            .unwrap_or_else(|| panic!("no app-settings-card at {width}"));
-        assert!(els.iter().any(|e| e.key.as_deref() == Some("gallery-limit")), "no Gallery pictures control at {width}");
+        let card = els.iter().find(|e| e.key.as_deref() == Some("app-settings-popover"))
+            .unwrap_or_else(|| panic!("no app-settings-popover at {width}"));
+        assert!(els.iter().any(|e| e.key.as_deref() == Some("popover-gallery-limit")), "no Gallery pictures control at {width}");
         assert!(els.iter().any(|e| e.text.as_deref() == Some("Group by date")), "no Group by date row at {width}");
         let prefix = format!("{}/", card.path);
-        let inner_r = card.rect[0] + card.rect[2] - CARD_PAD;
+        let inner_r = card.rect[0] + card.rect[2] - 16.0;
         let mut clipped = Vec::new();
         for e in &els {
             if e.exiting || e.opacity <= 0.0 || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 {
@@ -1651,22 +1651,23 @@ fn radius_of(rt: &rune::Runtime<App>, key: &str) -> f32 {
 
 #[test]
 fn cards_and_card_like_surfaces_use_the_twelve_point_radius() {
-    // `card()` keys its result through `section`: these two are real cards in the tree.
+    // The toolbar and the App popover are the card-like surfaces of the Atelier stack.
     let rt = picked_scene(|s: &mut App| {
         s.drawer_open = false;
-        s.right_open = Some(RightSection::App);
+        s.active_popover = Some(Popover::App);
     });
-    for key in ["settings-card", "app-settings-card"] {
-        assert_eq!(radius_of(&rt, key), 12.0, "{key} is a card");
+    for key in ["editor-toolbar", "app-settings-popover"] {
+        assert_eq!(radius_of(&rt, key), 12.0, "{key} is a card-like surface");
     }
-    // The rail and the gallery are the two full-height card-like surfaces; their keys are
-    // already in the tree, and DESIGN.md allows no radius but 12 for them.
-    assert_eq!(radius_of(&rt, "mode-rail"), 12.0, "the shut rail is a card-like surface");
+    // The library is the full-height card-like surface; DESIGN.md allows no radius but 12.
     let open = picked_scene(|s: &mut App| {
         s.drawer_open = true;
-        s.right_open = Some(RightSection::App);
     });
-    assert_eq!(radius_of(&open, "themes-panel"), 12.0, "the open gallery is a card-like surface");
+    assert_eq!(radius_of(&open, "atelier-library"), 12.0, "the open library is a card-like surface");
+    let fonts = picked_scene(|s: &mut App| {
+        s.active_popover = Some(Popover::Fonts);
+    });
+    assert_eq!(radius_of(&fonts, "toolbar-popover"), 12.0, "the toolbar popover is a card-like surface");
     // The title card and the write bar have no key; the source check covers their radius too.
     let views = [
         ("ui/mod.rs", include_str!("mod.rs")),
@@ -1694,23 +1695,23 @@ fn captions_use_the_label_face() {
     let body = &src[start..start + src[start..].find("\n}").expect("caption() ends")];
     assert!(body.contains("type_::LABEL"), "a caption uses the label face");
     assert!(!body.contains("type_::BODY"), "a caption is no longer body copy");
-    // ...then measure a real caption. "PRINT" is the caption of the Print section, and no
-    // button spells its word in capitals, so the text match is unambiguous.
+    // ...then measure a real caption. "COLOUR" is the caption of the palette section in the
+    // App popover, and no button spells its word in capitals, so the match is unambiguous.
     let rt = picked_scene(|s: &mut App| {
         s.drawer_open = false;
-        s.right_open = Some(RightSection::Print);
+        s.active_popover = Some(Popover::App);
     });
     let caption = rt
         .elements()
         .into_iter()
-        .find(|e| e.text.as_deref() == Some("PRINT"))
-        .expect("the Print section has a caption");
+        .find(|e| e.text.as_deref() == Some("COLOUR"))
+        .expect("the Colour section has a caption");
     // The faces are the real Rune tokens in `crates/rune/src/tok.rs`: LABEL is 12 pt / 500,
-    // BODY is 13 pt / 400. Compare HEIGHTS, not widths: a text element stretches to the card's
-    // 264 pt, so its box width cannot tell the faces apart. A single line of "PRINT" is taller
-    // in BODY, and the caption's box is one LABEL line high.
-    let label = rune::text::measure("PRINT", &[], type_::LABEL, None);
-    let body = rune::text::measure("PRINT", &[], type_::BODY, None);
+    // BODY is 13 pt / 400. Compare HEIGHTS, not widths: a text element stretches to the
+    // popover's width, so its box width cannot tell the faces apart. A single line of
+    // "COLOUR" is taller in BODY, and the caption's box is one LABEL line high.
+    let label = rune::text::measure("COLOUR", &[], type_::LABEL, None);
+    let body = rune::text::measure("COLOUR", &[], type_::BODY, None);
     assert!(type_::LABEL.size < type_::BODY.size, "LABEL is the smaller face");
     assert!(label.1 < body.1, "LABEL's line is shorter than BODY's: {:?} / {:?}", label, body);
     assert!(
@@ -1746,22 +1747,25 @@ fn no_hex_literals_are_left_in_the_views() {
 fn the_selected_palette_chip_has_one_accent() {
     let rt = picked_scene(|s: &mut App| {
         s.drawer_open = false;
-        s.right_open = Some(RightSection::App);
+        s.active_popover = Some(Popover::App);
     });
     let els = rt.elements();
-    let dot_fill = |key: &str| {
+    let chip_fill = |key: &str| {
         els.iter()
             .find(|e| e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("no {key} in the tree"))
             .fill
     };
-    // App::default() wears Discount: its chip keeps the 2 pt border and drops the accent dot.
-    let selected = dot_fill("palette-dot-discount");
-    assert_eq!(selected.a, 0.0, "the worn palette's dot is gone: the border is the one marker");
-    let other = dot_fill("palette-dot-night");
-    assert!(other.a > 0.0, "an unworn chip still previews its accent");
+    // App::default() wears Discount: its named chip is the one washed in the accent, with
+    // the 2 pt border. The accent preview dot stays on every chip, worn or not.
+    let selected = chip_fill("palette-chip-discount");
+    assert_eq!(selected, coral().alpha(0.14), "the worn palette's chip carries the accent wash");
+    let other = chip_fill("palette-chip-night");
+    assert_eq!(other.a, 0.0, "an unworn chip has no accent wash");
+    assert!(chip_fill("palette-accent-discount").a > 0.0, "the worn chip lost its accent preview");
+    assert!(chip_fill("palette-accent-night").a > 0.0, "an unworn chip still previews its accent");
     let src = include_str!("popovers.rs");
-    let start = src.find("fn palette_chips(").expect("palette_chips() exists");
+    let start = src.find("fn palette_name_chip(").expect("palette_name_chip() exists");
     let body = &src[start..start + src[start..].find("\n}").expect("palette_chips() ends")];
     assert!(body.contains(".border(if on { 2.0 }"), "the indicator we kept is the border");
     assert!(!body.contains("gradient"), "no gradient pill competes with it");
@@ -1769,26 +1773,26 @@ fn the_selected_palette_chip_has_one_accent() {
 
 // ---- TP-176: three App-settings fixes, measured on the real headless tree ----
 
-/// The FX row names the setting once; the switch keeps "FX" only as its accessible name.
+/// The FX row names the setting once; the switch keeps the name only as its accessible name.
 #[test]
 fn app_settings_writes_fx_once_and_keeps_the_switch_named() {
     let rt = picked_scene(|s: &mut App| {
         s.drawer_open = false;
-        s.right_open = Some(RightSection::App);
+        s.active_popover = Some(Popover::App);
     });
     let els = rt.elements();
     let visible = |e: &rune::ElementInfo| !e.exiting && e.opacity > 0.0 && e.rect[2] > 0.0 && e.rect[3] > 0.0;
-    let fx: Vec<_> = els.iter().filter(|e| visible(e) && e.text.as_deref() == Some("FX")).collect();
-    assert_eq!(fx.len(), 1, "App settings writes FX {} times, expected once", fx.len());
-    assert_eq!(fx[0].role, "text", "the single FX is the row's visible label, not the switch's");
+    let fx: Vec<_> = els.iter().filter(|e| visible(e) && e.text.as_deref() == Some("Ambient FX")).collect();
+    assert_eq!(fx.len(), 1, "App settings writes Ambient FX {} times, expected once", fx.len());
+    assert_eq!(fx[0].role, "text", "the single Ambient FX is the row's visible label, not the switch's");
 
     let switches: Vec<_> = els.iter()
-        .filter(|e| visible(e) && e.role == "switch" && e.label.as_deref() == Some("FX"))
+        .filter(|e| visible(e) && e.role == "switch" && e.label.as_deref() == Some("Ambient FX"))
         .collect();
     assert_eq!(switches.len(), 1, "the FX switch lost its accessible name");
     let prefix = format!("{}/", switches[0].path);
-    assert!(!els.iter().any(|e| e.path.starts_with(&prefix) && visible(e) && e.text.as_deref() == Some("FX")),
-        "hide_label still draws a second, visible FX inside the switch");
+    assert!(!els.iter().any(|e| e.path.starts_with(&prefix) && visible(e) && e.text.as_deref() == Some("Ambient FX")),
+        "hide_label still draws a second, visible Ambient FX inside the switch");
 }
 
 // ---- TP-196: drawer and printer-panel transitions, driven by real pointer events ----
@@ -1803,14 +1807,6 @@ fn has_text(rt: &rune::Runtime<App>, text: &str) -> bool {
     rt.elements().into_iter().any(|e| !e.exiting && e.text.as_deref() == Some(text))
 }
 
-/// A keyed control must be the topmost element at its own centre before we press it — the same
-/// paint-order hit test a real pointer makes (as in `clicking_a_pictogram_overlay_calls_add_icon`).
-fn assert_pickable(rt: &rune::Runtime<App>, key: &str) {
-    let at = center_of(rt, key);
-    let picked = rt.element_at(at.0, at.1).unwrap_or_else(|| panic!("nothing pickable at {key}'s centre"));
-    assert_eq!(picked.key(), Some(key), "{key} is not the topmost element at its centre: {:?}", picked.key());
-}
-
 /// A fold swaps a whole subtree, so its controls arrive with a presence transition and a moving
 /// layout. Rune's hit test and press capture read the committed frame: give the motion time to
 /// finish before measuring a point or pressing it.
@@ -1820,68 +1816,60 @@ fn settle(rt: &mut rune::Runtime<App>) {
     }
 }
 
-fn scene_right_theme(s: &mut App) {
-    s.drawer_open = false;
-    s.right_open = Some(RightSection::Theme);
-}
-
 #[test]
-fn clicking_the_fold_caret_shuts_and_reopens_the_left_gallery() {
+fn clicking_the_library_toggle_opens_and_hides_the_library() {
     let mut rt = picked_scene(scene_text);
-    // Shut: the rail of mode tiles stands in for the gallery.
-    assert!(!rt.state.drawer_open, "the text scene starts with the gallery shut");
-    assert!(has_key(&rt, "mode-rail"), "the shut gallery is the rail");
-    assert!(has_key(&rt, "fold-open"), "the rail carries the open caret");
-    assert!(!has_key(&rt, "themes-panel"), "the gallery is not laid out while shut");
+    // Shut: no library stands at all; the toolbar carries the toggle that opens it.
+    assert!(!rt.state.drawer_open, "the text scene starts with the library shut");
+    assert!(!has_key(&rt, "atelier-library"), "the library is laid out while shut");
+    assert!(has_key(&rt, "toolbar-library-toggle"), "the toolbar carries no library toggle");
     settle(&mut rt);
-    assert_pickable(&rt, "fold-open");
-    let at = center_of(&rt, "fold-open");
+    let at = center_of(&rt, "toolbar-library-toggle");
+    assert!(rt.contains("toolbar-library-toggle", at.0, at.1), "the toggle's centre is not inside it");
     click_at(&mut rt, at);
 
-    // Open: the rail is replaced by the themes panel and the caret turns towards the edge.
-    assert!(rt.state.drawer_open, "the caret did not open the gallery");
-    assert!(has_key(&rt, "themes-panel"), "the gallery is now laid out");
-    assert!(!has_key(&rt, "mode-rail"), "the rail is still laid out while the gallery is open");
-    assert!(has_key(&rt, "fold-shut"), "the caret now closes the gallery");
-    assert!(!has_key(&rt, "fold-open"), "the open caret is gone");
+    // Open: the library stands beside the stage, with its own collapse key.
+    assert!(rt.state.drawer_open, "the toggle did not open the library");
+    assert!(has_key(&rt, "atelier-library"), "the library is now laid out");
     settle(&mut rt);
-    assert_pickable(&rt, "fold-shut");
-    let at = center_of(&rt, "fold-shut");
+    let at = center_of(&rt, "atelier-library-collapse");
+    assert!(rt.contains("atelier-library-collapse", at.0, at.1), "the collapse key's centre is not inside it");
     click_at(&mut rt, at);
 
-    assert!(!rt.state.drawer_open, "the fold caret did not shut the gallery again");
-    assert!(has_key(&rt, "mode-rail"), "the rail is back");
-    assert!(has_key(&rt, "fold-open"), "the caret is an open one again");
-    assert!(!has_key(&rt, "themes-panel"), "the gallery is still laid out after folding");
+    assert!(!rt.state.drawer_open, "the collapse did not shut the library again");
+    assert!(!has_key(&rt, "atelier-library"), "the library is still laid out after folding");
+    assert!(has_key(&rt, "toolbar-library-toggle"), "the toggle is gone after folding");
 }
 
 #[test]
-fn clicking_right_caret_moves_the_one_open_section_then_closes_it() {
-    let mut rt = picked_scene(scene_right_theme);
-    // Theme starts open: its body is laid out, the other two are not.
-    assert_eq!(rt.state.right_open, Some(RightSection::Theme));
-    assert!(has_key(&rt, "pictogram-scroll"), "Theme's pictogram body is not visible");
-    assert!(!has_text(&rt, "PRINT"), "Print's body is already visible");
-    assert!(!has_key(&rt, "gallery-limit"), "App's body is already visible");
+fn popovers_open_one_at_a_time_and_escape_closes_them() {
+    let mut rt = picked_scene(scene_text);
+    assert_eq!(rt.state.active_popover, None, "a popover starts open");
+    assert!(!has_key(&rt, "printers-popover"), "the Printers popover is rendered at startup");
     settle(&mut rt);
-    assert_pickable(&rt, "right-caret-print");
-    let at = center_of(&rt, "right-caret-print");
+    // The top-bar pill opens Printers, and only Printers.
+    let at = center_of(&rt, "top-printer-pill");
     click_at(&mut rt, at);
-
-    // One open at a time: Theme folded away, Print unfolded.
-    assert_eq!(rt.state.right_open, Some(RightSection::Print), "the caret did not switch sections");
-    assert!(!has_key(&rt, "pictogram-scroll"), "Theme's body stayed visible");
-    assert!(has_text(&rt, "PRINT"), "Print's body caption is not visible");
-    assert!(!has_key(&rt, "gallery-limit"), "App's body turned visible too");
+    assert_eq!(rt.state.active_popover, Some(Popover::Printers), "the pill did not open Printers");
+    assert!(has_key(&rt, "printers-popover"), "the Printers popover is not rendered");
+    assert!(!has_key(&rt, "app-settings-popover"), "App settings turned visible too");
     settle(&mut rt);
-    assert_pickable(&rt, "right-caret-print");
-    let at = center_of(&rt, "right-caret-print");
+    // Escape closes it: the view's key handler runs while the pill has focus.
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt);
+    assert_eq!(rt.state.active_popover, None, "Escape did not close the popover");
+    assert!(!has_key(&rt, "printers-popover"), "the Printers popover stayed open");
+    // The gear opens App settings; pressing it again closes it.
+    let at = center_of(&rt, "app-settings-gear");
     click_at(&mut rt, at);
-
-    assert_eq!(rt.state.right_open, None, "the second press did not close the section");
-    assert!(!has_key(&rt, "pictogram-scroll"), "Theme's body stayed open");
-    assert!(!has_text(&rt, "PRINT"), "Print's body stayed open");
-    assert!(!has_key(&rt, "gallery-limit"), "App's body stayed open");
+    assert_eq!(rt.state.active_popover, Some(Popover::App), "the gear did not open App settings");
+    assert!(has_key(&rt, "app-settings-popover"), "the App settings popover is not rendered");
+    assert!(!has_key(&rt, "printers-popover"), "Printers turned visible too");
+    let at = center_of(&rt, "app-settings-gear");
+    click_at(&mut rt, at);
+    assert_eq!(rt.state.active_popover, None, "the second gear press did not close App settings");
+    assert!(!has_key(&rt, "app-settings-popover"), "App settings stayed open");
 }
 
 #[test]
@@ -1910,7 +1898,7 @@ fn offline_stage_drops_the_printers_footer_and_shows_the_action_dock() {
 fn gallery_limit_accents_the_picked_cell_and_still_clicks() {
     fn scene(s: &mut App) {
         s.drawer_open = false;
-        s.right_open = Some(RightSection::App);
+        s.active_popover = Some(Popover::App);
         s.gallery.limit = 96;
     }
     let _settings_guard = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1922,8 +1910,8 @@ fn gallery_limit_accents_the_picked_cell_and_still_clicks() {
     let accent_ink = on_accent();
     let muted = kit().c.text_muted;
 
-    let group = els.iter().find(|e| e.key.as_deref() == Some("gallery-limit"))
-        .unwrap_or_else(|| panic!("no gallery-limit control in the App card"));
+    let group = els.iter().find(|e| e.key.as_deref() == Some("popover-gallery-limit"))
+        .unwrap_or_else(|| panic!("no gallery-limit control in the App popover"));
     assert_eq!(group.role, "radiogroup", "the strip still uses the kit's segmented control");
     let prefix = format!("{}/", group.path);
     let segment = |i: usize| {
@@ -2039,14 +2027,14 @@ fn a_favourite_ticket_is_drawn_once_in_the_gallery() {
     // De-duplication removed no other theme: every remaining tile keeps the key scheme and the
     // star hit area the press handler is attached to.
     let tiles: Vec<&String> = keys.iter()
-        .filter(|k| (k.starts_with("theme-") || k.starts_with("fav-theme-")) && !k.ends_with("-star") && !k.ends_with("-picked"))
+        .filter(|k| (k.starts_with("theme-") && !k.starts_with("theme-search") || k.starts_with("fav-theme-")) && !k.ends_with("-star") && !k.ends_with("-picked"))
         .collect();
     assert!(!tiles.is_empty(), "the gallery drew no theme tiles");
     for key in tiles {
         assert!(keys.contains(&format!("{key}-star")), "{key}: no star hit area");
     }
     assert!(keys.iter().any(|k| k == "theme-pharmacy"), "a non-favourite theme lost its tile");
-    assert!(has_text(&rt, "★  Favorites"), "the Favorites header is gone");
+    assert!(has_key(&rt, "atelier-favourites-header"), "the Favourites header is gone");
 }
 
 #[test]
@@ -2105,6 +2093,7 @@ fn clicking_a_frame_pill_inks_the_ticket_and_clicking_it_again_clears_it() {
         s.drawer_open = false;
         s.set_theme(render::Theme::Receipt);
         s.text = rune::TextEdit::new("cadre test");
+        s.active_popover = Some(Popover::Frames);
         s.refresh();
     }
     let mut rt = picked_scene(scene);
@@ -2112,15 +2101,16 @@ fn clicking_a_frame_pill_inks_the_ticket_and_clicking_it_again_clears_it() {
     assert_eq!(rt.state.frame, None, "the scene starts without a frame");
     let before = rt.state.composed.clone().expect("a composed receipt");
 
-    let at = center_of(&rt, "choice-1");
-    assert!(rt.contains("choice-1", at.0, at.1), "the Corners pill's centre is not pickable");
+    let key = format!("toolbar-frame-option-{}", FrameId::Corners.id());
+    let at = center_of(&rt, &key);
+    assert!(rt.contains(&key, at.0, at.1), "the Corners pill's centre is not pickable");
     click_at(&mut rt, at);
     assert_eq!(rt.state.frame, Some(FrameId::Corners), "the pill did not set the frame");
     rt.state.refresh();
     let framed = rt.state.composed.clone().expect("a composed receipt");
     assert_ne!(framed, before, "the frame added no ink to the rendered ticket");
 
-    let at = center_of(&rt, "choice-1");
+    let at = center_of(&rt, &key);
     click_at(&mut rt, at);
     assert_eq!(rt.state.frame, None, "pressing the chosen pill again cleared it");
     rt.state.refresh();
@@ -2164,13 +2154,13 @@ end
 }
 
 #[test]
-fn the_frame_pills_stay_inside_the_settings_card() {
+fn the_frame_pills_stay_inside_the_frames_popover() {
     for width in SCENE_WIDTHS {
         let mut app = App::default();
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         app.images = Some(rune::ImageCache::new(waker));
         app.drawer_open = false;
-        app.right_open = Some(RightSection::Theme);
+        app.active_popover = Some(Popover::Frames);
         app.set_theme(render::Theme::Receipt);
         app.refresh();
         let mut rt = rune::Runtime::new(app, view, (width, 940.0), rune::Env::new(false, 1.0));
@@ -2179,16 +2169,16 @@ fn the_frame_pills_stay_inside_the_settings_card() {
             rt.frame(1.0 / 60.0);
         }
         let card = rt.elements().into_iter()
-            .find(|e| e.key.as_deref() == Some("settings-card"))
-            .unwrap_or_else(|| panic!("{width}: no settings-card in the tree"));
-        let inner_l = card.rect[0] + CARD_PAD;
-        let inner_r = card.rect[0] + card.rect[2] - CARD_PAD;
-        for i in 0..FrameId::ALL.len() {
-            let key = format!("choice-{i}");
+            .find(|e| e.key.as_deref() == Some("toolbar-popover"))
+            .unwrap_or_else(|| panic!("{width}: no frames popover in the tree"));
+        let inner_l = card.rect[0] + 16.0;
+        let inner_r = card.rect[0] + card.rect[2] - 16.0;
+        for id in FrameId::ALL {
+            let key = format!("toolbar-frame-option-{}", id.id());
             let r = rect_of(&rt, &key);
             assert_finite(&key, r);
             assert!(r[0] >= inner_l - 1.0 && r[0] + r[2] <= inner_r + 1.0,
-                "{width}: {key} {:?} leaves the [{inner_l:.1}, {inner_r:.1}] card", r);
+                "{width}: {key} {:?} leaves the [{inner_l:.1}, {inner_r:.1}] popover", r);
         }
     }
 }
@@ -2248,4 +2238,84 @@ fn toggle_family_collapse_folds_unfolds_and_touches() {
     assert!(!app.collapsed_families.contains(&Family::Shop));
     assert!(app.collapsed_families.contains(&Family::Retro), "the other family stays folded");
     assert!(app.dirty, "unfolding a family asks for a redraw");
+}
+
+// ---- Atelier Lot 6a: the wired composition ---------------------------------
+
+#[test]
+fn the_atelier_composition_stacks_bar_banner_toolbar_and_body() {
+    // The stack, top to bottom: Atelier top bar, the update banner when there is one, the
+    // editor toolbar, then the body row. The version stamp sits pinned in the bottom-right
+    // corner, clear of every panel, and no legacy right column or mode rail is built.
+    let rt = picked_scene(|s: &mut App| {
+        s.drawer_open = false;
+        s.update = Some(crate::update::Update { version: "9.9.9".into(), url: "https://example.invalid/release".into() });
+    });
+    let bar = rect_of(&rt, "top-bar");
+    let banner = rt.elements().into_iter()
+        .find(|e| !e.exiting && e.text.as_deref() == Some("Version 9.9.9 is available"))
+        .expect("the update banner is missing")
+        .rect;
+    let toolbar = rect_of(&rt, "editor-toolbar");
+    let stage = rect_of(&rt, "stage-frame");
+    assert!(banner[1] >= bar[1] + bar[3] - 1.0, "the banner {:?} sits on the top bar {:?}", banner, bar);
+    assert!(toolbar[1] >= banner[1] + banner[3] - 1.0, "the toolbar {:?} sits on the banner {:?}", toolbar, banner);
+    assert!(stage[1] >= toolbar[1] + toolbar[3] - 1.0, "the stage {:?} sits on the toolbar {:?}", stage, toolbar);
+    // The action dock the paper builds stands exactly once in the composed scene.
+    let docks = rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref() == Some("stage-footer")).count();
+    assert_eq!(docks, 1, "the action dock is built {docks} times in the composed scene");
+    // No legacy column survives the wiring.
+    for key in ["right-panels", "mode-rail", "themes-panel", "settings-card", "app-settings-card"] {
+        assert!(!has_key(&rt, key), "the legacy {key} is still built");
+    }
+    // The version watermark is pinned to the bottom-right corner of the window.
+    let stamp = rect_of(&rt, "version-stamp");
+    assert!(stamp[0] + stamp[2] >= 1140.0 - 30.0, "the version stamp {:?} is not at the right edge", stamp);
+    assert!(stamp[1] + stamp[3] >= 940.0 - 25.0, "the version stamp {:?} is not at the bottom edge", stamp);
+}
+
+#[test]
+fn the_active_popover_renders_above_the_scene() {
+    // With a popover open, its layer paints over the scene: a press at the panel's centre
+    // lands inside the popover subtree, never on the stage beneath it.
+    let rt = picked_scene(|s: &mut App| {
+        s.drawer_open = false;
+        s.active_popover = Some(Popover::Printers);
+    });
+    assert!(has_key(&rt, "popover-layer"), "the popover backdrop layer is missing");
+    let panel = rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("printers-popover"))
+        .expect("the Printers popover is not rendered");
+    let layer_path = rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("popover-layer"))
+        .expect("no popover layer")
+        .path;
+    assert!(panel.path.starts_with(&layer_path), "the panel {:?} is not inside its layer {:?}", panel.path, layer_path);
+    assert!(panel.rect[0] >= 0.0 && panel.rect[0] + panel.rect[2] <= 1140.0 + 1.0, "the panel {:?} runs outside the window", panel.rect);
+    let at = (panel.rect[0] + panel.rect[2] * 0.5, panel.rect[1] + panel.rect[3] * 0.5);
+    let picked = rt.element_at(at.0, at.1).expect("nothing pickable at the popover centre");
+    assert!(picked.path().starts_with(&layer_path), "the press at the popover centre landed on {:?}, outside the popover", picked.path());
+}
+
+#[test]
+fn escape_closes_the_open_popover_and_leaves_a_closed_scene_alone() {
+    let mut rt = picked_scene(scene_text);
+    settle(&mut rt);
+    // Open the Fonts popover from its toolbar trigger, which keeps the focus.
+    let at = center_of(&rt, "toolbar-font-trigger");
+    assert!(rt.contains("toolbar-font-trigger", at.0, at.1), "the font trigger's centre is not inside it");
+    click_at(&mut rt, at);
+    assert_eq!(rt.state.active_popover, Some(Popover::Fonts), "the trigger did not open Fonts");
+    assert!(has_key(&rt, "toolbar-popover"), "the Fonts popover is not rendered");
+    settle(&mut rt);
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt);
+    assert_eq!(rt.state.active_popover, None, "Escape did not close the popover");
+    assert!(!has_key(&rt, "toolbar-popover"), "the Fonts popover stayed rendered");
+    // Escape with nothing open touches nothing.
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.active_popover, None, "Escape opened a popover");
+    assert!(!rt.state.drawer_open, "Escape opened the library");
 }
