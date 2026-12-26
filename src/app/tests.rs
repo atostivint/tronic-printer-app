@@ -2355,6 +2355,32 @@ and another one"));
     }
 
     #[test]
+    fn a_picture_already_in_a_sub_folder_never_prints_but_a_new_nested_one_does() {
+        let (mut app, mut rx, dir) = gallery_app("nested-auto", true, true);
+        let sub = dir.join("holidays");
+        std::fs::create_dir_all(&sub).unwrap();
+        write_png(&sub.join("old.png"));
+        let t0 = Instant::now();
+        app.tick_gallery(t0);
+        assert!(app.gallery.entries.iter().any(|e| e.path == sub.join("old.png")), "the nested picture already there is listed");
+        assert!(rx.try_recv().is_err(), "and is not printed: the first look only takes note");
+        write_png(&sub.join("new.png"));
+        app.tick_gallery(t0 + gallery::SCAN_EVERY);
+        assert!(rx.try_recv().is_err(), "first sight of the new nested picture: it may still be copying");
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
+        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("the new nested picture was not printed") };
+        assert!(job.len() > 4);
+        assert_eq!(app.gallery.auto_printed, 1);
+        assert_eq!(app.source.as_ref().map(|s| s.name.as_str()), Some("new.png"));
+        assert!(rx.try_recv().is_err(), "and the old nested one never printed");
+        // A nested picture picked by hand previews like a top-level one.
+        app.pick_from_gallery(sub.join("old.png"));
+        assert_eq!(app.gallery.selected.as_deref(), Some(sub.join("old.png").as_path()));
+        assert_eq!(app.source.as_ref().map(|s| s.name.as_str()), Some("old.png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn arrivals_wait_for_a_free_connected_printer_and_never_print_with_the_watcher_off() {
         let (mut app, mut rx, dir) = gallery_app("wait", true, false);
         let t0 = Instant::now();
@@ -2831,4 +2857,91 @@ and another one"));
         app.refresh();
         assert_eq!(app.placements.len(), 1, "and it survives the switch back");
         assert_eq!(app.composed.as_ref().unwrap(), &plain_with, "Plain is bit-identical with the icon");
+    }
+
+    #[test]
+    fn switch_mode_closes_the_open_popover_only_when_the_mode_changes() {
+        let mut app = App::default();
+        app.active_popover = Some(Popover::ImageMore);
+        app.switch_mode(Mode::Image);
+        assert_eq!(app.mode, Mode::Image);
+        assert_eq!(app.active_popover, None, "changing tab closes the popover");
+
+        app.active_popover = Some(Popover::ImageMore);
+        app.switch_mode(Mode::Image);
+        assert_eq!(app.active_popover, Some(Popover::ImageMore), "pressing the lit tab leaves the popover alone");
+    }
+
+    #[test]
+    fn toggle_zoom_actual_flips_and_asks_for_a_redraw() {
+        let mut app = App::default();
+        assert!(!app.zoom_actual, "actual size is off at startup");
+        app.dirty = false;
+        app.toggle_zoom_actual();
+        assert!(app.zoom_actual);
+        assert!(app.dirty, "the toggle touches");
+        app.dirty = false;
+        app.toggle_zoom_actual();
+        assert!(!app.zoom_actual);
+        assert!(app.dirty);
+    }
+
+    #[test]
+    fn encode_preview_png_writes_a_png_of_the_composed_ticket() {
+        let mut app = App::default();
+        assert!(app.encode_preview_png().is_err(), "nothing composed yet, nothing to encode");
+        app.text = TextEdit::new("hello");
+        app.refresh();
+        let png = app.encode_preview_png().expect("a composed ticket encodes");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G'], "the PNG signature");
+        assert!(png.len() > 8, "the header is followed by chunks");
+    }
+
+    #[test]
+    fn switch_to_target_themes_opens_the_drawer_on_the_first_label_theme() {
+        let first_label = Theme::BUILTIN
+            .into_iter()
+            .find(|t| t.target() == render::Target::Label)
+            .expect("a built-in label theme");
+        let mut app = App::default();
+        app.mode = Mode::Codes;
+        app.drawer_open = false;
+        app.active_popover = Some(Popover::Printers);
+        app.dirty = false;
+        app.switch_to_target_themes(true);
+        assert_eq!(app.mode, Mode::Text);
+        assert!(app.drawer_open);
+        assert_eq!(app.active_popover, None);
+        assert_eq!(app.theme, first_label);
+        assert_eq!(app.theme.target(), render::Target::Label);
+        assert!(app.dirty, "picking the theme touches, through set_theme");
+    }
+
+    #[test]
+    fn switch_to_target_themes_false_opens_the_drawer_on_plain() {
+        let mut app = App::default();
+        app.set_theme(Theme::Receipt);
+        app.mode = Mode::Image;
+        app.drawer_open = false;
+        app.active_popover = Some(Popover::App);
+        app.switch_to_target_themes(false);
+        assert_eq!(app.mode, Mode::Text);
+        assert!(app.drawer_open);
+        assert_eq!(app.active_popover, None);
+        assert_eq!(app.theme, Theme::Plain);
+    }
+
+    #[test]
+    fn collapse_and_expand_all_families_fold_and_unfold_every_family() {
+        let mut app = App::default();
+        assert!(app.collapsed_families.is_empty());
+        app.dirty = false;
+        app.collapse_all_families();
+        let all: std::collections::BTreeSet<render::Family> = render::Family::ALL.into_iter().collect();
+        assert_eq!(app.collapsed_families, all, "every family is folded");
+        assert!(app.dirty, "collapsing touches");
+        app.dirty = false;
+        app.expand_all_families();
+        assert!(app.collapsed_families.is_empty(), "every family is unfolded again");
+        assert!(app.dirty, "expanding touches");
     }

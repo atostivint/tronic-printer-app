@@ -1,4 +1,4 @@
-//! The popovers and status indicators: printers panel, status pill, battery, signal, palette chips.
+//! The popovers and status indicators: printer device cards, battery, signal and palette chips.
 
 use rune::tok::type_;
 use rune::{Color, El, col, el, icon, row, text};
@@ -9,12 +9,7 @@ use crate::style::{self, amber, coral, dim, ink, mint, panel, red};
 use crate::voice;
 
 use super::top_bar::ATELIER_BAR_H;
-use super::{ROW_GAP, ICON_PITCH, kit, caption, card, choice_fit, hit_area};
-
-/// The connection pill: the battery gauge, its percentage and the four signal bars.
-pub(crate) const PILL_W: f32 = 158.0;
-
-pub(crate) const PILL_H: f32 = 28.0;
+use super::{ROW_GAP, kit, caption, choice_fit, segmented_press_over};
 
 /// The battery as a gauge: a rounded body with a cap on its right, filled from the left by the
 /// charge — mint above 30 %, amber down to 15 %, red below. Only the outline when the printer has
@@ -54,7 +49,7 @@ pub(crate) fn signal_bars(rssi: Option<i16>) -> u8 {
 }
 
 /// Four bars of reception, growing to the right; the one not earned stay drawn, dimmed, so the
-/// gauge always has its scale. The dBm itself stays in the pill's tooltip.
+/// gauge always has its scale. The dBm itself is spelled out on the printer device cards.
 pub(crate) fn signal(rssi: Option<i16>) -> El {
     let lit = signal_bars(rssi);
     let hue = match lit {
@@ -76,64 +71,6 @@ pub(crate) fn signal(rssi: Option<i16>) -> El {
 /// uses (`on_a_label_printer`), plus the link being actually up.
 pub(crate) fn label_online(s: &App) -> bool {
     matches!(s.link, Link::Online(_)) && s.on_a_label_printer()
-}
-
-/// The connection pill: the battery gauge, its percentage and the signal's bars, or the link's
-/// state when there is nothing to show yet. Pressing it looks for the printer, or lets it go. The
-/// tooltip keeps what the bar's chip used to say: model, firmware and signal.
-pub(crate) fn status_pill(s: &App, bare: bool) -> El {
-    let label = match &s.link {
-        Link::Offline => "Offline".to_string(),
-        Link::Connecting => "Connecting…".to_string(),
-        // The label printer's battery is never read: a dash would read like a dead machine.
-        Link::Online(_) if label_online(s) => "label".to_string(),
-        Link::Online(_) => match s.battery {
-            Some(b) => format!("{b}%"),
-            None => "—".to_string(),
-        },
-    };
-    let help = match &s.link {
-        Link::Offline => "Press to look for the printer".to_string(),
-        Link::Connecting => "Looking for the printer".to_string(),
-        // A label printer shows its device line too, so the user keeps the model, firmware and
-        // signal even though this app cannot print on it.
-        Link::Online(_) if label_online(s) => match device_line(s) {
-            Some(line) => format!("{line}\n{}", voice::label_unprintable()),
-            None => voice::label_unprintable().to_string(),
-        },
-        Link::Online(_) => device_line(s).unwrap_or_else(|| "Press to disconnect".into()),
-    };
-    row()
-        .key("status-pill")
-        .role("button")
-        .label(format!("Printer: {label}"))
-        .focusable(true)
-        .w(PILL_W)
-        .h(PILL_H)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(PILL_H / 2.0)
-        .fill(if bare { Color::TRANSPARENT } else { Color::BLACK.alpha(0.55) })
-        .border(if bare { 0.0 } else { 1.0 }, Color::WHITE.alpha(if bare { 0.0 } else { 0.2 }))
-        .child(battery_gauge(if matches!(s.link, Link::Online(_)) { s.battery } else { None }))
-        .child(text(label).font(type_::LABEL).color(ink()).truncate().grow(1.0).min_w(0.0))
-        .child(signal(s.rssi))
-        .on_press(|s: &mut App| {
-            match s.link.clone() {
-                // Offline, the pill is the shortcut to the fix: open the printers panel and look
-                // for printers, like the Scan key — not a blind connect that stops at "Choose a
-                // printer" when none is picked yet.
-                Link::Offline => {
-                    s.printers_open = true;
-                    s.scan_printers();
-                }
-                Link::Online(_) if !s.printing.is_busy() => s.disconnect(),
-                _ => {}
-            }
-            s.touch();
-        })
-        .help(help)
 }
 
 /// "Mini Pocket Printer_BLE · pocket printer · A2Y · V1.06LY · -51 dBm" once the printer has
@@ -162,7 +99,10 @@ pub(crate) fn device_line(s: &App) -> Option<String> {
     if parts.is_empty() { None } else { Some(parts.join(" · ")) }
 }
 
-/// Short label for a printer kind, shown under the device name.
+/// Short label for a printer kind, shown under the device name. Kept for `printer_meta` below
+/// (pinned by the ui/tests.rs meta test); the device cards draw the full kind name instead.
+/// Dead in production by design, hence the allow.
+#[allow(dead_code)]
 pub(crate) fn device_kind_short(kind: protocol::Kind) -> &'static str {
     match kind {
         protocol::Kind::Label => "label",
@@ -170,130 +110,15 @@ pub(crate) fn device_kind_short(kind: protocol::Kind) -> &'static str {
     }
 }
 
-/// The small meta line under a discovered printer: kind and signal.
+/// The small meta line under a discovered printer: kind and signal. Kept for the ui/tests.rs
+/// meta test; the device cards draw kind and signal as separate texts (the top-bar popover
+/// test pins those exact words). Dead in production by design, hence the allow.
+#[allow(dead_code)]
 pub(crate) fn printer_meta(kind: protocol::Kind, rssi: Option<i16>) -> String {
     match rssi {
         Some(r) => format!("{} · {r} dBm", device_kind_short(kind)),
         None => device_kind_short(kind).to_string(),
     }
-}
-
-/// The list of printers in the drawer's Printer space: scan, then pick a device. There is no
-/// "Automatic" row: the app only ever connects to the device named here.
-pub(crate) fn printers_panel(s: &App) -> El {
-    let scan_label = if s.scanning { "Scanning…" } else { "Scan" };
-    let mut scan = Button::new(scan_label).on_press(|s: &mut App| s.scan_printers());
-    if s.scanning {
-        scan = scan.disabled(true);
-    }
-    let head = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(caption("Printers"))
-        .child(row().grow(1.0))
-        .child(scan.build(kit()));
-
-    let connected_name = match &s.link {
-        Link::Online(name) => Some(name.as_str()),
-        _ => None,
-    };
-    let status = col()
-        .w_full()
-        .gap(2.0)
-        .child(
-            text(match connected_name {
-                Some(name) => format!("Connected: {name}"),
-                None => "No printer connected".to_string(),
-            })
-            .font(type_::LABEL)
-            .color(if connected_name.is_some() { ink() } else { dim() })
-            .wrap(),
-        )
-        .child(
-            text(match &s.preferred {
-                Some(name) => format!("Choice: {name}"),
-                None => "No printer chosen yet".to_string(),
-            })
-            .font(type_::LABEL)
-            .color(dim())
-            .wrap(),
-        );
-
-    let mut list = col().w_full().gap(ROW_GAP).child(status);
-
-    if s.discovered.is_empty() {
-        let note = if s.scanning { "Scanning…" } else { "No printer found yet. Press Scan." };
-        list = list.child(text(note.to_string()).font(type_::LABEL).color(dim()).wrap());
-    } else {
-        for d in &s.discovered {
-            let connected = connected_name == Some(d.name.as_str());
-            let chosen = s.preferred.as_deref() == Some(&d.name);
-            let name = d.name.clone();
-            let kind = d.kind;
-            let right: El = if connected {
-                text("Connected".to_string()).font(type_::LABEL).color(style::linked())
-            } else if chosen {
-                text("In use".to_string()).font(type_::LABEL).color(ink())
-            } else {
-                Button::new("Use")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |s: &mut App| s.prefer(&name, kind))
-                    .build(kit())
-            };
-            list = list.child(
-                row()
-                    .w_full()
-                    .gap(ROW_GAP)
-                    .center_y()
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(text(d.name.clone()).font(type_::BODY).color(if connected || chosen { ink() } else { dim() }).wrap())
-                            .child(text(printer_meta(d.kind, d.rssi)).font(type_::LABEL).color(dim())),
-                    )
-                    .child(right),
-            );
-        }
-    }
-
-    card(col().w_full().gap(ROW_GAP).child(head).child(list))
-}
-
-/// A small row of round chips, one for each colour palette (its background with its accent in the
-/// middle). The one being worn is outlined; its accent dot is dropped, so the border is its only
-/// indicator — the window already wears that palette, and a dot plus a border would be two accents
-/// in one control. A press wears a palette at once.
-pub(crate) fn palette_chips(s: &App) -> El {
-    let mut r = row().gap(6.0).center_y();
-    for id in style::PaletteId::ALL {
-        let p = id.palette();
-        let on = s.palette == id;
-        let dot = col()
-            .key(format!("palette-dot-{}", id.id()))
-            .size(10.0, 10.0)
-            .radius(5.0)
-            .fill(if on { Color::TRANSPARENT } else { style::rgb(p.accent) });
-        let chip = col()
-            .size(22.0, 22.0)
-            .radius(11.0)
-            .center()
-            .fill(style::rgb(p.bg_top))
-            .border(if on { 2.0 } else { 1.0 }, if on { ink() } else { Color::WHITE.alpha(0.25) })
-            .child(dot)
-            // 22 pt swatch with a 6 pt gap: a 28 pt hit box meets its neighbour exactly, so the
-            // palette row is another honest 28 pt-pitch exception to DESIGN.md's 36 pt rule.
-            .child(hit_area(
-                format!("palette-{}", id.id()),
-                p.name.to_string(), Some(p.name.to_string()),
-                22.0, 22.0, (ICON_PITCH, ICON_PITCH),
-                move |s: &mut App| s.set_palette(id),
-            ));
-        r = r.child(chip);
-    }
-    r
 }
 
 // ---- Atelier popovers (lot 1) ------------------------------------------------
@@ -325,7 +150,7 @@ pub(super) fn popover_backdrop(panel: El) -> El {
 }
 
 /// The small close cross every top-bar popover shares: a 36 pt target with the accessible name
-/// "Close".
+/// "Close", washed in the kit's hover/pressed colours while the pointer is on it or pressing.
 fn popover_close_button(key: &str) -> El {
     row()
         .key(key)
@@ -336,6 +161,10 @@ fn popover_close_button(key: &str) -> El {
         .size(36.0, 36.0)
         .center()
         .radius(10.0)
+        // Tactile wash: Rune draws the press colour over the hover colour, so the press is
+        // pre-compensated (segmented_press_over, common.rs) and lands exactly on pressed.
+        .hover(kit().c.hover)
+        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
         .on_press(|s: &mut App| s.close_popover())
         .child(icon(&glyphs::CLOSE, 14.0).color(dim()).a11y_hidden())
 }
@@ -363,54 +192,124 @@ fn auto_reconnect_note(s: &App) -> &'static str {
     }
 }
 
-/// One discovered printer row: its name, kind + signal metadata, and either a Use button (for
-/// every device not connected right now) or the Connected badge for the live link.
-fn printer_row(index: usize, d: &crate::ble::PrinterInfo, connected_name: Option<&str>) -> El {
-    let connected = connected_name == Some(d.name.as_str());
+/// The connected card's meta pieces: kind, signal, then what the printer itself said (model,
+/// firmware, battery), in that order, drawn as separate small texts. Pieces it has not
+/// reported are left out, so a label printer never shows a battery dash where its battery
+/// simply is not read.
+fn connected_meta(s: &App, kind: Option<protocol::Kind>, rssi: Option<i16>) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(kind) = kind {
+        parts.push(kind_display(kind).to_string());
+    }
+    if let Some(rssi) = rssi {
+        parts.push(format!("{rssi} dBm"));
+    }
+    if let Some(model) = &s.info.model {
+        parts.push(model.clone());
+    }
+    if let Some(firmware) = &s.info.firmware {
+        parts.push(firmware.clone());
+    }
+    if let Some(battery) = s.battery {
+        parts.push(format!("{battery}%"));
+    }
+    parts
+}
+
+/// The live link as a device card: blue border, its name and meta, with Disconnect inline so
+/// the way off is always on the card itself. Built once per popover build, from the discovered
+/// entry when the scan has it and from the link alone when it has not.
+fn connected_card(s: &App, name: &str, kind: Option<protocol::Kind>, rssi: Option<i16>) -> El {
+    let mut names = col()
+        .gap(2.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .child(text(name.to_string()).font(type_::BODY).color(ink()).wrap());
+    // The meta pieces wrap inside the name column: beside Disconnect there is room for only
+    // two or three of them per line in the fully-reported state, and a single nowrap row ran
+    // under the button instead of giving the card another line.
+    let mut meta_row = row()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(text("Connected".to_string()).font(type_::LABEL).color(style::linked()));
+    for piece in connected_meta(s, kind, rssi) {
+        meta_row = meta_row.child(text(piece).font(type_::LABEL).color(dim()).truncate().min_w(0.0));
+    }
+    names = names.child(meta_row);
+    row()
+        .key("printers-popover-connected-card")
+        .w_full()
+        .gap(ROW_GAP)
+        .center_y()
+        .padding(10.0)
+        .radius(10.0)
+        .fill(Color::WHITE.alpha(0.04))
+        .border(1.0, style::linked().alpha(0.6))
+        .child(names)
+        .child(
+            Button::new("Disconnect")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut App| s.disconnect())
+                .build(kit())
+                .key("printers-popover-disconnect"),
+        )
+}
+
+/// One other discovered printer as a device card: name and meta on the left, Use inline.
+/// Pressing Use runs the same prefer-and-connect the old rows did.
+fn device_card(index: usize, d: &crate::ble::PrinterInfo) -> El {
     let name = d.name.clone();
     let kind = d.kind;
-    let right: El = if connected {
-        text("Connected".to_string()).font(type_::LABEL).color(style::linked())
-    } else {
-        Button::new("Use")
-            .variant(ButtonVariant::Ghost)
-            .on_press(move |s: &mut App| s.prefer(&name, kind))
-            .build(kit())
-            .key(format!("printers-popover-use-{index}"))
-    };
-    let mut meta = row().gap(6.0).center_y().child(
+    let mut meta = row().gap(6.0).center_y().flex_wrap().child(
         text(kind_display(d.kind).to_string())
             .key(format!("printers-popover-kind-{index}"))
             .font(type_::LABEL)
-            .color(dim()),
+            .color(dim())
+            .truncate()
+            .min_w(0.0),
     );
     if let Some(rssi) = d.rssi {
         meta = meta.child(
             text(format!("{rssi} dBm"))
                 .key(format!("printers-popover-rssi-{index}"))
                 .font(type_::LABEL)
-                .color(dim()),
+                .color(dim())
+                .truncate()
+                .min_w(0.0),
         );
     }
     row()
-        .key(format!("printers-popover-row-{index}"))
+        .key(format!("printers-popover-card-{index}"))
         .w_full()
         .gap(ROW_GAP)
         .center_y()
+        .padding(10.0)
+        .radius(10.0)
+        .fill(Color::WHITE.alpha(0.04))
+        .border(1.0, style::control_border())
         .child(
             col()
                 .gap(2.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(d.name.clone()).font(type_::BODY).color(ink()).wrap())
+                .child(text(name.clone()).font(type_::BODY).color(ink()).wrap())
                 .child(meta),
         )
-        .child(right)
+        .child(
+            Button::new("Use")
+                .variant(ButtonVariant::Ghost)
+                .on_press(move |s: &mut App| s.prefer(&name, kind))
+                .build(kit())
+                .key(format!("printers-popover-use-{index}")),
+        )
 }
 
 /// The Printers popover: anchored top-right below the Atelier bar. It carries the Scan key, a
-/// close cross, the discovered printers (Pocket and Label with their kind and dBm), Use or
-/// Disconnect for the current link, and what auto-reconnect will do next.
+/// close cross, one device card per printer (the live link first, blue-bordered with Disconnect
+/// inline; every other discovered device with Use), and one quiet auto-reconnect line under a
+/// hairline. The old stacked status lines (Connected / Choice / the reconnect note / the device
+/// line) all said the same link four ways; the cards say it once.
 #[allow(dead_code)]
 pub(super) fn printers_popover(s: &App) -> El {
     let scan_label = if s.scanning { "Scanning…" } else { "Scan" };
@@ -433,28 +332,33 @@ pub(super) fn printers_popover(s: &App) -> El {
         Link::Online(name) => Some(name.as_str()),
         _ => None,
     };
-    let mut status_col = col()
-        .gap(2.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .child(
-            text(match connected_name {
-                Some(name) => format!("Connected: {name}"),
-                None => "No printer connected".to_string(),
-            })
-            .font(type_::LABEL)
-            .color(if connected_name.is_some() { ink() } else { dim() })
-            .wrap(),
-        )
-        .child(
-            text(match &s.preferred {
-                Some(name) => format!("Choice: {name}"),
-                None => "No printer chosen yet".to_string(),
-            })
-            .font(type_::LABEL)
-            .color(dim())
-            .wrap(),
-        )
+    let mut list = col().key("printers-popover-list").w_full().gap(ROW_GAP);
+    if let Some(name) = connected_name {
+        // The live device first, from its discovered entry when the scan has it and from the
+        // link alone when it has not, so Disconnect is reachable either way, exactly once.
+        let found = s.discovered.iter().find(|d| d.name == name);
+        let (kind, rssi) = match found {
+            Some(d) => (Some(d.kind), d.rssi.or(s.rssi)),
+            None => (protocol::kind_of(name), s.rssi),
+        };
+        list = list.child(connected_card(s, name, kind, rssi));
+    }
+    for (i, d) in s.discovered.iter().enumerate() {
+        if connected_name == Some(d.name.as_str()) {
+            continue;
+        }
+        list = list.child(device_card(i, d));
+    }
+    if s.discovered.is_empty() && connected_name.is_none() {
+        let note = if s.scanning { "Scanning…" } else { "No printer found yet. Press Scan." };
+        list = list.child(text(note.to_string()).font(type_::LABEL).color(dim()).wrap());
+    }
+    // One quiet footer line under a hairline: what auto-reconnect will do next. It is the only
+    // place that sentence is said now.
+    let footer = col()
+        .w_full()
+        .gap(6.0)
+        .child(row().key("printers-popover-hairline").w_full().h(1.0).fill(Color::WHITE.alpha(0.08)))
         .child(
             text(auto_reconnect_note(s).to_string())
                 .key("printers-popover-reconnect")
@@ -462,31 +366,6 @@ pub(super) fn printers_popover(s: &App) -> El {
                 .color(dim())
                 .wrap(),
         );
-    if let Some(line) = device_line(s) {
-        status_col = status_col.child(text(line).font(type_::LABEL).color(dim()).wrap());
-    }
-    let mut status_row = row().w_full().gap(ROW_GAP).center_y().child(status_col);
-    if matches!(s.link, Link::Online(_)) {
-        status_row = status_row.child(
-            Button::new("Disconnect")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut App| s.disconnect())
-                .build(kit())
-                .key("printers-popover-disconnect"),
-        );
-    }
-
-    let mut list = col().w_full().gap(ROW_GAP).child(status_row);
-    if s.discovered.is_empty() {
-        let note = if s.scanning { "Scanning…" } else { "No printer found yet. Press Scan." };
-        list = list.child(text(note.to_string()).font(type_::LABEL).color(dim()).wrap());
-    } else {
-        let mut rows = col().key("printers-popover-list").w_full().gap(ROW_GAP);
-        for (i, d) in s.discovered.iter().enumerate() {
-            rows = rows.child(printer_row(i, d, connected_name));
-        }
-        list = list.child(rows);
-    }
 
     col()
         .key("printers-popover")
@@ -503,6 +382,7 @@ pub(super) fn printers_popover(s: &App) -> El {
         .on_press(|_: &mut App| {})
         .child(head)
         .child(list)
+        .child(footer)
 }
 
 /// One palette in the App Settings popover: a swatch (palette background with its accent dot)
@@ -540,6 +420,9 @@ fn palette_name_chip(s: &App, id: style::PaletteId) -> El {
         .radius(10.0)
         .fill(if on { coral().alpha(0.14) } else { Color::TRANSPARENT })
         .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { style::control_border() })
+        // Same tactile hover/press wash as the close cross: press pre-compensated over hover.
+        .hover(kit().c.hover)
+        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
         .on_press(move |s: &mut App| s.set_palette(id))
         .child(swatch)
         .child(
@@ -721,6 +604,10 @@ mod tests {
         rt.elements().into_iter().any(|e| !e.exiting && e.opacity > 0.0 && e.text.as_deref() == Some(text))
     }
 
+    fn count_key(rt: &rune::Runtime<App>, key: &str) -> usize {
+        rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref() == Some(key)).count()
+    }
+
     #[test]
     fn kind_display_names_both_printers_and_auto_reconnect_note_tracks_state() {
         assert_eq!(kind_display(protocol::Kind::Pocket), "Pocket 58mm");
@@ -753,7 +640,8 @@ mod tests {
         assert!(p.rect[1] >= 24.0 + ATELIER_BAR_H, "Printers popover is not below the top bar: {:?}", p.rect);
         assert!((p.rect[0] + p.rect[2] - (1280.0 - 24.0)).abs() <= 1.0, "Printers popover is not flush top-right: {:?}", p.rect);
         assert!(has_text(&rt, "PRINTERS"));
-        assert!(has_text(&rt, "No printer connected"));
+        assert!(has_text(&rt, "No printer found yet. Press Scan."));
+        assert!(!has_text(&rt, "No printer connected"), "the old stacked status lines are gone");
 
         let mut rt = scene(|s| s.active_popover = Some(Popover::App));
         settle(&mut rt);
@@ -775,6 +663,7 @@ mod tests {
             s.scanning = false;
         });
         settle(&mut rt);
+        assert!(has_text(&rt, "Mini Pocket Printer_BLE"));
         assert!(has_text(&rt, "Pocket 58mm"));
         assert!(has_text(&rt, "-44 dBm"));
         let at = center(&rt, "printers-popover-use-0");
@@ -815,6 +704,122 @@ mod tests {
         assert_eq!(rt.state.palette, PaletteId::Matrix);
         assert_eq!(style::palette_id(), PaletteId::Matrix);
         assert_eq!(rt.state.active_popover, Some(Popover::App), "switching palette closed the popover");
+    }
+
+    #[test]
+    fn printers_popover_connected_card_carries_disconnect_inline() {
+        let _guard = Guard::new();
+        let mut rt = scene(|s| {
+            s.active_popover = Some(Popover::Printers);
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.discovered = vec![PrinterInfo { name: "Mini Pocket Printer_BLE".into(), kind: protocol::Kind::Pocket, rssi: Some(-51) }];
+            s.rssi = Some(-51);
+            s.info.model = Some("A2Y".into());
+            s.info.firmware = Some("V1.06LY".into());
+            s.battery = Some(80);
+        });
+        settle(&mut rt);
+        let card_el = info(&rt, "printers-popover-connected-card");
+        assert_eq!(card_el.radius, 10.0, "the connected card is not a radius-10 device card");
+        assert_eq!(card_el.fill, Color::WHITE.alpha(0.04));
+        assert!(has_text(&rt, "Mini Pocket Printer_BLE"), "the connected card lost the device name");
+        let meta = connected_meta(&rt.state, Some(protocol::Kind::Pocket), Some(-51));
+        assert!(meta.iter().all(|piece| has_text(&rt, piece)), "a meta piece is not drawn: {meta:?}");
+        assert!(has_text(&rt, "Connected"), "the connected card lost its Connected marker");
+        assert!(has_text(&rt, "Pocket 58mm") && has_text(&rt, "-51 dBm") && has_text(&rt, "A2Y") && has_text(&rt, "80%"));
+        // In the fully-reported state every meta piece stays inside the card, whole, and
+        // clear of Disconnect: the row wraps within the name column instead of overflowing.
+        let card = info(&rt, "printers-popover-connected-card").rect;
+        let disconnect = info(&rt, "printers-popover-disconnect").rect;
+        let pieces: Vec<String> = std::iter::once("Connected".to_string()).chain(meta.iter().cloned()).collect();
+        for piece in &pieces {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(piece.as_str()))
+                .unwrap_or_else(|| panic!("no meta text {piece:?}"));
+            assert!(el.rect[0] >= card[0] - 0.75
+                && el.rect[1] >= card[1] - 0.75
+                && el.rect[0] + el.rect[2] <= card[0] + card[2] + 0.75
+                && el.rect[1] + el.rect[3] <= card[1] + card[3] + 0.75,
+                "meta piece {piece:?} {:?} leaves the card {:?}", el.rect, card);
+            assert!(el.visible[2] >= el.rect[2] - 0.75 && el.visible[3] >= el.rect[3] - 0.75,
+                "meta piece {piece:?} is clipped: rect {:?} visible {:?}", el.rect, el.visible);
+            assert!(el.rect[0] + el.rect[2] <= disconnect[0] + 0.75,
+                "meta piece {piece:?} {:?} runs under Disconnect {:?}", el.rect, disconnect);
+        }
+        assert_eq!(count_key(&rt, "printers-popover-use-0"), 0, "the connected device also got a Use button");
+        let at = center(&rt, "printers-popover-disconnect");
+        click(&mut rt, at);
+        assert!(rt.state.user_disconnected, "the inline Disconnect did not run disconnect()");
+    }
+
+    #[test]
+    fn printers_popover_fallback_connected_card_when_discovered_is_empty() {
+        let _guard = Guard::new();
+        let mut rt = scene(|s| {
+            s.active_popover = Some(Popover::Printers);
+            s.link = Link::Online("ML Printer_BLE".into());
+            s.discovered = Vec::new();
+            s.rssi = Some(-60);
+            s.info.model = Some("DP-L13".into());
+        });
+        settle(&mut rt);
+        assert_eq!(count_key(&rt, "printers-popover-connected-card"), 1, "the fallback must build exactly one connected card");
+        assert_eq!(count_key(&rt, "printers-popover-disconnect"), 1, "the fallback card must carry exactly one Disconnect");
+        assert!(has_text(&rt, "ML Printer_BLE"), "the fallback card lost the linked name");
+        let meta = connected_meta(&rt.state, protocol::kind_of("ML Printer_BLE"), Some(-60));
+        assert!(meta.iter().any(|piece| piece == "Label DP-L13"), "the fallback meta lost the kind: {meta:?}");
+        assert!(has_text(&rt, "Label DP-L13") && has_text(&rt, "Connected"), "the fallback card lost its meta");
+        assert!(!has_text(&rt, "No printer found yet. Press Scan."), "the empty-scan note contradicts the live card");
+        let at = center(&rt, "printers-popover-disconnect");
+        click(&mut rt, at);
+        assert!(rt.state.user_disconnected, "the fallback Disconnect did not run disconnect()");
+    }
+
+    #[test]
+    fn printers_popover_use_button_on_another_device_runs_prefer() {
+        let _guard = Guard::new();
+        let mut rt = scene(|s| {
+            s.active_popover = Some(Popover::Printers);
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.discovered = vec![
+                PrinterInfo { name: "Mini Pocket Printer_BLE".into(), kind: protocol::Kind::Pocket, rssi: Some(-51) },
+                PrinterInfo { name: "ML Printer_BLE".into(), kind: protocol::Kind::Label, rssi: Some(-70) },
+            ];
+        });
+        settle(&mut rt);
+        assert!(has_text(&rt, "ML Printer_BLE"), "the other device card lost its name");
+        assert!(has_text(&rt, "Label DP-L13") && has_text(&rt, "-70 dBm"), "the other device card lost its meta");
+        let card_el = info(&rt, "printers-popover-card-1");
+        assert_eq!(card_el.radius, 10.0, "the other device card is not radius 10");
+        let at = center(&rt, "printers-popover-use-1");
+        click(&mut rt, at);
+        assert_eq!(rt.state.preferred.as_deref(), Some("ML Printer_BLE"), "Use did not prefer the other device");
+        assert_eq!(rt.state.preferred_kind, Some(protocol::Kind::Label));
+    }
+
+    #[test]
+    fn printers_popover_footer_says_reconnect_once_and_no_old_status_lines() {
+        let _guard = Guard::new();
+        let mut rt = scene(|s| {
+            s.active_popover = Some(Popover::Printers);
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.preferred = Some("Mini Pocket Printer_BLE".into());
+            s.discovered = vec![PrinterInfo { name: "Mini Pocket Printer_BLE".into(), kind: protocol::Kind::Pocket, rssi: Some(-51) }];
+            s.rssi = Some(-51);
+            s.info.model = Some("A2Y".into());
+            s.battery = Some(80);
+        });
+        settle(&mut rt);
+        let note = auto_reconnect_note(&rt.state);
+        let notes = rt.elements().into_iter().filter(|e| !e.exiting && e.text.as_deref() == Some(note)).count();
+        assert_eq!(notes, 1, "the reconnect note is said {notes} times, expected once");
+        let _hairline = info(&rt, "printers-popover-hairline");
+        assert!(!has_text(&rt, "Connected: Mini Pocket Printer_BLE"), "the old Connected line is still drawn");
+        assert!(!has_text(&rt, "Choice: Mini Pocket Printer_BLE"), "the old Choice line is still drawn");
+        let line = device_line(&rt.state).expect("a device line the old status block would have drawn");
+        assert!(!has_text(&rt, &line), "the old device_line status line is still drawn");
     }
 
     #[test]

@@ -211,6 +211,14 @@ fn write_box(s: &App, key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
     el().key(format!("region-{key}")).absolute(x, y).size(w, h).radius(4.0).clip_rounded(4.0).fill(style::paper()).border(1.0, coral()).child(edit_input(s, key, size, key == "body", true))
 }
 
+/// Ink for small text sitting on the cream paper, chip or write bar alike. The palette's dim ink
+/// and accent are picked for the dark panels and miss the 4.5:1 small-text floor on cream paper
+/// in every palette, so these labels take the paper's own brown instead; the coral stays on the
+/// chip's border and the box frame, where it is decoration, not reading matter.
+fn paper_label_ink() -> Color {
+    style::paper_brown()
+}
+
 /// A chip above the box right edge showing which part of the ticket it is. One line, sized to its
 /// label so it never spills past 110 pt. When there is room above the box it sits outside it;
 /// otherwise it slides just inside the top-right. Only drawn when the box is wide enough.
@@ -225,7 +233,7 @@ fn box_chip(x: f32, y: f32, w: f32, h: f32, label: &str) -> Option<El> {
             (x + w - chip_w, y - CHIP_H - 4.0)
         };
         Some(el().key("box-label").absolute(cx, cy).size(chip_w, CHIP_H).radius(7.0).fill(Color::WHITE.alpha(0.92)).border(1.0, coral().alpha(0.5)).child(
-            text(label.to_string()).font(type_::LABEL).color(coral()).inert().truncate()
+            text(label.to_string()).font(type_::LABEL).color(paper_label_ink()).inert().truncate()
         ))
     } else {
         None
@@ -255,8 +263,9 @@ pub(crate) fn write_bar(s: &App) -> Option<El> {
         }).build(k));
     }
     let mut bar = col().gap(6.0).px(12.0).py(8.0).radius(12.0).fill(style::paper()).border(1.0, coral().alpha(0.6)).shadow(4.0, 16.0, Color::BLACK.alpha(0.4));
-    // A dim line above the chips explains what they are.
-    bar = bar.child(text("These parts are drawn where a box cannot sit on the paper.".to_string()).font(type_::LABEL).color(style::dim()));
+    // A line above the chips explains what they are, in the on-paper label ink: the palette dim
+    // ink is tuned for the dark panels and is unreadable on this cream bar.
+    bar = bar.child(text("These parts are drawn where a box cannot sit on the paper.".to_string()).font(type_::LABEL).color(paper_label_ink()));
     bar = bar.child(chips);
     if let Some(key) = unmapped.iter().map(|(k, _)| *k).find(|k| editing == Some(*k)) {
         let body = key == "body";
@@ -358,5 +367,80 @@ mod tests {
         app.end_icon_drag();
         assert_eq!(app.editing, None);
         assert_eq!(app.placements.len(), 1);
+    }
+
+    /// Holds the palette test lock while a test wears each palette in turn, and puts the palette
+    /// that was worn back afterwards, so a failure cannot leak into other tests.
+    struct PaletteGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        old: style::PaletteId,
+    }
+
+    impl PaletteGuard {
+        fn new() -> Self {
+            let lock = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let old = style::palette_id();
+            Self { _lock: lock, old }
+        }
+    }
+
+    impl Drop for PaletteGuard {
+        fn drop(&mut self) {
+            style::set_palette(self.old);
+        }
+    }
+
+    /// WCAG contrast ratio of two linear-light colours: the lighter over the darker, both lifted
+    /// by the 0.05 flare term.
+    fn contrast_ratio(fg: Color, bg: Color) -> f32 {
+        let (hi, lo) = (fg.luminance().max(bg.luminance()), fg.luminance().min(bg.luminance()));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Source-over of a translucent fill onto an opaque surface, the way Rune actually paints it.
+    /// Rune defaults to `srgb_blend` on (the app never turns it off), which composites in
+    /// sRGB-encoded space: each colour is encoded, premultiplied by its alpha, composited, then
+    /// here decoded back to linear so `contrast_ratio` measures WCAG luminance. Blending in
+    /// linear light instead would be a different (slightly optimistic) guard.
+    fn over(fill: Color, surface: Color) -> Color {
+        let out = rune::color::over(fill.premul_srgb(1.0), surface.premul_srgb(1.0));
+        let a = out[3];
+        if a <= 0.0 {
+            return Color::TRANSPARENT;
+        }
+        let straight = |c: f32| rune::color::srgb_decode((c / a).clamp(0.0, 1.0));
+        Color { r: straight(out[0]), g: straight(out[1]), b: straight(out[2]), a }
+    }
+
+    #[test]
+    fn the_write_bar_line_clears_wcag_aa_on_paper_in_every_palette() {
+        let _guard = PaletteGuard::new();
+        for id in style::PaletteId::ALL {
+            style::set_palette(id);
+            let ratio = contrast_ratio(paper_label_ink(), style::paper());
+            assert!(
+                ratio >= 4.5,
+                "{}: the write-bar line is {ratio:.2}:1 on the paper, under the 4.5:1 small-text floor",
+                id.name()
+            );
+        }
+    }
+
+    #[test]
+    fn the_box_chip_label_clears_wcag_aa_on_its_fill_in_every_palette() {
+        let _guard = PaletteGuard::new();
+        for id in style::PaletteId::ALL {
+            style::set_palette(id);
+            // The chip fill is translucent white over the cream paper, not plain white: measure
+            // the label against the composite Rune paints (sRGB-encoded premultiplied
+            // source-over, its `srgb_blend` default), decoded back to linear for luminance.
+            let chip_bg = over(Color::WHITE.alpha(0.92), style::paper());
+            let ratio = contrast_ratio(paper_label_ink(), chip_bg);
+            assert!(
+                ratio >= 4.5,
+                "{}: the box-chip label is {ratio:.2}:1 on its fill, under the 4.5:1 small-text floor",
+                id.name()
+            );
+        }
     }
 }

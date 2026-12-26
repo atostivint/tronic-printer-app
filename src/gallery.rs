@@ -61,26 +61,57 @@ fn civil(days: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// A relative path joined with slashes on every platform: the same label in the UI and in
+/// element keys whether the folder separator is a backslash or a slash.
+pub(crate) fn slash_path(path: &Path) -> String {
+    path.components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 pub fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
-/// The pictures in `dir`, newest first. An unreadable folder is just empty.
+/// The pictures in `dir` and in every folder under it, newest first. An unreadable folder
+/// is just empty.
+///
+/// The user's folder grew sub-folders (one per theme, say) and a flat scan showed nothing
+/// there. Scanning recursively is the robust simple fix: every picture below the chosen
+/// root gets its full path, so thumbnails, picking, dragging, favourites and the watcher
+/// all keep working on nested pictures with no special case. Symlinked folders are not
+/// entered, so a link loop cannot make the walk spin; the newest-first cut at
+/// [`MAX_ENTRIES`] still bounds what is kept.
 pub fn scan(dir: &Path) -> Vec<Entry> {
-    let mut out: Vec<Entry> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut pending: Vec<PathBuf> = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        for e in entries.flatten() {
             let path = e.path();
-            if !is_image(&path) {
-                return None;
+            let Ok(file_type) = e.file_type() else { continue };
+            if file_type.is_dir() {
+                pending.push(path);
+                continue;
             }
-            let meta = e.metadata().ok().filter(|m| m.is_file())?;
-            Some(Entry { name: path.file_name()?.to_string_lossy().into_owned(), path, size: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) })
-        })
-        .collect();
-    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+            // A symlinked folder is not entered (loop guard above); a symlinked picture
+            // file is kept, like the old flat scan kept it.
+            if !is_image(&path) {
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            out.push(Entry { name, path, size: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) });
+        }
+    }
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)).then_with(|| a.path.cmp(&b.path)));
     out.truncate(MAX_ENTRIES);
     out
 }
@@ -146,6 +177,11 @@ pub struct Gallery {
     pub limit: usize,
     /// Group the pictures by day and month, or show one plain "Newest" list.
     pub group_by_date: bool,
+    /// The sub-folder being browsed, as a path relative to the chosen root. None shows
+    /// every picture under the root (the recursive flat view); Some shows only the
+    /// pictures directly in that folder. Session-only browsing state: the persisted
+    /// setting stays the root in `dir`, so reopening the app starts at the whole folder.
+    pub view_folder: Option<PathBuf>,
 }
 
 impl Default for Gallery {
@@ -163,6 +199,7 @@ impl Default for Gallery {
             favorites: Vec::new(),
             limit: DEFAULT_LIMIT,
             group_by_date: true,
+            view_folder: None,
         }
     }
 }
@@ -181,14 +218,102 @@ impl Gallery {
         }
     }
 
+    /// The path of a picture relative to the chosen root. Pictures handed in without the
+    /// root prefix (tests, and starred paths from before) keep their own path, whose
+    /// parent is then read as their folder.
+    fn relative(&self, path: &Path) -> PathBuf {
+        if let Some(root) = &self.dir {
+            if let Ok(rel) = path.strip_prefix(root) {
+                return rel.to_path_buf();
+            }
+        }
+        path.to_path_buf()
+    }
+
+    fn parent_relative(&self, path: &Path) -> PathBuf {
+        self.relative(path).parent().map(|p| p.to_path_buf()).unwrap_or_default()
+    }
+
+    /// Whether a picture belongs to the view on screen: everything when browsing the
+    /// whole root, or only the pictures directly in the entered sub-folder.
+    pub fn in_view(&self, entry: &Entry) -> bool {
+        match &self.view_folder {
+            None => true,
+            Some(folder) => &self.parent_relative(&entry.path) == folder,
+        }
+    }
+
+    /// What a tile says under its picture: the file name at the root, or the path from
+    /// the root for a nested picture, so two pictures with the same name in different
+    /// sub-folders stay tellable apart (and their element keys stay unique).
+    pub fn entry_label(&self, entry: &Entry) -> String {
+        let rel = self.relative(&entry.path);
+        if rel.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+            let label = slash_path(&rel);
+            if !label.is_empty() {
+                return label;
+            }
+        }
+        entry.name.clone()
+    }
+
+    /// The immediate sub-folders of the view on screen, as paths relative to the root,
+    /// sorted by their label. Derived from the pictures themselves, so a folder with no
+    /// picture under it offers nothing to open.
+    pub fn subfolders(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for entry in &self.entries {
+            let parent = self.parent_relative(&entry.path);
+            if parent.as_os_str().is_empty() {
+                continue;
+            }
+            let folder = match &self.view_folder {
+                None => match parent.components().next() {
+                    Some(std::path::Component::Normal(first)) => PathBuf::from(first),
+                    _ => continue,
+                },
+                Some(base) => {
+                    let Ok(rest) = parent.strip_prefix(base) else { continue };
+                    match rest.components().next() {
+                        Some(std::path::Component::Normal(first)) => base.join(first),
+                        _ => continue,
+                    }
+                }
+            };
+            if !out.contains(&folder) {
+                out.push(folder);
+            }
+        }
+        out.sort_by(|a, b| slash_path(a).to_lowercase().cmp(&slash_path(b).to_lowercase()).then_with(|| a.cmp(b)));
+        out
+    }
+
+    /// Open a sub-folder (a path relative to the root, as [`Self::subfolders`] hands out).
+    /// The watcher is left alone on purpose: new pictures in any sub-folder must still be
+    /// noticed while another folder is being browsed.
+    pub fn enter_folder(&mut self, folder: PathBuf) {
+        if !folder.as_os_str().is_empty() {
+            self.view_folder = Some(folder);
+        }
+    }
+
+    /// Go one folder up: a nested folder returns to its parent folder, a top-level one
+    /// to the whole root.
+    pub fn leave_folder(&mut self) {
+        self.view_folder = match &self.view_folder {
+            None => None,
+            Some(folder) => folder.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf()),
+        };
+    }
+
     /// The starred pictures that are in the folder now, in the order they were starred.
     pub fn favorite_entries(&self) -> Vec<&Entry> {
-        self.favorites.iter().filter_map(|f| self.entries.iter().find(|e| &e.path == f)).collect()
+        self.favorites.iter().filter_map(|f| self.entries.iter().find(|e| &e.path == f && self.in_view(e))).collect()
     }
 
     /// The newest pictures, up to `limit`, minus the starred ones, which have their own group.
     pub fn recent_entries(&self) -> Vec<&Entry> {
-        self.entries.iter().filter(|e| !self.is_favorite(&e.path)).take(self.limit).collect()
+        self.entries.iter().filter(|e| !self.is_favorite(&e.path) && self.in_view(e)).take(self.limit).collect()
     }
 
     /// Every picture that gets a thumbnail: the starred ones and the newest. It is exactly the
@@ -262,6 +387,7 @@ impl Gallery {
 
     pub fn set_dir(&mut self, dir: PathBuf) {
         self.dir = Some(dir);
+        self.view_folder = None;
         self.entries.clear();
         self.thumbs.clear();
         self.queue.clear();
@@ -320,6 +446,91 @@ mod tests {
         assert_eq!(names, ["b.jpg", "a.PNG"], "a folder named like a picture is not one");
         assert!(scan(&dir.join("missing")).is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_sees_pictures_in_sub_folders() {
+        let dir = temp_dir("nested-scan");
+        let holidays = dir.join("holidays");
+        let deep = holidays.join("2026");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(dir.join("root.png"), b"x").unwrap();
+        fs::write(holidays.join("cat.png"), b"xx").unwrap();
+        fs::write(deep.join("dog.jpg"), b"xxx").unwrap();
+        fs::write(holidays.join("notes.txt"), b"x").unwrap();
+        let found = scan(&dir);
+        let mut paths: Vec<PathBuf> = found.iter().map(|e| e.path.clone()).collect();
+        paths.sort();
+        let mut expected = vec![dir.join("root.png"), holidays.join("cat.png"), deep.join("dog.jpg")];
+        expected.sort();
+        assert_eq!(paths, expected, "every picture under the root, at any depth");
+        assert_eq!(found.len(), 3, "text files stay out, nested pictures are in");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pictures_already_in_sub_folders_never_count_as_arrivals_but_new_nested_ones_do() {
+        let dir = temp_dir("nested-watch");
+        let sub = dir.join("holidays");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("old.png"), b"1").unwrap();
+        let mut g = Gallery::default();
+        let t0 = Instant::now();
+        g.set_dir(dir.clone());
+        let (changed, arrived) = g.rescan(t0);
+        assert!(changed && arrived.is_empty(), "the first look only notes nested pictures already there");
+        assert_eq!(g.entries.len(), 1);
+        assert_eq!(g.entries[0].path, sub.join("old.png"));
+        fs::write(sub.join("new.png"), b"22").unwrap();
+        let (_, arrived) = g.rescan(t0 + SCAN_EVERY);
+        assert!(arrived.is_empty(), "first sight of a new nested file");
+        let (_, arrived) = g.rescan(t0 + SCAN_EVERY * 2);
+        assert_eq!(arrived, [sub.join("new.png")], "a settled nested arrival counts");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn browsing_a_sub_folder_filters_groups_and_back_returns_to_the_parent() {
+        let root = PathBuf::from("pics");
+        let at = |rel: &str| Entry {
+            path: root.join(rel),
+            name: Path::new(rel).file_name().unwrap().to_string_lossy().into_owned(),
+            size: 1,
+            modified: SystemTime::now(),
+        };
+        let mut g = Gallery::default();
+        g.dir = Some(root.clone());
+        g.entries = vec![
+            at("root.png"),
+            at("holidays/bird.png"),
+            at("holidays/cat.png"),
+            at("holidays/2026/dog.png"),
+            at("holidays/2026/cat.png"),
+            at("other/cat.png"),
+        ];
+        g.favorites = vec![root.join("other/cat.png"), root.join("holidays/cat.png")];
+
+        assert_eq!(g.subfolders(), [PathBuf::from("holidays"), PathBuf::from("other")]);
+        assert_eq!(g.entry_label(&g.entries[0]), "root.png");
+        assert_eq!(g.entry_label(&g.entries[2]), "holidays/cat.png", "a nested label keeps its folder");
+        assert_eq!(g.entry_label(&g.entries[5]), "other/cat.png", "the same file name elsewhere is told apart");
+        assert_eq!(g.shown().count(), 6, "the whole-root view shows every picture");
+
+        g.enter_folder(PathBuf::from("holidays"));
+        assert_eq!(g.subfolders(), [PathBuf::from("holidays").join("2026")], "only the deeper folder is offered next");
+        assert_eq!(g.favorite_entries().iter().map(|e| e.path.as_path()).collect::<Vec<_>>(), [root.join("holidays/cat.png").as_path()], "favourites follow the folder being browsed");
+        assert_eq!(g.recent_entries().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["bird.png"], "only direct pictures of the folder are recent there");
+        assert_eq!(g.shown().count(), 2);
+
+        g.enter_folder(PathBuf::from("holidays").join("2026"));
+        assert!(g.subfolders().is_empty());
+        assert_eq!(g.recent_entries().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["dog.png", "cat.png"]);
+
+        g.leave_folder();
+        assert_eq!(g.view_folder.as_deref(), Some(Path::new("holidays")), "back from a deep folder lands in its parent");
+        g.leave_folder();
+        assert!(g.view_folder.is_none(), "back again returns to the whole root");
+        assert_eq!(g.shown().count(), 6);
     }
 
     fn entry(name: &str, size: u64) -> Entry {
