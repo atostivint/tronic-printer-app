@@ -5,7 +5,7 @@ use rune::{Color, Drag, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, ro
 use rune_kit::{Button, ButtonVariant, ScrollBar, SegmentedControl, TextInput, glyphs};
 use crate::app::{App, Mode, Popover};
 use crate::jobs::clamp_copies;
-use crate::render::{self, Align, CodeKind, Dither, EcLevel, FontChoice, FrameId, Theme};
+use crate::render::{self, Align, Dither, FontChoice, FrameId, Theme};
 use crate::style::{self, coral, dim, ink, panel, pink};
 
 use super::{ROW_GAP, STRIP_GAP, ICON_CHIP, ICON_CHIP_GAP, FONT_CHIP_W, FONT_CHIP_H, FONT_CHIP_GAP, FONT_SWATCH, ICON_PITCH, kit, caption, field, hit_area, row_label, choice_fit, strip_item, strip_switch, ink_control, print_key, fold_panel, avatar_pick, code_settings, terminal_settings};
@@ -896,82 +896,6 @@ fn image_toolbar_controls(s: &App) -> El {
         )
 }
 
-/// The Codes-mode centre of the toolbar: compact horizontal chips mirroring code_settings
-/// exactly (Type, Correction only on QR, Text underneath), sized to content rather than the
-/// w_full stacked rows of the legacy card so the Print options pill stays on the strip.
-fn code_toolbar_controls(s: &App) -> El {
-    let o = s.code_opts;
-    let kind_ix = CodeKind::ALL.iter().position(|k| *k == o.kind).unwrap_or(0);
-    let ec_ix = EcLevel::ALL.iter().position(|e| *e == o.ec).unwrap_or(1);
-    let mut out = row()
-        .key("toolbar-code-controls")
-        .gap(STRIP_GAP)
-        .center_y()
-        .flex_wrap()
-        .child(
-            strip_item(
-                "Type",
-                choice_fit(&CodeKind::ALL.map(CodeKind::label), Some(kind_ix), |s, i| {
-                    s.code_opts.kind = CodeKind::ALL[i];
-                    s.touch();
-                })
-                .key("toolbar-code-kind"),
-                false,
-            )
-            .key("toolbar-code-type"),
-        );
-    if o.kind == CodeKind::Qr {
-        out = out.child(
-            strip_item(
-                "Correction",
-                choice_fit(&EcLevel::ALL.map(EcLevel::label), Some(ec_ix), |s, i| {
-                    s.code_opts.ec = EcLevel::ALL[i];
-                    s.touch();
-                })
-                .key("toolbar-code-ec"),
-                false,
-            )
-            .key("toolbar-code-correction"),
-        );
-    }
-    out.child(
-        strip_switch("Text underneath", o.caption, |s: &mut App| {
-            s.code_opts.caption = !s.code_opts.caption;
-            s.touch();
-        })
-        .key("toolbar-code-caption"),
-    )
-}
-
-/// The Terminal-mode centre of the toolbar: compact horizontal Text size chips and the Print
-/// live output switch, mirroring terminal_settings without its w_full stacked rows.
-fn terminal_toolbar_controls(s: &App) -> El {
-    row()
-        .key("toolbar-terminal-controls")
-        .gap(STRIP_GAP)
-        .center_y()
-        .flex_wrap()
-        .child(
-            strip_item(
-                "Text size",
-                choice_fit(&["Small", "Medium", "Large"], Some(s.term.size), |s, i| {
-                    s.term.size = i;
-                    s.touch();
-                })
-                .key("toolbar-term-size-choice"),
-                false,
-            )
-            .key("toolbar-term-size"),
-        )
-        .child(
-            strip_switch("Print live output", s.term.auto, |s: &mut App| {
-                s.term.auto = !s.term.auto;
-                s.touch();
-            })
-            .key("toolbar-term-live"),
-        )
-}
-
 /// The Atelier contextual editor toolbar: one horizontal strip (8 pt 12 pt padding, 8 pt gap)
 /// with the library toggle on the left, the mode's controls in the middle and the Print options
 /// pill on the right. It wraps rather than clipping when the window is narrow.
@@ -992,8 +916,8 @@ pub(super) fn editor_toolbar(s: &App) -> El {
     bar = match s.mode {
         Mode::Text => bar.child(text_toolbar_controls(s)),
         Mode::Image => bar.child(image_toolbar_controls(s)),
-        Mode::Codes => bar.child(code_toolbar_controls(s)),
-        Mode::Terminal => bar.child(terminal_toolbar_controls(s)),
+        Mode::Codes => bar.child(super::codes::toolbar_controls(s)),
+        Mode::Terminal => bar.child(super::terminal::toolbar_controls(s)),
     };
     bar.child(row().key("toolbar-spacer").grow(1.0)).child(print_options_trigger(s))
 }
@@ -1393,7 +1317,7 @@ pub(super) fn toolbar_popover(s: &App) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::FrameId;
+    use crate::render::{CodeKind, EcLevel, FrameId};
     use crate::style;
     use rune::{El, col, row};
 
@@ -1711,17 +1635,13 @@ mod tests {
         });
         let bar = rect_of(&rt, "editor-toolbar");
         assert!(has_key(&rt, "editor-toolbar"));
-        assert!(has_key(&rt, "toolbar-code-controls"), "compact Codes controls are missing");
-        assert!(!has_key(&rt, "toolbar-terminal-controls"));
+        assert!(!has_text(&rt, "Live auto-print"), "Terminal controls leaked into Codes mode");
         assert!(has_text(&rt, "Type"));
         for kind in CodeKind::ALL {
             assert!(has_text(&rt, kind.label()), "code kind {} is missing", kind.label());
         }
-        assert!(has_key(&rt, "toolbar-code-kind"));
         assert!(has_text(&rt, "Correction"), "Correction should show for the default QR kind");
-        assert!(has_key(&rt, "toolbar-code-ec"));
         assert!(has_text(&rt, "Text underneath"));
-        assert!(has_key(&rt, "toolbar-code-caption"));
         let trigger = rect_of(&rt, "toolbar-print-options-trigger");
         assert!(
             trigger[0] >= bar[0] - 0.5 && trigger[0] + trigger[2] <= bar[0] + bar[2] + 0.5,
@@ -1733,13 +1653,14 @@ mod tests {
         );
         assert!(bar[3] <= 64.0, "the Codes toolbar stacks vertically ({} pt tall)", bar[3]);
 
-        // Switching to Code 128 hides Correction; back to QR brings it back.
+        // Switching to Code 128 hides Correction; back to QR brings it back. The delegated
+        // codes::toolbar_controls carries the same setters as code_settings.
         click_role_label(&mut rt, "radio", "Code 128");
         assert_eq!(rt.state.code_opts.kind, CodeKind::Code128);
-        assert!(!has_key(&rt, "toolbar-code-ec"), "Correction must be hidden for non-QR codes");
+        assert!(!has_text(&rt, "Correction"), "Correction must be hidden for non-QR codes");
         click_role_label(&mut rt, "radio", "QR");
         assert_eq!(rt.state.code_opts.kind, CodeKind::Qr);
-        assert!(has_key(&rt, "toolbar-code-ec"), "Correction is missing when returning to QR");
+        assert!(has_text(&rt, "Correction"), "Correction is missing when returning to QR");
         click_role_label(&mut rt, "radio", "H");
         assert_eq!(rt.state.code_opts.ec, EcLevel::High);
         assert!(rt.state.code_opts.caption);
@@ -1754,15 +1675,15 @@ mod tests {
             s.drawer_open = false;
         });
         let bar = rect_of(&rt, "editor-toolbar");
-        assert!(has_key(&rt, "toolbar-terminal-controls"), "compact Terminal controls are missing");
-        assert!(!has_key(&rt, "toolbar-code-controls"));
-        assert!(has_text(&rt, "Text size"));
-        for label in ["Small", "Medium", "Large"] {
+        assert!(!has_text(&rt, "Text underneath"), "Codes controls leaked into Terminal mode");
+        assert!(has_text(&rt, "Size"));
+        for label in ["S", "M", "L"] {
             assert!(has_text(&rt, label), "terminal size {label} is missing");
         }
-        assert!(has_key(&rt, "toolbar-term-size"));
-        assert!(has_text(&rt, "Print live output"));
-        assert!(has_key(&rt, "toolbar-term-live"));
+        assert!(has_text(&rt, "Live auto-print"));
+        assert!(has_key(&rt, "term-status"), "the delegated Terminal status pill is missing");
+        assert!(has_text(&rt, "○ Idle · 0 lines"), "the idle status pill is missing");
+        assert!(has_key(&rt, "term-clear"), "the delegated Terminal Clear button is missing");
         let trigger = rect_of(&rt, "toolbar-print-options-trigger");
         assert!(
             trigger[0] >= bar[0] - 0.5 && trigger[0] + trigger[2] <= bar[0] + bar[2] + 0.5,
@@ -1774,11 +1695,11 @@ mod tests {
         );
         assert!(bar[3] <= 64.0, "the Terminal toolbar stacks vertically ({} pt tall)", bar[3]);
 
-        click_role_label(&mut rt, "radio", "Large");
-        assert_eq!(rt.state.term.size, 2, "clicking Large did not set the terminal text size");
-        assert!(rt.state.term.auto, "Print live output starts on");
-        click_role_label(&mut rt, "switch", "Print live output");
-        assert!(!rt.state.term.auto, "Print live output did not toggle off");
+        click_role_label(&mut rt, "radio", "L");
+        assert_eq!(rt.state.term.size, 2, "clicking L did not set the terminal text size");
+        assert!(rt.state.term.auto, "Live auto-print starts on");
+        click_role_label(&mut rt, "switch", "Live auto-print");
+        assert!(!rt.state.term.auto, "Live auto-print did not toggle off");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Design system
 
-The app is one window: a top bar, a left gallery that folds, the stage (the printer and its paper), a footer under the stage, and a right drawer of sections. Everything follows this file; when a number is missing here, copy the nearest one instead of inventing a value.
+The app is one window (the Atelier): a top bar, a contextual editor toolbar, a left library that folds, the center stage — the printer and its paper as they will print — with its print action dock under the scene, and on-demand popovers. Everything follows this file; when a number is missing here, copy the nearest one instead of inventing a value.
 
 ## Colour
 
@@ -25,7 +25,7 @@ One scale, five steps, from `rune::tok::type_`:
 
 | Step | Size | Used for |
 |---|---|---|
-| `LABEL` | 11 | captions, section heads, the pill, measurements |
+| `LABEL` | 12 | captions, section heads, the pill, measurements |
 | `BODY` | 13 | settings labels, body copy |
 | `TITLE` | 15 | a panel's title, the theme's name |
 | tabs | 16 | the four mode words |
@@ -45,11 +45,12 @@ An 8 pt rhythm: 8 inside a control group, 16 between groups, 24 at the window's 
 
 ## Layout
 
-- Top bar: the brand, and the device picker on the right. Nothing else.
-- Left: the gallery. Shut, a 72 pt rail of four mode tiles and a caret; open, a 340 pt panel with the mode tabs in its head and a caret to close it.
-- Stage: the theme's title card at the preview's width (Text mode only), then the printer and its paper. Nothing overlaps the paper.
-- Footer under the stage: the connection pill with its own caret opens the printer panel; the Print key sits on the right.
-- Right: one drawer, three sections (Theme settings, Print settings, App settings), one open at a time, each a card with a shared caret.
+- Top bar: the brand and the four mode tabs on the left; the always-visible printer pill and the App-settings gear on the right. One compact 56 pt row of 36 pt targets.
+- Contextual Editor Toolbar: below the top bar, one horizontal strip — the library toggle on the left, the current mode's controls in the middle, and the Print options pill on the right. It wraps rather than clipping when the window is narrow.
+- Left Library, collapsible: open, a 280 pt panel with a mode-specific header, a collapse button and a scrolling body for the mode (themes, pictures, codes or terminal); shut, the slim mode rail down the left edge.
+- Center stage (WYSIWYG): the theme's title card at the preview's width (Text mode only), then the printer and its paper, drawn as they will print. Nothing overlaps the paper.
+- Print Action Dock: centered under the scene — the copies stepper (pocket printers only), Feed, and the hero Print key. A label theme's write bar sits below the dock when it needs one, never over the case or the tag.
+- On-demand popovers: Printers and App settings hang top-right below the top bar (320 pt and 300 pt); the toolbar's Fonts, Frames, Pictograms, Presets and Print options open as compact picker popovers. A scrim closes them; a press inside never does.
 - The paper is the only large white surface; everything else stays on the palette.
 
 ## Controls
