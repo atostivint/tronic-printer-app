@@ -202,6 +202,19 @@ mod win {
         Some((rect.left, rect.top))
     }
 
+    /// The position the forced exit paint may record as painted: the window's real current outer
+    /// rect, and nothing else. The last seen/painted positions are deliberately not fallbacks —
+    /// a stale or fabricated position recorded here would dedupe a later genuine move to that
+    /// spot away, leaving it unpainted. When the rect cannot be read (None) the exit paint still
+    /// happens, but it records no position, so no later move can be wrongly skipped because of it.
+    pub(super) fn exit_paint_position(
+        _seen_pos: Option<(i32, i32)>,
+        _painted_pos: Option<(i32, i32)>,
+        current_rect: Option<(i32, i32)>,
+    ) -> Option<(i32, i32)> {
+        current_rect
+    }
+
     /// Record a seen move position and ask should_invalidate_move whether this one should paint;
     /// when it should, remember the position and time as the new reference. Returns true when the
     /// caller must invalidate the client. The seen position is kept even when throttled, so the
@@ -260,15 +273,17 @@ mod win {
         if msg == WM_EXITSIZEMOVE {
             IN_DRAG.store(false, Ordering::Relaxed);
             // The guaranteed landing paint: whatever the throttle skipped during the drag, the
-            // window ends its move with a fresh frame at its final position.
-            let pos = if HAS_SEEN_POS.load(Ordering::Relaxed) {
-                unpack_pos(LAST_SEEN_POS.load(Ordering::Relaxed))
-            } else if HAS_PAINT_POS.load(Ordering::Relaxed) {
-                unpack_pos(LAST_PAINT_POS.load(Ordering::Relaxed))
-            } else {
-                (0, 0)
+            // window ends its move with a fresh frame at its final position. The position recorded
+            // for it is the real current rect (see exit_paint_position): an exit with no move
+            // before it, or even an exit with no enter before it, must never record a made-up
+            // position. If the rect cannot be read we still invalidate, but record no position.
+            let seen_pos = HAS_SEEN_POS.load(Ordering::Relaxed).then(|| unpack_pos(LAST_SEEN_POS.load(Ordering::Relaxed)));
+            let painted_pos = HAS_PAINT_POS.load(Ordering::Relaxed).then(|| unpack_pos(LAST_PAINT_POS.load(Ordering::Relaxed)));
+            let forced = match exit_paint_position(seen_pos, painted_pos, move_position(hwnd)) {
+                Some(pos) => claim_move_repaint(pos, true),
+                None => true,
             };
-            if claim_move_repaint(pos, true) {
+            if forced {
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
         }
@@ -501,5 +516,35 @@ mod tests {
         assert!(should_invalidate_move(Some((9, 0)), (9, 0), Some(100), 101, true, true));
         assert!(should_invalidate_move(Some((0, 0)), (9, 0), Some(100), 101, true, true));
         assert!(should_invalidate_move(None, (9, 0), None, 101, true, true));
+    }
+
+    /// Perf 317b review fix: an exit before any move (enter, then exit, nothing seen in between)
+    /// records the window's real current rect for its forced paint — never a fabricated position.
+    /// A later move to (0, 0) is therefore not wrongly deduped, stale seen/painted positions are
+    /// not fallbacks, and an unreadable rect records nothing at all. A forced exit also paints
+    /// with no drag in progress (exit without enter), exactly as a drag exit does.
+    #[cfg(windows)]
+    #[test]
+    fn an_exit_before_any_move_records_the_real_rect_not_zero_zero() {
+        use super::win::{exit_paint_position, should_invalidate_move};
+        let recorded = exit_paint_position(None, None, Some((120, 80)));
+        assert_eq!(recorded, Some((120, 80)));
+        assert!(should_invalidate_move(recorded, (0, 0), Some(100), 200, false, false));
+        assert_eq!(exit_paint_position(Some((5, 5)), Some((7, 7)), Some((120, 80))), Some((120, 80)));
+        assert_eq!(exit_paint_position(Some((5, 5)), Some((7, 7)), None), None);
+        assert!(should_invalidate_move(None, (0, 0), None, 200, false, false));
+        assert!(should_invalidate_move(recorded, recorded.unwrap(), Some(100), 101, false, true));
+    }
+
+    /// The mirror case: when the window really is at (0, 0), the forced exit paint does record
+    /// (0, 0), and a later move to that same spot is correctly deduped — it genuinely was just
+    /// painted there. Only a made-up position poisoned the state before.
+    #[cfg(windows)]
+    #[test]
+    fn a_move_to_zero_zero_after_exit_is_skipped_only_when_the_window_really_was_there() {
+        use super::win::{exit_paint_position, should_invalidate_move};
+        let recorded = exit_paint_position(None, None, Some((0, 0)));
+        assert_eq!(recorded, Some((0, 0)));
+        assert!(!should_invalidate_move(recorded, (0, 0), Some(100), 200, false, false));
     }
 }
