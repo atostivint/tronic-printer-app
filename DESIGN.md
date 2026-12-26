@@ -9,7 +9,7 @@ Every colour comes from the active palette in `src/style.rs`: seven palettes, on
 | Token | Use |
 |---|---|
 | `bg_top`, `bg_bottom` | the window's gradient, behind everything |
-| `panel()` | cards, the rail, pills — one step above the background |
+| `panel()` | cards, pills — one step above the background |
 | `text`, `dim()` | primary and secondary text |
 | `accent` (`coral()`), `accent2` (`amber()`) | selection, the one primary action, the favourite star, focus |
 | `ok`, `warn`, `err` | state only, never decoration |
@@ -37,7 +37,7 @@ Uppercase is for section captions and the brand, never for a control that does s
 
 Three radii: 12 for cards and tiles, 10 for controls, 999 for pills. Nothing else.
 
-One elevation per element: a hairline border (`Color::WHITE.alpha(0.06..0.08)`) **or** a soft shadow, never both. Cards are flat: fill `panel()`, radius 12, padding 12. Nested cards are forbidden — a section is a card, its content is not.
+One elevation per element, with one named exception: flat cards carry a hairline border only (`Color::WHITE.alpha(0.06..0.08)`), never a shadow. Floating on-demand popovers carry both a subtle `control_border()` hairline and an elevation shadow (`.shadow(16.0, 40.0, Color::BLACK.alpha(0.45))`), so they separate crisply over dark surfaces. Cards are flat: fill `panel()`, radius 12, padding 12. Nested cards are forbidden — a section is a card, its content is not.
 
 ## Spacing
 
@@ -47,8 +47,8 @@ An 8 pt rhythm: 8 inside a control group, 16 between groups, 24 at the window's 
 
 - Top bar: the brand and the four mode tabs on the left; the always-visible printer pill and the App-settings gear on the right. One compact 56 pt row of 36 pt targets.
 - Contextual Editor Toolbar: below the top bar, one horizontal strip — the library toggle on the left, the current mode's controls in the middle, and the Print options pill on the right. It wraps rather than clipping when the window is narrow.
-- Left Library, collapsible: open, a 280 pt panel with a mode-specific header, a collapse button and a scrolling body for the mode (themes, pictures, codes or terminal); shut, the slim mode rail down the left edge.
-- Center stage (WYSIWYG): the theme's title card at the preview's width (Text mode only), then the printer and its paper, drawn as they will print. Nothing overlaps the paper.
+- Left Library, collapsible: open, a 280 pt panel with a mode-specific header, a collapse button and a scrolling body for the mode (themes, pictures, codes or terminal); shut, the library is absent entirely and the stage takes the whole row. Reopen it with the library toggle at the left of the Contextual Editor Toolbar.
+- Center stage (WYSIWYG): a compact canvas header (`canvas-header`), at least 380 pt wide so the narrow Label preview does not crush it, renders in every mode: in Text mode, the theme name, the favourite star and — on a themed (non-Plain, non-empty) ticket — the tagline (`canvas-tagline`) as one quiet line under the name, plus the measurement badge and Reset; in Image, Codes and Terminal, the mode name, still with the measurement badge and Reset (the star is Text-only). Then the printer and its paper, drawn as they will print. Nothing overlaps the paper.
 - Print Action Dock: centered under the scene — the copies stepper (pocket printers only), Feed, and the hero Print key. A label theme's write bar sits below the dock when it needs one, never over the case or the tag.
 - On-demand popovers: Printers and App settings hang top-right below the top bar (320 pt and 300 pt); the toolbar's Fonts, Frames, Pictograms, Presets and Print options open as compact picker popovers. A scrim closes them; a press inside never does.
 - The paper is the only large white surface; everything else stays on the palette.
