@@ -1,4 +1,4 @@
-//! The Codes settings card.
+//! The Codes toolbar controls and library panel.
 
 use rune::tok::type_;
 use rune::{Color, El, col, row, text};
@@ -6,41 +6,7 @@ use crate::app::App;
 use crate::render::{CodeKind, EcLevel};
 use crate::style::{coral, dim, ink, panel};
 
-use super::{SECTION_GAP, STRIP_GAP, card, choice_fit, strip_item, strip_switch};
-
-/// The Codes settings, on the strip under the paper. The code itself is typed on its sheet.
-pub(crate) fn code_settings(s: &App) -> El {
-    let o = s.code_opts;
-    let kind_ix = CodeKind::ALL.iter().position(|k| *k == o.kind).unwrap_or(0);
-    let ec_ix = EcLevel::ALL.iter().position(|e| *e == o.ec).unwrap_or(1);
-    let mut out = row()
-        .w_full()
-        .gap(STRIP_GAP)
-        .center_y()
-        .flex_wrap()
-        .child(strip_item(
-            "Type",
-            choice_fit(&CodeKind::ALL.map(CodeKind::label), Some(kind_ix), |s, i| {
-                s.code_opts.kind = CodeKind::ALL[i];
-                s.touch();
-            }),
-            true,
-        ));
-    if o.kind == CodeKind::Qr {
-        out = out.child(strip_item(
-            "Correction",
-            choice_fit(&EcLevel::ALL.map(EcLevel::label), Some(ec_ix), |s, i| {
-                s.code_opts.ec = EcLevel::ALL[i];
-                s.touch();
-            }),
-            true,
-        ));
-    }
-    out.child(strip_switch("Text underneath", o.caption, |s: &mut App| {
-        s.code_opts.caption = !s.code_opts.caption;
-        s.touch();
-    }))
-}
+use super::{SECTION_GAP, STRIP_GAP, card, choice_fit, strip_switch};
 
 /// One named control on the compact Codes toolbar: a small label right beside its control,
 /// content-sized so the toolbar wraps as a whole instead of stacking full-width rows.
@@ -53,7 +19,7 @@ fn inline_item(title: &str, control: El) -> El {
 }
 
 /// Compact inline controls for the Codes toolbar: the code type, the QR error-correction level
-/// (only when the type is QR), and the caption switch. Mirrors the setters of `code_settings`.
+/// (only when the type is QR), and the caption switch.
 pub(super) fn toolbar_controls(s: &App) -> El {
     let o = s.code_opts;
     let kind_ix = CodeKind::ALL.iter().position(|k| *k == o.kind).unwrap_or(0);

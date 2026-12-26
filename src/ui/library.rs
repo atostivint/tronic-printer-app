@@ -7,7 +7,7 @@ use crate::app::{App, Mode};
 use crate::render::{self, Family, Theme};
 use crate::style::{self, amber, coral, dim, ink, panel};
 
-use super::{SIDE_PANEL_W, RAIL_W, RAIL_PAD, FOLD_W, PAD, SECTION_GAP, ROW_GAP, SCROLL_FOOT, HIT, kit, caption, card, hit_area, row_label, strip_item, switch_row, fold_button, tabs, terminal_info};
+use super::{SIDE_PANEL_W, RAIL_W, RAIL_PAD, ROW_GAP, SCROLL_FOOT, HIT, kit, caption, card, hit_area, row_label, switch_row, fold_button};
 
 /// The width of the left column: the gallery's panel when it is open, the rail when it is shut.
 pub(crate) fn left_column_w(open: bool) -> f32 {
@@ -121,136 +121,6 @@ pub(crate) fn theme_tile(s: &App, theme: Theme, scope: &str) -> El {
         None => picture,
     };
     pick_tile(THEME_W, THEME_H, &key, theme.name(), picked, s.is_fav_theme(theme), picture, move |s: &mut App| s.toggle_fav_theme(theme))
-}
-
-/// The drawer's grid of the writing themes: a small picture of each ticket, grouped, with family
-/// captions, the favourites header and the user folder's controls. It is the Text mode's whole
-/// gallery, shown again in the left panel after the horizontal strip above the stage was turned
-/// down.
-pub(crate) fn theme_gallery(s: &App) -> El {
-    let label_target = s.on_a_label_printer();
-    let target = if label_target { render::Target::Label } else { render::Target::Pocket };
-    let available = render::themes_for(target);
-    if available.is_empty() && label_target {
-        return col()
-            .w_full()
-            .gap(8.0)
-            .child(caption("Themes"))
-            .child(text("No label themes yet. Use Image for now.".to_string()).font(type_::LABEL).color(dim()).wrap());
-    }
-    let mut grid = col().w_full().gap(12.0);
-    let favorites: Vec<Theme> = s.favorite_themes().into_iter().filter(|t| t.target() == target).collect();
-    // A starred ticket lives in Favorites only: drawing it again under its family gave the same
-    // theme two tiles and two stars. Compare ids, not Theme values: a reloaded custom theme can
-    // have a different index while its saved favourite id is unchanged.
-    let favorite_ids: std::collections::HashSet<&str> = favorites.iter().map(|t| t.id()).collect();
-    if !favorites.is_empty() {
-        let mut tiles = row().w_full().flex_wrap().gap(10.0);
-        for theme in &favorites {
-            tiles = tiles.child(theme_tile(s, *theme, "fav-"));
-        }
-        grid = grid.child(text("★  Favorites".to_string()).font(type_::LABEL).color(amber())).child(tiles);
-    }
-    // Plain has no family: it leads the gallery under its own short caption, instead of being
-    // fused into a group's header (a group emptied by favorites would say "Plain · Shops" over
-    // nothing but Plain). A starred Plain is already above and is not drawn twice here.
-    if available.contains(&Theme::Plain) && !favorite_ids.contains(Theme::Plain.id()) {
-        let tiles = row().w_full().flex_wrap().gap(10.0).child(theme_tile(s, Theme::Plain, ""));
-        grid = grid.child(text("Plain".to_string()).font(type_::LABEL).color(dim())).child(tiles);
-    }
-    for family in Family::ALL {
-        let themes: Vec<Theme> = available.iter().copied()
-            .filter(|t| t.family() == Some(family))
-            .filter(|t| !favorite_ids.contains(t.id()))
-            .collect();
-        // A family with nothing left for this printer keeps no header: a label printer was being
-        // shown every empty pocket group, and the roll printer a "Labels" one. The check runs on
-        // the filtered list, so favouriting a whole group no longer leaves an empty caption.
-        if !family_is_shown(&themes, family, target) {
-            continue;
-        }
-        let mut tiles = row().w_full().flex_wrap().gap(10.0);
-        let label = family.label().to_string();
-        for theme in &themes {
-            tiles = tiles.child(theme_tile(s, *theme, ""));
-        }
-        if family == Family::Mine {
-            // The user's own themes: files in a folder, added and removed without recompiling.
-            let header = row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(text(label).font(type_::LABEL).color(dim()))
-                .child(row().grow(1.0))
-                .child(Button::new("Open folder").variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.open_themes_folder()).build(kit()))
-                .child(Button::new("Reload").variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.reload_themes()).build(kit()));
-            grid = grid.child(header);
-            if themes.is_empty() {
-                grid = grid.child(text("Drop a .json theme file in the folder to add your own; delete it to remove it.".to_string()).font(type_::LABEL).color(dim()).wrap());
-            } else {
-                grid = grid.child(tiles);
-            }
-            for problem in s.theme_report.errors.iter().take(3) {
-                grid = grid.child(text(problem.clone()).font(type_::LABEL).color(coral()).wrap());
-            }
-            continue;
-        }
-        grid = grid.child(text(label).font(type_::LABEL).color(dim())).child(tiles);
-    }
-    // Plain content, no window of its own: the drawer scrolls it with the rest of its column, and
-    // two nested scroll bars would fight for the wheel.
-    col().w_full().gap(8.0).child(caption("Themes")).child(grid)
-}
-
-/// The profile picture of a theme that shows one (the tweet): a file, not a line on the paper, so
-/// it keeps a picker of its own in the settings strip.
-pub(crate) fn avatar_pick(s: &App) -> Option<El> {
-    let label = s.theme.fields().iter().find(|f| f.key == "avatar")?.label;
-    let path = s.theme_edits.get("avatar").map(|e| e.display().0.trim().to_string()).unwrap_or_default();
-    let name = path.rsplit(['\\', '/']).next().unwrap_or("").to_string();
-    let choose = if path.is_empty() { "Choose…" } else { "Change…" };
-    Some(
-        strip_item(
-            label,
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    Button::new(choose)
-                        .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
-                            let dialog = FileDialogOptions { title: "Choose a profile picture".into(), ..Default::default() }
-                                .filter("Pictures", &["png", "jpg", "jpeg", "bmp", "gif", "webp"]);
-                            tx.open_file(dialog, move |s: &mut App, result, _| {
-                                // Errors are dropped here, so a dialog already showing (Rune's
-                                // "already open") is a no-op already, and a picker that cannot
-                                // open leaves the avatar as it was.
-                                if let Ok(Some(path)) = result {
-                                    s.edit_for("avatar").replace_text(path.to_string_lossy().to_string());
-                                    s.touch();
-                                }
-                            });
-                        })
-                        .build(kit()),
-                )
-                .child(
-                    Button::new("Clear")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut App| {
-                            s.edit_for("avatar").replace_text("");
-                            s.touch();
-                        })
-                        .build(kit()),
-                )
-                .child(
-                    text(if name.is_empty() { "a ring with the initials".to_string() } else { name })
-                        .font(type_::LABEL)
-                        .color(dim())
-                        .max_w(120.0)
-                        .truncate(),
-                ),
-        false,
-        ),
-    )
 }
 
 /// What the panel still holds of a theme's little form: the switches that change how a silly form
@@ -448,51 +318,6 @@ pub(crate) fn mode_rail(s: &App) -> El {
         rail = rail.child(mode_tile(mode, s.mode == mode));
     }
     rail.child(fold_button(false, rail_tile_side()))
-}
-
-/// The left zone of the open scene: the mode's galleries, its extras and the colour row. No head
-/// and no space selector — the scene now shows its three zones at once.
-pub(crate) fn themes_panel(s: &App) -> El {
-    let k = kit();
-    let body = match s.mode {
-        Mode::Text => {
-            // The gallery is back in the panel, whole: families, favourites and the folder's own
-            // controls live in it. The switches follow, then the settings strip below the ticket.
-            let mut body = col().w_full().gap(SECTION_GAP).child(theme_gallery(s));
-            body = body.child(row_label(
-                "Out of ideas?",
-                dim(),
-                Button::new("Surprise me").variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.surprise_me()).build(kit()),
-                false,
-            ));
-            if let Some(switches) = form_switches(s) {
-                body = body.child(card(switches));
-            }
-            // The text itself is typed on the paper. The type choices and the rest of the
-            // settings live on the strip under the ticket.
-            body
-        }
-        Mode::Image => col().w_full().gap(SECTION_GAP).child(gallery_section(s)),
-        Mode::Codes => col().w_full().gap(SECTION_GAP).child(text("The code is typed on its sheet.".to_string()).font(type_::LABEL).color(dim()).wrap()),
-        Mode::Terminal => col().w_full().gap(SECTION_GAP).child(terminal_info(s)),
-    };
-    // The colour row scrolls with the galleries: pinned to the panel's edge it was cut at the
-    // bottom, under a long column of thumbnails.
-    let content = col()
-        .w_full()
-        .gap(SECTION_GAP)
-        .child(body)
-        .pb(SCROLL_FOOT);
-    col()
-        .key("themes-panel")
-        .w(SIDE_PANEL_W)
-        .h_full()
-        .padding(PAD)
-        .radius(12.0)
-        .fill(style::bg_top())
-        .border(1.0, Color::WHITE.alpha(0.08))
-        .child(row().w_full().gap(8.0).center_y().justify_between().child(tabs(s)).child(fold_button(true, FOLD_W)))
-        .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(content).scroll_bar(k))
 }
 
 // ---- Atelier Lot 3: the 280 pt Library drawer -------------------------------
