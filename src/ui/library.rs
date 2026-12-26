@@ -292,7 +292,7 @@ pub(crate) fn gallery_section(s: &App) -> El {
     let head = row()
         .gap(8.0)
         .center_y()
-        .child(text(folder).font(type_::BODY).color(if g.dir.is_some() { ink() } else { dim() }).grow(1.0).min_w(0.0).truncate())
+        .child(text(folder.clone()).font(type_::BODY).color(if g.dir.is_some() { ink() } else { dim() }).grow(1.0).min_w(0.0).truncate())
         .child(
             Button::new("File…")
                 .on_press_tx(|_: &mut App, tx: &mut Tx| {
@@ -329,6 +329,47 @@ pub(crate) fn gallery_section(s: &App) -> El {
                 .build(kit()),
         );
     let mut body = col().w_full().gap(ROW_GAP).child(head);
+    // Sub-folders of the chosen root, when there are any: open one to browse only its own
+    // pictures, and go back up with the back button (the line above it is the breadcrumb).
+    // With no sub-folder entered the gallery still shows every picture under the root,
+    // nested ones included, so nothing is hidden until the user narrows the view.
+    if g.dir.is_some() {
+        let folders = g.subfolders();
+        if g.view_folder.is_some() || !folders.is_empty() {
+            let mut nav = col().w_full().gap(4.0);
+            if let Some(view) = &g.view_folder {
+                let crumb = format!("{folder} / {}", crate::gallery::slash_path(view));
+                nav = nav.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            Button::new("◀ Back")
+                                .on_press(|s: &mut App| s.leave_gallery_folder())
+                                .build(kit())
+                                .key("gallery-folder-back"),
+                        )
+                        .child(text(crumb).key("gallery-breadcrumb").font(type_::LABEL).color(dim()).grow(1.0).min_w(0.0).truncate()),
+                );
+            }
+            if !folders.is_empty() {
+                let mut folder_row = row().w_full().flex_wrap().gap(8.0);
+                for folder_path in &folders {
+                    let name = folder_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| crate::gallery::slash_path(folder_path));
+                    let entered = folder_path.clone();
+                    folder_row = folder_row.child(
+                        Button::new(name)
+                            .on_press(move |s: &mut App| s.enter_gallery_folder(entered.clone()))
+                            .build(kit())
+                            .key(format!("gallery-folder-{}", crate::gallery::slash_path(folder_path))),
+                    );
+                }
+                nav = nav.child(text("Folders".to_string()).font(type_::LABEL).color(dim())).child(folder_row);
+            }
+            body = body.child(nav);
+        }
+    }
     if g.dir.is_none() {
         body = body.child(
             col().w_full().h(84.0).center().radius(12.0).border_dash(6.0, 5.0).border(1.0, Color::WHITE.alpha(0.16)).gap(2.0)
@@ -344,11 +385,12 @@ pub(crate) fn gallery_section(s: &App) -> El {
         let tile = |e: &crate::gallery::Entry, scope: &str| {
             let picked = g.selected.as_ref() == Some(&e.path);
             let path = e.path.clone();
-            let key = format!("{scope}thumb-{}", e.name);
+            let label = g.entry_label(e);
+            let key = format!("{scope}thumb-{label}");
             let picture = el()
                 .key(key.clone())
                 .role("button")
-                .label(e.name.clone())
+                .label(label.clone())
                 .focusable(true)
                 .size(PIC_W, PIC_H)
                 .radius(10.0)
@@ -366,32 +408,39 @@ pub(crate) fn gallery_section(s: &App) -> El {
                 None => picture,
             };
             let path = e.path.clone();
-            pick_tile(PIC_W, PIC_H, &key, &e.name, picked, g.is_favorite(&e.path), picture, move |s: &mut App| s.toggle_fav_picture(path.clone()))
+            pick_tile(PIC_W, PIC_H, &key, &label, picked, g.is_favorite(&e.path), picture, move |s: &mut App| s.toggle_fav_picture(path.clone()))
         };
         let groups = g.groups();
-        let mut grid = col().w_full().gap(14.0);
-        for (i, group) in groups.iter().enumerate() {
-            if i > 0 {
-                grid = grid.child(el().key(format!("gallery-sep-{i}")).w_full().h(1.0).fill(Color::WHITE.alpha(0.08)));
+        // Inside a sub-folder that only holds deeper folders there is nothing to tile
+        // yet: say so instead of leaving an empty gap under the folder buttons.
+        let visible = g.entries.iter().filter(|e| g.in_view(e)).count();
+        if visible == 0 {
+            body = body.child(text("No pictures in this folder yet.".to_string()).font(type_::LABEL).color(dim()));
+        } else {
+            let mut grid = col().w_full().gap(14.0);
+            for (i, group) in groups.iter().enumerate() {
+                if i > 0 {
+                    grid = grid.child(el().key(format!("gallery-sep-{i}")).w_full().h(1.0).fill(Color::WHITE.alpha(0.08)));
+                }
+                let favourites = group.label == "Favourites";
+                grid = grid.child(
+                    text(group.label.clone())
+                        .key(format!("gallery-group-{i}"))
+                        .font(type_::LABEL)
+                        .color(if favourites { amber() } else { dim() }),
+                );
+                let mut tiles = row().w_full().flex_wrap().gap(12.0);
+                for e in &group.entries {
+                    tiles = tiles.child(tile(e, if favourites { "fav-" } else { "" }));
+                }
+                grid = grid.child(tiles);
             }
-            let favourites = group.label == "Favourites";
-            grid = grid.child(
-                text(group.label.clone())
-                    .key(format!("gallery-group-{i}"))
-                    .font(type_::LABEL)
-                    .color(if favourites { amber() } else { dim() }),
-            );
-            let mut tiles = row().w_full().flex_wrap().gap(12.0);
-            for e in &group.entries {
-                tiles = tiles.child(tile(e, if favourites { "fav-" } else { "" }));
+            // Plain content, no window of its own: the drawer scrolls the gallery with the settings.
+            body = body.child(grid);
+            let more = visible.saturating_sub(g.shown().count());
+            if more > 0 {
+                body = body.child(text(format!("+ {more} older pictures in the folder, newest shown first")).font(type_::LABEL).color(dim()));
             }
-            grid = grid.child(tiles);
-        }
-        // Plain content, no window of its own: the drawer scrolls the gallery with the settings.
-        body = body.child(grid);
-        let more = g.entries.len().saturating_sub(g.shown().count());
-        if more > 0 {
-            body = body.child(text(format!("+ {more} older pictures in the folder, newest shown first")).font(type_::LABEL).color(dim()));
         }
     }
     if g.dir.is_some() {
@@ -1198,5 +1247,41 @@ mod tests {
         assert!(has_text(&rt, "Folder…"), "the Folder picker is missing");
         assert!(has_text(&rt, "Print new pictures automatically"), "the auto-print switch is missing");
         assert!(has_text(&rt, "No pictures in this folder yet."));
+    }
+
+    #[test]
+    fn clicking_a_gallery_sub_folder_browses_it_and_back_returns() {
+        let dir = std::path::PathBuf::from("pictures");
+        let mut rt = scene(|s| {
+            s.mode = Mode::Image;
+            s.gallery.dir = Some(dir.clone());
+            let now = std::time::SystemTime::now();
+            let at = |rel: &str| crate::gallery::Entry {
+                path: dir.join(rel),
+                name: std::path::Path::new(rel).file_name().unwrap().to_string_lossy().into_owned(),
+                size: 1,
+                modified: now,
+            };
+            s.gallery.entries = vec![at("holidays/cat.png"), at("holidays/bird.png"), at("root.png")];
+        });
+        assert!(rt.state.gallery.view_folder.is_none(), "the whole root is shown first");
+        assert!(has_key(&rt, "gallery-folder-holidays"), "the sub-folder button is missing");
+        assert!(has_key(&rt, "thumb-holidays/cat.png"), "the nested tile is missing in the whole-root view");
+        assert!(has_text(&rt, "holidays/cat.png"), "the nested tile label is missing");
+        assert!(has_key(&rt, "thumb-root.png"), "the root tile is missing in the whole-root view");
+
+        click_key(&mut rt, "gallery-folder-holidays");
+        assert_eq!(rt.state.gallery.view_folder.as_deref(), Some(std::path::Path::new("holidays")), "clicking the folder enters it");
+        assert!(has_key(&rt, "gallery-folder-back"), "the back button is missing inside the folder");
+        assert!(has_key(&rt, "gallery-breadcrumb"), "the breadcrumb is missing inside the folder");
+        assert!(has_key(&rt, "thumb-holidays/cat.png"), "the folder's picture is missing inside it");
+        assert!(!has_key(&rt, "thumb-root.png"), "the root picture is shown inside the sub-folder view");
+
+        click_key(&mut rt, "thumb-holidays/cat.png");
+        assert_eq!(rt.state.gallery.selected.as_deref(), Some(dir.join("holidays/cat.png").as_path()), "clicking the nested tile picks its full path");
+
+        click_key(&mut rt, "gallery-folder-back");
+        assert!(rt.state.gallery.view_folder.is_none(), "back returns to the whole root");
+        assert!(has_key(&rt, "thumb-root.png"), "the root picture is back in the whole-root view");
     }
 }

@@ -2050,6 +2050,24 @@ impl App {
         self.touch();
     }
 
+    /// Open a sub-folder of the gallery root (a path relative to it): the gallery then
+    /// shows that folder's own pictures. Thumbnails are made now, because an older
+    /// nested picture may sit past the newest-first limit of the whole-root view and
+    /// have no thumbnail yet. Browsing only: the saved root does not change.
+    pub fn enter_gallery_folder(&mut self, folder: PathBuf) {
+        self.gallery.enter_folder(folder);
+        self.make_thumbs();
+        self.touch();
+    }
+
+    /// Go back up one gallery folder, toward the whole-root view (see
+    /// [`Gallery::leave_folder`]).
+    pub fn leave_gallery_folder(&mut self) {
+        self.gallery.leave_folder();
+        self.make_thumbs();
+        self.touch();
+    }
+
     pub fn set_auto_print(&mut self, on: bool) {
         // The watched folder is the one path that prints without a Print press. In review mode it
         // stays off however many times the switch is clicked.
