@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::render::{CodeKind, EcLevel};
 use crate::style::{coral, dim, ink, panel};
 
-use super::{SECTION_GAP, STRIP_GAP, card, choice_fit, kit, strip_item, strip_switch};
+use super::{SECTION_GAP, STRIP_GAP, card, choice_fit, strip_item, strip_switch};
 
 /// The Codes settings, on the strip under the paper. The code itself is typed on its sheet.
 pub(crate) fn code_settings(s: &App) -> El {
