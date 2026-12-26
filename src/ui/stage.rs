@@ -1,8 +1,8 @@
 //! The stage: the printer, its ticket, the label case and the print controls.
 
 use rune::tok::type_;
-use rune::{Color, Drag, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Progress, glyphs};
+use rune::{Color, Drag, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Progress};
 use crate::app::{App, Link, Mode};
 use crate::fx;
 use crate::jobs::clamp_copies;
@@ -11,7 +11,7 @@ use crate::render::{self, Family};
 use crate::style::{self, amber, coral, dim, ink, panel, pink, red};
 use crate::voice;
 
-use super::{PRINT_W, PRINT_H, FOLD_W, FOLD_H, HIT, GHOST_SIDE_MIN_W, GHOST_TEXT_W, GHOST_PAD_X, GHOST_BODY_W, GHOST_BODY_H, GHOST_TAIL_GAP, GHOST_GAP, GHOST_EDGE, Talk, Room, GhostPlace, kit, hit_area, print_key, label_online, status_pill, printers_panel, ghost_paper, ghost_beside, ghost_place, ghost_flying, write_layer, icon_layer, write_bar};
+use super::{PRINT_W, PRINT_H, HIT, GHOST_SIDE_MIN_W, GHOST_TEXT_W, GHOST_PAD_X, GHOST_BODY_W, GHOST_BODY_H, GHOST_TAIL_GAP, GHOST_GAP, GHOST_EDGE, Talk, Room, GhostPlace, kit, hit_area, print_key, label_online, ghost_paper, ghost_beside, ghost_place, ghost_flying, write_layer, icon_layer, write_bar};
 
 /// Thumbnails per row in the gallery, and their size in points.
 pub(crate) const THUMB: f32 = 80.0;
@@ -28,9 +28,6 @@ pub(crate) const HALO: f32 = 4.0;
 pub(crate) fn ticket_family(s: &App) -> Option<Family> {
     if s.mode == Mode::Text { s.theme.family() } else { None }
 }
-
-/// The gap between the pill and the key inside that row.
-pub(crate) const CONTROLS_GAP: f32 = 10.0;
 
 /// What the disabled Print key says while no printer is connected: the picker lives in the
 /// top bar now, so the old footer's "press the pill" line no longer points anywhere.
@@ -165,65 +162,6 @@ pub(crate) fn error_banner(s: &App, reason: String) -> El {
             .child(fx::slot(fx::ELECTRIC, [1.0, 0.0, 0.0, fx::RED]).absolute(0.0, 0.0).w_full().h_full().radius(12.0).effect_bleed(14.0));
     }
     banner
-}
-
-/// The connection pill and the Print key as a plain footer row under the stage: pill on the left,
-/// key on the right. No absolute placement, no scaling with the case.
-pub(crate) fn print_footer(s: &App) -> El {
-    let label = if s.printing.is_busy() { "Printing." } else { "Print" };
-    let caret_label = if s.printers_open { "Close the printers" } else { "Open the printers" };
-    let mut out = col().w_full().gap(8.0);
-    // Nothing to print with: say why the key is greyed out, and where the fix lives, on one dim
-    // line above the row — the picker sits far away at the top right.
-    if matches!(s.link, Link::Offline) {
-        out = out.child(text(voice::no_printer().to_string()).font(type_::LABEL).color(dim()).wrap());
-    }
-    out = out.child(
-        row()
-            .key("stage-footer")
-            .w_full()
-            .gap(CONTROLS_GAP)
-            .center_y()
-            .child(
-                row()
-                    .gap(0.0)
-                    .radius(999.0)
-                    .fill(panel())
-                    .border(1.0, Color::WHITE.alpha(0.08))
-                    .child(status_pill(s, true))
-                    .child(
-                        row()
-                            .size(FOLD_W, FOLD_H)
-                            .center()
-                            .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(dim()).rotate(if s.printers_open { std::f32::consts::PI } else { 0.0 }).a11y_hidden())
-                            .child(hit_area(
-                                if s.printers_open { "printer-fold-shut".to_string() } else { "printer-fold-open".to_string() },
-                                caret_label.to_string(), Some(caret_label.to_string()),
-                                FOLD_W, FOLD_H, (HIT, HIT),
-                                |s: &mut App| s.toggle_printers(),
-                            )),
-                    ),
-            )
-            .child(row().grow(1.0))
-            .child(hero_button(s, label.to_string(), false)),
-    );
-    if s.printers_open {
-        out = out.child(printers_panel(s));
-    }
-    out
-}
-
-/// The machine's controls on a label stage: the connection pill and then the Print key, upright
-/// and in the flow under the turned case, where nothing turns them.
-pub(crate) fn label_controls(s: &App) -> El {
-    let label = if s.printing.is_busy() { "Printing…" } else { "Print" };
-    row()
-        .key("stage-controls")
-        .h(PRINT_H)
-        .gap(CONTROLS_GAP)
-        .center_y()
-        .child(status_pill(s, false))
-        .child(hero_button(s, label.to_string(), false))
 }
 
 /// Size of the printer picture (`assets/printer.svg`) and where its parts sit in it. The live parts
