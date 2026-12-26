@@ -1,5 +1,12 @@
 use super::*;
 
+use rune::tok::type_;
+use rune::Color;
+use crate::app::{App, Link, Mode, Popover, RightSection};
+use crate::protocol;
+use crate::render::{self, EcLevel, Family, FontChoice, FrameId};
+use crate::style::{self, amber, coral, ink, on_accent, red};
+
 #[test]
 fn a_second_dialog_request_is_not_an_error_worth_a_banner() {
     // Rune's own wording for a request made while a dialog is showing.
@@ -1653,6 +1660,14 @@ fn cards_and_card_like_surfaces_use_the_twelve_point_radius() {
     let views = [
         ("ui/mod.rs", include_str!("mod.rs")),
         ("ui/write.rs", include_str!("write.rs")),
+        ("ui/common.rs", include_str!("common.rs")),
+        ("ui/top_bar.rs", include_str!("top_bar.rs")),
+        ("ui/library.rs", include_str!("library.rs")),
+        ("ui/toolbar.rs", include_str!("toolbar.rs")),
+        ("ui/stage.rs", include_str!("stage.rs")),
+        ("ui/popovers.rs", include_str!("popovers.rs")),
+        ("ui/codes.rs", include_str!("codes.rs")),
+        ("ui/terminal.rs", include_str!("terminal.rs")),
     ];
     for (name, src) in views {
         let production = src.split("mod tests {").next().unwrap();
@@ -1663,7 +1678,7 @@ fn cards_and_card_like_surfaces_use_the_twelve_point_radius() {
 #[test]
 fn captions_use_the_label_face() {
     // The font token is not in `ElementInfo`, so read the function itself...
-    let src = include_str!("mod.rs");
+    let src = include_str!("common.rs");
     let start = src.find("fn caption(").expect("caption() exists");
     let body = &src[start..start + src[start..].find("\n}").expect("caption() ends")];
     assert!(body.contains("type_::LABEL"), "a caption uses the label face");
@@ -1702,6 +1717,14 @@ fn no_hex_literals_are_left_in_the_views() {
     for (name, src) in [
         ("ui/mod.rs", include_str!("mod.rs")),
         ("ui/write.rs", include_str!("write.rs")),
+        ("ui/common.rs", include_str!("common.rs")),
+        ("ui/top_bar.rs", include_str!("top_bar.rs")),
+        ("ui/library.rs", include_str!("library.rs")),
+        ("ui/toolbar.rs", include_str!("toolbar.rs")),
+        ("ui/stage.rs", include_str!("stage.rs")),
+        ("ui/popovers.rs", include_str!("popovers.rs")),
+        ("ui/codes.rs", include_str!("codes.rs")),
+        ("ui/terminal.rs", include_str!("terminal.rs")),
     ] {
         let production = src.split("mod tests {").next().unwrap();
         assert!(!production.contains(&needle), "{name}: a colour is still hard-coded in a view");
@@ -1726,7 +1749,7 @@ fn the_selected_palette_chip_has_one_accent() {
     assert_eq!(selected.a, 0.0, "the worn palette's dot is gone: the border is the one marker");
     let other = dot_fill("palette-dot-night");
     assert!(other.a > 0.0, "an unworn chip still previews its accent");
-    let src = include_str!("mod.rs");
+    let src = include_str!("popovers.rs");
     let start = src.find("fn palette_chips(").expect("palette_chips() exists");
     let body = &src[start..start + src[start..].find("\n}").expect("palette_chips() ends")];
     assert!(body.contains(".border(if on { 2.0 }"), "the indicator we kept is the border");
@@ -2165,4 +2188,61 @@ fn the_frame_pills_stay_inside_the_settings_card() {
                 "{width}: {key} {:?} leaves the [{inner_l:.1}, {inner_r:.1}] card", r);
         }
     }
+}
+
+#[test]
+fn atelier_hooks_start_closed_and_empty() {
+    let app = App::default();
+    assert_eq!(app.active_popover, None, "no popover is open at startup");
+    assert!(app.theme_search.is_empty(), "the theme search starts empty");
+    assert!(app.collapsed_families.is_empty(), "no family is folded at startup");
+}
+
+#[test]
+fn toggle_popover_opens_replaces_closes_and_touches() {
+    let mut app = App::default();
+    app.dirty = false;
+    app.toggle_popover(Popover::Printers);
+    assert_eq!(app.active_popover, Some(Popover::Printers));
+    assert!(app.dirty, "opening a popover asks for a redraw");
+    app.dirty = false;
+    app.toggle_popover(Popover::Fonts);
+    assert_eq!(app.active_popover, Some(Popover::Fonts), "another popover replaces the open one");
+    assert!(app.dirty);
+    app.dirty = false;
+    app.toggle_popover(Popover::Fonts);
+    assert_eq!(app.active_popover, None, "the open popover closes on a second press");
+    assert!(app.dirty, "closing a popover asks for a redraw");
+}
+
+#[test]
+fn close_popover_clears_any_popover_and_touches() {
+    let mut app = App::default();
+    app.toggle_popover(Popover::App);
+    app.dirty = false;
+    app.close_popover();
+    assert_eq!(app.active_popover, None);
+    assert!(app.dirty, "closing asks for a redraw");
+    app.dirty = false;
+    app.close_popover();
+    assert_eq!(app.active_popover, None);
+    assert!(app.dirty, "closing an already closed popover still touches");
+}
+
+#[test]
+fn toggle_family_collapse_folds_unfolds_and_touches() {
+    let mut app = App::default();
+    app.dirty = false;
+    app.toggle_family_collapse(Family::Shop);
+    assert!(app.collapsed_families.contains(&Family::Shop));
+    assert_eq!(app.collapsed_families.len(), 1);
+    assert!(app.dirty, "folding a family asks for a redraw");
+    app.toggle_family_collapse(Family::Retro);
+    assert_eq!(app.collapsed_families.len(), 2);
+    assert!(app.collapsed_families.contains(&Family::Retro));
+    app.dirty = false;
+    app.toggle_family_collapse(Family::Shop);
+    assert!(!app.collapsed_families.contains(&Family::Shop));
+    assert!(app.collapsed_families.contains(&Family::Retro), "the other family stays folded");
+    assert!(app.dirty, "unfolding a family asks for a redraw");
 }

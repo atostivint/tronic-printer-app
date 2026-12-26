@@ -1,6 +1,6 @@
 //! Application state and what happens to it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use crate::gallery::{self, Gallery};
 use crate::ipc::IpcMsg;
 use crate::jobs::{clamp_copies, MAX_CM};
 use crate::protocol::{self, Bitmap, Density};
-use crate::render::{self, Align, CodeOpts, FontChoice, FrameId, PictureOpts, Source, TextOpts, Theme};
+use crate::render::{self, Align, CodeOpts, Family, FontChoice, FrameId, PictureOpts, Source, TextOpts, Theme};
 use crate::settings;
 use crate::term::{self, Term};
 use crate::update::Update;
@@ -107,6 +107,34 @@ pub enum RightSection {
     Theme,
     Print,
     App,
+}
+
+/// Which Atelier popover is open, if any. One at a time: opening another replaces it.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popover {
+    Printers,
+    App,
+    Fonts,
+    Frames,
+    Pictograms,
+    Presets,
+    PrintOpts,
+}
+
+// `Family` (src/render/theme.rs) does not derive `Ord`, but the Atelier gallery keeps its folded
+// families in a `BTreeSet<Family>`. The type is local to this crate, so the order lives here
+// rather than widening the theme model's derives in this lot. Declaration order is the order.
+impl PartialOrd for Family {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Family {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (*self as u8).cmp(&(*other as u8))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -356,6 +384,15 @@ pub struct App {
     /// How many rows were cut off the top of the preview (0 when nothing was cropped). Region
     /// coordinates are already shifted by this amount.
     pub preview_crop: usize,
+    /// Atelier: which popover is open above the strip, if any.
+    #[allow(dead_code)]
+    pub active_popover: Option<Popover>,
+    /// Atelier: what is typed in the gallery's theme search box.
+    #[allow(dead_code)]
+    pub theme_search: String,
+    /// Atelier: theme families the gallery has folded shut.
+    #[allow(dead_code)]
+    pub collapsed_families: BTreeSet<Family>,
 }
 
 impl Default for App {
@@ -470,6 +507,9 @@ impl Default for App {
             preview: None,
             preview_cropped: false,
             preview_crop: 0,
+            active_popover: None,
+            theme_search: String::new(),
+            collapsed_families: BTreeSet::new(),
         }
     }
 }
@@ -585,6 +625,29 @@ impl App {
         self.right_open = if self.right_open == Some(section) { None } else { Some(section) };
         self.touch();
     }
+    /// Open the popover `p`, or close it when it is already the open one; ask for the redraw.
+    #[allow(dead_code)]
+    pub fn toggle_popover(&mut self, p: Popover) {
+        self.active_popover = if self.active_popover == Some(p) { None } else { Some(p) };
+        self.touch();
+    }
+
+    /// Close whichever popover is open (if any), and ask for the redraw.
+    #[allow(dead_code)]
+    pub fn close_popover(&mut self) {
+        self.active_popover = None;
+        self.touch();
+    }
+
+    /// Fold or unfold one theme family in the gallery's list, and ask for the redraw.
+    #[allow(dead_code)]
+    pub fn toggle_family_collapse(&mut self, f: Family) {
+        if !self.collapsed_families.remove(&f) {
+            self.collapsed_families.insert(f);
+        }
+        self.touch();
+    }
+
     /// Put the drawer away (Escape, and the "×" in its header), and ask for the redraw.
     pub fn close_drawer(&mut self) {
         self.drawer_open = false;
