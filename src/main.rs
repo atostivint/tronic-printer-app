@@ -412,6 +412,33 @@ fn scene_icon(s: &mut App) {
     s.refresh();
 }
 
+/// The Fonts popover, as the toolbar's Font trigger opens it on a Plain sheet (the trigger
+/// itself only exists there). `set_theme` swaps in the new theme's own body, so the scene's
+/// text goes back on after it, and `refresh` composes it for the single headless frame.
+fn scene_fonts(s: &mut App) {
+    scene_online(s);
+    s.set_theme(render::Theme::Plain);
+    s.text = rune::TextEdit::new("Hello from Windows!\nGroceries:\n- bread\n- coffee");
+    s.active_popover = Some(Popover::Fonts);
+    s.refresh();
+}
+
+/// The Frames popover over a Receipt: the Frame trigger is hidden on Plain, where a frame has
+/// nothing to draw around, so the scene needs a themed ticket for its list to mean anything.
+fn scene_frames(s: &mut App) {
+    scene_online(s);
+    s.set_theme(render::Theme::Receipt);
+    s.active_popover = Some(Popover::Frames);
+    s.refresh();
+}
+
+/// The Presets popover in Text mode: the name box and Save, over whatever ticket is on stage.
+fn scene_presets(s: &mut App) {
+    scene_online(s);
+    s.active_popover = Some(Popover::Presets);
+    s.refresh();
+}
+
 fn scene_theme(s: &mut App) {
     scene_online(s);
     s.text = rune::TextEdit::new("");
@@ -572,6 +599,17 @@ fn scene_print(s: &mut App) {
     s.active_popover = Some(Popover::PrintOpts);
 }
 
+/// The same popover on a pocket printer, where Copies and Space after actually exist (the
+/// label scene above hides both). The pick is spelled out — preferred name and Pocket kind —
+/// so `on_a_label_printer` answers false through the same check the print path uses.
+fn scene_print_pocket(s: &mut App) {
+    scene_online(s);
+    s.preferred = Some("Mini Pocket Printer_BLE".into());
+    s.preferred_kind = Some(crate::protocol::Kind::Pocket);
+    s.active_popover = Some(Popover::PrintOpts);
+    s.refresh();
+}
+
 /// An image preview on the label printer (Mode Image, link label): photos print, text does not.
 fn scene_label_image(s: &mut App) {
     scene_image(s);
@@ -639,29 +677,80 @@ fn scene_error(s: &mut App) {
     s.error = Some("Printer not found. Switch it on, close the phone app, turn the phone's Bluetooth off and keep the printer close to the PC.".into());
 }
 
-/// A folder of made-up pictures, so the gallery can be photographed without anyone's memes.
-fn scene_gallery(s: &mut App) {
+/// Serializes the gallery scenes' setup: both write the same temp folder, and the two gallery
+/// tests run on parallel threads — one must not read a picture the other is rewriting.
+static SCENE_GALLERY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// One made-up scene picture at `path`, so the gallery scenes can be photographed without
+/// anyone's memes. The hue turns with `i`, so neighbours stay tellable apart.
+fn save_scene_meme(path: &std::path::Path, i: u32) {
     use image::{Rgba, RgbaImage};
+    let img = RgbaImage::from_fn(160, 160, |x, y| {
+        let (fx, fy) = (x as f32 / 160.0, y as f32 / 160.0);
+        let hue = (i as f32 * 0.11 + fx * 0.3) % 1.0;
+        let ring = (((fx - 0.5).powi(2) + (fy - 0.5).powi(2)).sqrt() * (6.0 + i as f32)).sin() * 0.5 + 0.5;
+        let v = (0.25 + 0.75 * ring) * (0.6 + 0.4 * fy);
+        Rgba([(255.0 * v * (0.5 + 0.5 * hue)) as u8, (255.0 * v * (1.0 - hue)) as u8, (255.0 * v * (0.3 + 0.7 * fx)) as u8, 255])
+    });
+    let _ = img.save(path);
+}
+
+/// The scene gallery's root folder in the temp dir, (re)filled with ten made-up pictures.
+/// Recreated from scratch each time: a snap must show this scene's pictures, never leftovers
+/// an earlier run dropped in the shared temp folder.
+fn scene_gallery_dir() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join("tronic-scene-gallery");
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     for i in 0..10u32 {
-        let img = RgbaImage::from_fn(160, 160, |x, y| {
-            let (fx, fy) = (x as f32 / 160.0, y as f32 / 160.0);
-            let hue = (i as f32 * 0.11 + fx * 0.3) % 1.0;
-            let ring = (((fx - 0.5).powi(2) + (fy - 0.5).powi(2)).sqrt() * (6.0 + i as f32)).sin() * 0.5 + 0.5;
-            let v = (0.25 + 0.75 * ring) * (0.6 + 0.4 * fy);
-            Rgba([(255.0 * v * (0.5 + 0.5 * hue)) as u8, (255.0 * v * (1.0 - hue)) as u8, (255.0 * v * (0.3 + 0.7 * fx)) as u8, 255])
-        });
-        let _ = img.save(dir.join(format!("meme-{i:02}.png")));
+        save_scene_meme(&dir.join(format!("meme-{i:02}.png")), i);
     }
+    dir
+}
+
+/// The gallery with a picture picked, as a thumbnail click leaves it: the picked picture on
+/// the paper, the drawer open, effects on. Two traps made the old setup photograph blank —
+/// setting `gallery.selected` alone never loads `source` (the paper then holds the blank
+/// sheet an empty Image tab shows), and `switch_mode` stamps the ghost's typewriter at the
+/// snapshot's clock 0, so with effects on its bubble had typed out nothing. Picking through
+/// `pick_from_gallery` — the click's own path — loads the source and sets the mode without
+/// that stamp, so the first line sits there whole; `refresh` then composes the picture for
+/// the single headless frame, whose poll may skip the dirty rebuild.
+fn scene_gallery(s: &mut App) {
+    let _guard = SCENE_GALLERY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scene_gallery_dir();
     scene_online(s);
-    s.switch_mode(app::Mode::Image);
     s.drawer_open = true;
     s.gallery.set_dir(dir.clone());
     s.gallery.auto = true;
-    s.gallery.selected = Some(dir.join("meme-03.png"));
+    s.pick_from_gallery(dir.join("meme-03.png"));
     s.gallery.favorites = vec![dir.join("meme-07.png"), dir.join("meme-02.png")];
     s.fx_on = true;
+    s.refresh();
+}
+
+/// Inside the gallery's `holidays` sub-folder: breadcrumb and Back button over that folder's
+/// own pictures, one of them picked onto the paper. The folder is entered here but deliberately
+/// not walked: `set_dir` forces the poll's first rescan, and that walk finding `changed` is
+/// what makes the thumbnails (`tick_gallery`). Walking it here instead made the poll see no
+/// change and skip them, leaving blank tiles on the single headless frame.
+fn scene_gallery_subdir(s: &mut App) {
+    let _guard = SCENE_GALLERY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scene_gallery_dir();
+    let sub = dir.join("holidays");
+    let _ = std::fs::create_dir_all(&sub);
+    for i in 0..4u32 {
+        save_scene_meme(&sub.join(format!("meme-{:02}.png", 20 + i)), 20 + i);
+    }
+    scene_online(s);
+    s.drawer_open = true;
+    s.gallery.set_dir(dir.clone());
+    s.gallery.auto = true;
+    s.gallery.favorites = vec![sub.join("meme-23.png")];
+    s.enter_gallery_folder(std::path::PathBuf::from("holidays"));
+    s.pick_from_gallery(sub.join("meme-21.png"));
+    s.fx_on = true;
+    s.refresh();
 }
 
 fn scene_qr(s: &mut App) {
@@ -677,6 +766,16 @@ fn scene_image(s: &mut App) {
     });
     s.switch_mode(app::Mode::Image);
     s.source = Some(render::Source::from_image("gradient.png", DynamicImage::ImageRgba8(gradient)));
+}
+
+/// The Image "More" popover over the gradient picture, with the 30×14 label crop already on
+/// so its Crop X/Y sliders are on screen, not just the switch that turns the crop on. The
+/// popover is set after `scene_image` because `switch_mode` closes whatever popover is open.
+fn scene_image_more(s: &mut App) {
+    scene_image(s);
+    s.pic_opts.crop = Some(render::Crop::centered(30.0 / 14.0));
+    s.active_popover = Some(Popover::ImageMore);
+    s.refresh();
 }
 
 fn scene_terminal(s: &mut App) {
@@ -702,7 +801,7 @@ fn main() {
         chrome::dress_when_ready(TITLE);
     }
     let spec = AppSpec::<App> {
-        scenes: &[("text", scene_text), ("app-settings", scene_app_settings), ("icon", scene_icon), ("online", scene_online), ("label-online", scene_label_online), ("label-opened", scene_label_opened), ("label-image", scene_label_image), ("printers", scene_printers), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("connecting", scene_connecting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
+        scenes: &[("text", scene_text), ("app-settings", scene_app_settings), ("icon", scene_icon), ("fonts", scene_fonts), ("frames", scene_frames), ("presets", scene_presets), ("online", scene_online), ("label-online", scene_label_online), ("label-opened", scene_label_opened), ("label-image", scene_label_image), ("printers", scene_printers), ("print", scene_print), ("print-pocket", scene_print_pocket), ("gallery", scene_gallery), ("gallery-subdir", scene_gallery_subdir), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("connecting", scene_connecting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("image-more", scene_image_more), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
         min_size: Some((1140.0, 640.0)),
         setup: Some(setup),
         poll: Some(poll),
@@ -717,8 +816,11 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{profile_line, scene_label_online, tick_commits, tray_status};
-    use crate::app::{App, Link};
+    use super::{
+        profile_line, scene_fonts, scene_frames, scene_gallery, scene_gallery_subdir, scene_image_more, scene_label_online,
+        scene_presets, scene_print_pocket, tick_commits, tray_status,
+    };
+    use crate::app::{App, Link, Mode, Popover};
 
     #[test]
     fn the_profiler_writes_one_line_of_whole_milliseconds() {
@@ -775,5 +877,90 @@ mod tests {
         assert!(!tick_commits(true, tick));
         assert!(!tick_commits(false, None));
         assert!(!tick_commits(true, None));
+    }
+
+    /// The Atelier popover snapshots: each scene must leave exactly the state its toolbar
+    /// trigger leaves — mode, theme or printer kind, and the popover open — with a composed
+    /// ticket behind it, since a single headless frame rebuilds nothing on its own. Fonts
+    /// only exists on Plain, Frames is hidden there, and PrintOpts shows Copies and Space
+    /// after only off a label printer, so those pairings are the point of the scenes.
+    #[test]
+    fn the_popover_scenes_open_their_popover_on_the_state_that_shows_it() {
+        let mut s = App::default();
+        scene_fonts(&mut s);
+        assert_eq!(s.mode, Mode::Text);
+        assert_eq!(s.theme, crate::render::Theme::Plain, "the Font trigger only exists on Plain");
+        assert_eq!(s.active_popover, Some(Popover::Fonts));
+        assert!(s.composed.is_ok(), "the Plain sheet behind Fonts is composed: {:?}", s.composed.err());
+
+        let mut s = App::default();
+        scene_frames(&mut s);
+        assert_eq!(s.mode, Mode::Text);
+        assert_ne!(s.theme, crate::render::Theme::Plain, "the Frame trigger is hidden on Plain");
+        assert_eq!(s.active_popover, Some(Popover::Frames));
+        assert!(s.composed.is_ok(), "the themed ticket behind Frames is composed: {:?}", s.composed.err());
+
+        let mut s = App::default();
+        scene_presets(&mut s);
+        assert_eq!(s.mode, Mode::Text);
+        assert_eq!(s.active_popover, Some(Popover::Presets));
+        assert!(s.composed.is_ok(), "the ticket behind Presets is composed: {:?}", s.composed.err());
+
+        let mut s = App::default();
+        scene_image_more(&mut s);
+        assert_eq!(s.mode, Mode::Image);
+        assert_eq!(s.active_popover, Some(Popover::ImageMore));
+        assert!(s.source.is_some(), "the picture the More popover dresses is there");
+        assert!(s.pic_opts.crop.is_some(), "the crop is on, so the Crop X/Y sliders show");
+        assert!(s.composed.is_ok(), "the picture behind More is composed: {:?}", s.composed.err());
+
+        let mut s = App::default();
+        scene_print_pocket(&mut s);
+        assert_eq!(s.active_popover, Some(Popover::PrintOpts));
+        assert_eq!(s.preferred_kind, Some(crate::protocol::Kind::Pocket));
+        assert!(!s.on_a_label_printer(), "Copies and Space after only show off a label printer");
+        assert!(s.composed.is_ok(), "the ticket behind PrintOpts is composed: {:?}", s.composed.err());
+    }
+
+    /// The gallery snapshot regression: picking a thumbnail must put its picture on the paper
+    /// and leave the ghost's bubble whole on the first frame. `selected` alone loaded no
+    /// source (a blank sheet), and `switch_mode` started the typewriter at clock 0 (an empty
+    /// bubble with effects on); the scene now picks like a click does. The sub-folder scene
+    /// must additionally stand inside `holidays`, picture picked there too.
+    #[test]
+    fn the_gallery_scenes_pick_a_picture_and_leave_the_ghost_whole() {
+        let mut s = App::default();
+        scene_gallery(&mut s);
+        assert_eq!(s.mode, Mode::Image);
+        assert!(s.drawer_open);
+        assert!(s.source.is_some(), "the picked picture is loaded as the source, not only selected");
+        assert_eq!(
+            s.gallery.selected.as_deref().and_then(|p| p.file_name()),
+            Some(std::ffi::OsStr::new("meme-03.png")),
+            "meme-03 is the picked one: {:?}",
+            s.gallery.selected
+        );
+        assert!(s.composed.is_ok(), "the picked picture is composed on the paper: {:?}", s.composed.err());
+        let (shown, typing) = s.ghost_line_shown();
+        assert_eq!(shown, s.ghost_line(), "the bubble shows its full line on the single frame");
+        assert!(!typing, "and is not mid-typewriter at clock 0");
+
+        let mut s = App::default();
+        scene_gallery_subdir(&mut s);
+        assert_eq!(s.mode, Mode::Image);
+        assert!(s.drawer_open);
+        assert_eq!(
+            s.gallery.view_folder.as_deref(),
+            Some(std::path::Path::new("holidays")),
+            "the view stands inside the sub-folder, breadcrumb and Back with it"
+        );
+        assert!(s.source.is_some(), "a sub-folder picture is picked onto the paper");
+        assert!(
+            s.gallery.selected.as_ref().is_some_and(|p| p.parent().is_some_and(|parent| parent.ends_with("holidays"))),
+            "the pick comes from holidays itself: {:?}",
+            s.gallery.selected
+        );
+        assert!(s.composed.is_ok(), "the sub-folder picture is composed: {:?}", s.composed.err());
+        assert_eq!(s.ghost_line_shown().0, s.ghost_line(), "its bubble is whole too");
     }
 }
