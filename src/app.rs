@@ -316,8 +316,6 @@ pub struct App {
     pub drawer_open: bool,
     /// The printers panel folded under the scene (footer), closed by default.
     pub printers_open: bool,
-    /// The image settings "More" fold, closed by default.
-    pub image_more_open: bool,
     /// Which section of the right drawer is open, if any (one at a time).
     pub right_open: Option<RightSection>,    /// Which of the drawer's three spaces it shows while open. The selector at the drawer's top
     /// changes it; the content below follows this and never the mode alone.
@@ -518,7 +516,6 @@ impl Default for App {
             mode: Mode::Text,
             drawer_open: false,
             printers_open: false,
-            image_more_open: false,
             right_open: Some(RightSection::Theme),
             drawer_space: DrawerSpace::default(),
             density: 1,
@@ -785,12 +782,6 @@ impl App {
     /// Open or close the printers panel folded under the scene, and ask for the redraw.
     pub fn toggle_printers(&mut self) {
         self.printers_open = !self.printers_open;
-        self.touch();
-    }
-
-    /// Open or close the image settings "More" fold, and ask for the redraw.
-    pub fn toggle_image_more(&mut self) {
-        self.image_more_open = !self.image_more_open;
         self.touch();
     }
 

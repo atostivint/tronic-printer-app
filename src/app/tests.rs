@@ -2477,15 +2477,15 @@ and another one"));
     }
 
     #[test]
-    fn the_image_more_fold_is_closed_by_default_and_toggles() {
+    fn the_image_more_popover_is_closed_by_default_and_toggles() {
         let mut app = App::default();
-        assert!(!app.image_more_open, "image_more_open starts false");
-        app.toggle_image_more();
-        assert!(app.image_more_open, "toggle_image_more opens it");
-        assert!(app.dirty, "toggling image_more_open must mark the app dirty");
+        assert_eq!(app.active_popover, None, "no popover is open by default");
+        app.toggle_popover(Popover::ImageMore);
+        assert_eq!(app.active_popover, Some(Popover::ImageMore), "toggle_popover opens ImageMore");
+        assert!(app.dirty, "toggling ImageMore must mark the app dirty");
         app.dirty = false;
-        app.toggle_image_more();
-        assert!(!app.image_more_open, "toggle_image_more closes it");
+        app.toggle_popover(Popover::ImageMore);
+        assert_eq!(app.active_popover, None, "toggle_popover closes ImageMore");
         assert!(app.dirty, "closing it must mark the app dirty too");
     }
 
