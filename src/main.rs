@@ -219,6 +219,8 @@ fn setup(s: &mut App, waker: Waker) {
 
 /// The window gained or lost keyboard focus (Rune's `App::on_focus`, Perf 317d): losing it
 /// pauses the ambient effects at once, gaining it wakes them — see `App::set_window_focused`.
+/// That handler is the one focus entry point: it also syncs `App::window_active`, so the
+/// gallery tick stops walking its folder while the window is put away and rescans on return.
 fn on_focus(s: &mut App, focused: bool, _: &mut Tx) {
     s.set_window_focused(focused);
 }
