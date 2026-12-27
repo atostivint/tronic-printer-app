@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use image::{GenericImageView, ImageDecoder};
@@ -27,6 +28,15 @@ pub const SCAN_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 /// chain in Gallery::thumbs (audit #352 measured ~1.5 GB of that). 256x256 with mips is
 /// ~0.35 MB per thumbnail at worst, against tens of MB for a full-resolution picture.
 pub const THUMB_MAX_PX: u32 = 256;
+/// Background workers decoding gallery thumbnails. Two bound the transient full-size
+/// decode memory to about two pictures while still letting thumbnails pop in fast;
+/// the image decoders themselves are single-threaded per picture here.
+const THUMB_WORKERS: usize = 2;
+/// One unit of background thumbnail work: (folder generation, picture path).
+type ThumbJob = (u64, PathBuf);
+/// What a thumb worker sends back: the job tag plus thumbnail_rgba's answer (None on
+/// anything it cannot decode as a raster - the caller keeps its Rune fallback for those).
+type ThumbResult = (u64, PathBuf, Option<(u32, u32, Vec<u8>)>);
 
 /// Short weekday/month names for the seven day groups, full ones for the month groups. UTC, like
 /// `render::today()`; no date crate is needed for a dozen fixed names.
@@ -223,6 +233,20 @@ pub struct Gallery {
     pub dir: Option<PathBuf>,
     pub entries: Vec<Entry>,
     pub thumbs: HashMap<PathBuf, Image>,
+    /// Thumbnail decodes queued or running on the background thumb workers, so the tick
+    /// thread never decodes a picture itself (#398 follow-up: opening a gallery of 240
+    /// large pictures used to freeze the window for the sum of every decode). A path
+    /// stays here from queue_thumbnail until its result is drained; generation tags on
+    /// jobs and results let a folder change discard work queued before it.
+    thumb_pending: HashSet<PathBuf>,
+    /// Job sender for the thumb workers, spawned lazily on the first queued thumbnail.
+    /// Dropping it (Gallery drop, or every job sent) closes the job channel and the
+    /// detached workers exit after their current picture - no join, so no hang on drop.
+    thumb_jobs: Option<mpsc::Sender<ThumbJob>>,
+    /// Finished decodes waiting for the tick to drain them into thumbs.
+    thumb_rx: Option<mpsc::Receiver<ThumbResult>>,
+    /// Bumped by set_dir: jobs and results from an older folder are stale and dropped.
+    thumb_gen: u64,
     /// Print new pictures as they arrive.
     pub auto: bool,
     pub watch: Watch,
@@ -259,6 +283,10 @@ impl Default for Gallery {
             dir: None,
             entries: Vec::new(),
             thumbs: HashMap::new(),
+            thumb_pending: HashSet::new(),
+            thumb_jobs: None,
+            thumb_rx: None,
+            thumb_gen: 0,
             auto: false,
             watch: Watch::default(),
             last_scan: None,
@@ -461,6 +489,10 @@ impl Gallery {
         self.view_folder = None;
         self.entries.clear();
         self.thumbs.clear();
+        // Thumbnail work queued for the old folder is stale from here on: its results
+        // carry the old generation and drain_thumbs drops them.
+        self.thumb_gen = self.thumb_gen.wrapping_add(1);
+        self.thumb_pending.clear();
         self.queue.clear();
         self.watch.reset();
         self.last_scan = None;
@@ -471,6 +503,121 @@ impl Gallery {
         self.selected = None;
     }
 
+    /// Queue one missing thumbnail for background decoding. Returns at once: the decode
+    /// runs on a thumb worker, never on the caller's thread. True when the path is
+    /// already queued, already decoded, or now queued; false only when the workers
+    /// could not be spawned (the picture simply stays without a thumbnail and the next
+    /// call retries). Queuing the same path twice sends one job.
+    pub fn queue_thumbnail(&mut self, path: PathBuf) -> bool {
+        if self.thumbs.contains_key(&path) || self.thumb_pending.contains(&path) {
+            return true;
+        }
+        for _ in 0..2 {
+            if !self.ensure_thumb_workers() {
+                return false;
+            }
+            let generation = self.thumb_gen;
+            let sent = self.thumb_jobs.as_ref().expect("workers ensured above").send((generation, path.clone()));
+            if sent.is_ok() {
+                self.thumb_pending.insert(path);
+                return true;
+            }
+            // Every worker is gone (its result channel was dropped with a stale rx, say):
+            // dropping the senders closes the job channel so any straggler exits, then
+            // spawn a fresh pair and try once more.
+            self.thumb_jobs = None;
+            self.thumb_rx = None;
+        }
+        false
+    }
+
+    /// Whether a background decode is queued or running right now.
+    pub fn has_pending_thumbs(&self) -> bool {
+        !self.thumb_pending.is_empty()
+    }
+
+    /// Collect every finished thumbnail decode without blocking, oldest folder first
+    /// in arrival order. Results from a previous folder generation, and results for
+    /// pictures no longer shown, are dropped; dropped paths leave the pending set
+    /// either way once their generation is current. A disconnected worker channel
+    /// (workers exited) resets the endpoints so the next queue respawns them.
+    pub fn drain_thumbs(&mut self) -> Vec<(PathBuf, Option<(u32, u32, Vec<u8>)>)> {
+        let shown: HashSet<PathBuf> = self.shown().map(|e| e.path.clone()).collect();
+        let generation = self.thumb_gen;
+        let mut raw: Vec<ThumbResult> = Vec::new();
+        let mut disconnected = false;
+        {
+            let Some(rx) = self.thumb_rx.as_ref() else { return Vec::new() };
+            loop {
+                match rx.try_recv() {
+                    Ok(result) => raw.push(result),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if disconnected {
+            self.thumb_jobs = None;
+            self.thumb_rx = None;
+        }
+        raw.into_iter()
+            .filter_map(|(job_gen, path, thumb)| {
+                if job_gen == generation {
+                    self.thumb_pending.remove(&path);
+                    if shown.contains(&path) {
+                        return Some((path, thumb));
+                    }
+                }
+                None
+            })
+            .collect()
+    }
+
+    /// Spawn the thumb workers if they are not running. Each worker pulls one job at a
+    /// time (the shared receiver lock is held only while waiting for that job, never
+    /// across a decode), decodes it with thumbnail_rgba off the caller's thread, and
+    /// sends the small result back. Workers are detached: they exit when the job
+    /// channel closes (Gallery dropped its sender) or when sending a result fails,
+    /// so dropping a Gallery with work queued finishes its current picture at most
+    /// and never hangs.
+    fn ensure_thumb_workers(&mut self) -> bool {
+        if self.thumb_jobs.is_some() {
+            return true;
+        }
+        let (job_tx, job_rx) = mpsc::channel::<ThumbJob>();
+        let (res_tx, res_rx) = mpsc::channel::<ThumbResult>();
+        let jobs = Arc::new(Mutex::new(job_rx));
+        let mut spawned = 0;
+        for _ in 0..THUMB_WORKERS {
+            let jobs = Arc::clone(&jobs);
+            let res_tx = res_tx.clone();
+            let worker = std::thread::Builder::new().name("gallery-thumbs".to_string()).spawn(move || loop {
+                let job = {
+                    let rx = jobs.lock().unwrap_or_else(|e| e.into_inner());
+                    rx.recv()
+                };
+                let Ok((generation, path)) = job else { return };
+                let thumb = thumbnail_rgba(&path);
+                if res_tx.send((generation, path, thumb)).is_err() {
+                    return;
+                }
+            });
+            if worker.is_ok() {
+                spawned += 1;
+            }
+        }
+        // The template sender must go so the result channel closes when workers exit.
+        drop(res_tx);
+        if spawned == 0 {
+            return false;
+        }
+        self.thumb_jobs = Some(job_tx);
+        self.thumb_rx = Some(res_rx);
+        true
+    }
     /// Ask for the next `rescan` to walk the folder now, even inside `SCAN_EVERY`. Used when
     /// the gallery comes back on screen after a stretch where it was not looked at: what
     /// arrived meanwhile should show at once, not up to one interval late.
@@ -495,6 +642,9 @@ impl Gallery {
             self.entries = entries;
             let keep: HashSet<PathBuf> = self.shown().map(|e| e.path.clone()).collect();
             self.thumbs.retain(|p, _| keep.contains(p));
+            // Queued decodes for pictures no longer shown would be dropped at drain
+            // time anyway; forget them now so pending means work that can still land.
+            self.thumb_pending.retain(|p| keep.contains(p));
         }
         (changed, arrived)
     }
@@ -871,6 +1021,100 @@ mod tests {
         fs::write(&svg, b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
         assert!(thumbnail_rgba(&svg).is_none(), "SVG stays on the Rune rasterizer path");
         assert!(thumbnail_rgba(&dir.join("missing.jpg")).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_queued_thumbnail_decodes_in_the_background_and_drains_small() {
+        // Queueing must not decode on this thread: pending is marked synchronously,
+        // nothing is inserted, and the small RGBA only appears when drained.
+        let dir = temp_dir("thumb-bg");
+        write_solid_png(&dir.join("big.png"), 1024, 768, [200, 30, 30, 255]);
+        let mut g = Gallery::default();
+        g.entries = scan(&dir);
+        let path = g.entries[0].path.clone();
+        assert!(g.queue_thumbnail(path.clone()));
+        assert!(g.has_pending_thumbs(), "queued work is pending before any drain");
+        assert!(g.thumbs.is_empty(), "queueing inserts nothing on the calling thread");
+        assert!(g.queue_thumbnail(path.clone()), "re-queueing a pending path is a no-op");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.is_empty() && Instant::now() < deadline {
+            got.extend(g.drain_thumbs());
+            if got.is_empty() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert_eq!(got.len(), 1, "one queued path, one result");
+        assert_eq!(got[0].0, path);
+        let (w, h, rgba) = got[0].1.clone().expect("a plain PNG decodes");
+        assert_eq!((w, h), (256, 192));
+        assert_eq!(rgba.len(), w as usize * h as usize * 4);
+        assert!(!g.has_pending_thumbs(), "draining settles the pending set");
+        drop(g);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn results_from_a_previous_folder_are_discarded_after_set_dir() {
+        let dir_a = temp_dir("thumb-bg-old");
+        let dir_b = temp_dir("thumb-bg-new");
+        write_solid_png(&dir_a.join("old.png"), 1024, 768, [200, 30, 30, 255]);
+        let mut g = Gallery::default();
+        g.entries = scan(&dir_a);
+        let path_a = g.entries[0].path.clone();
+        assert!(g.queue_thumbnail(path_a.clone()));
+
+        g.set_dir(dir_b.clone());
+        assert_eq!(g.thumb_gen, 1, "the folder change bumps the generation");
+        assert!(!g.has_pending_thumbs(), "old pending work is forgotten at once");
+
+        // The same workers keep serving the new folder, and the stale result (whenever
+        // it lands) never comes out of a drain.
+        write_solid_png(&dir_b.join("new.png"), 800, 600, [30, 200, 30, 255]);
+        g.entries = scan(&dir_b);
+        let path_b = g.entries[0].path.clone();
+        assert!(g.queue_thumbnail(path_b.clone()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut got = Vec::new();
+        while !got.iter().any(|(p, _)| p == &path_b) && Instant::now() < deadline {
+            for result in g.drain_thumbs() {
+                assert_ne!(result.0, path_a, "a stale pre-set_dir result leaked through");
+                got.push(result);
+            }
+            if !got.iter().any(|(p, _)| p == &path_b) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert_eq!(got.len(), 1, "only the current folder's thumbnail lands");
+        assert_eq!(got[0].0, path_b);
+        let (w, h, rgba) = got[0].1.clone().expect("a plain PNG decodes");
+        assert_eq!((w, h), (256, 192));
+        assert_eq!(rgba.len(), w as usize * h as usize * 4);
+        drop(g);
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn dropping_the_gallery_with_queued_thumbnails_does_not_hang() {
+        // Workers are detached and exit on the closed job channel, so dropping a
+        // Gallery mid-batch is prompt - at most a current decode finishes, off-thread.
+        let dir = temp_dir("thumb-bg-drop");
+        for name in ["a.png", "b.png", "c.png", "d.png"] {
+            write_solid_png(&dir.join(name), 1024, 768, [90, 90, 200, 255]);
+        }
+        let mut g = Gallery::default();
+        g.entries = scan(&dir);
+        assert_eq!(g.entries.len(), 4);
+        for entry in g.entries.clone() {
+            assert!(g.queue_thumbnail(entry.path));
+        }
+        assert!(g.has_pending_thumbs());
+        let started = Instant::now();
+        drop(g);
+        assert!(started.elapsed() < Duration::from_secs(5), "drop waited on thumbnail workers");
         let _ = fs::remove_dir_all(&dir);
     }
 }
