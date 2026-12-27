@@ -1,4 +1,6 @@
-//! The gallery column: the themes panel, its tiles, the mode rail and the image gallery section.
+//! The Atelier library drawer: the theme and picture tiles, the picture-folder gallery, and the
+//! per-mode library panels (Text: live search, Favourites and collapsible family groups; Image:
+//! the gallery; Codes and Terminal: their side panels, delegated to their own modules).
 
 use rune::tok::type_;
 use rune::{Color, Drag, El, FileDialogOptions, Key, KeyEvent, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
@@ -741,6 +743,59 @@ mod tests {
             .unwrap_or_else(|| panic!("no element keyed {key}"))
     }
 
+    /// Pins the process-global palette for the whole test, under the settings lock the other
+    /// palette-pinning tests use (`ui/tests.rs`): `style::pal()` is global, so a parallel test
+    /// swapping palettes mid-render races every element and accessibility read below.
+    struct PaletteGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        old: crate::style::PaletteId,
+    }
+
+    impl PaletteGuard {
+        fn new() -> Self {
+            let lock = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let old = crate::style::palette_id();
+            crate::style::set_palette(crate::style::PaletteId::Discount);
+            Self { _lock: lock, old }
+        }
+    }
+
+    impl Drop for PaletteGuard {
+        fn drop(&mut self) {
+            crate::style::set_palette(self.old);
+        }
+    }
+
+    /// The accessibility node keyed `key`, searched over the whole dump.
+    fn a11y_node<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"].as_array()?.iter().find_map(|c| a11y_node(c, key))
+    }
+
+    /// The first `placeholder` in `v`'s subtree: the native TextInput carries it on its inner
+    /// `input` node, so it is read off the `theme-search` subtree, not the whole dump (where a
+    /// substring match can hit a node that is still entering, exiting or gone).
+    fn subtree_placeholder(v: &serde_json::Value) -> Option<String> {
+        if let Some(p) = v["placeholder"].as_str() {
+            return Some(p.to_owned());
+        }
+        v["children"].as_array()?.iter().find_map(subtree_placeholder)
+    }
+
+    fn search_placeholder(rt: &rune::Runtime<App>) -> Option<String> {
+        let tree = rt.accessibility_json();
+        subtree_placeholder(a11y_node(&tree, "theme-search")?)
+    }
+
+    /// The placeholder the field should show *now*: the theme count comes from the process-global
+    /// custom-theme registry, which a parallel `reload_themes` can change, so it is recomputed at
+    /// assert time instead of being snapshotted before the scene is even built.
+    fn expected_placeholder() -> String {
+        format!("Search {} themes…", render::themes_for(render::Target::Pocket).len())
+    }
+
     #[test]
     fn atelier_library_header_titles_and_collapse_button_toggle_drawer() {
         let modes = [
@@ -811,35 +866,49 @@ mod tests {
 
     #[test]
     fn theme_search_clear_button_clears_the_query_and_restores_all_themes() {
-        let count = render::themes_for(render::Target::Pocket).len();
-        let placeholder = format!("Search {count} themes…");
+        let _palette = PaletteGuard::new();
         // A native TextInput paints its placeholder from the field's InputSpec, not from a
         // text element: `ElementInfo.text` is the editor's (empty) content, so `has_text`
-        // can never see it. Rune exposes the placeholder in the accessibility dump instead
-        // ("Tests assert on it"), carrying the exact interpolated string.
-        let shows_placeholder = |rt: &rune::Runtime<App>| rt.accessibility_json().to_string().contains(&placeholder);
-        let rt = scene(|s| {
+        // can never see it. Rune exposes the placeholder on the field's accessibility node
+        // instead ("Tests assert on it"), carrying the exact interpolated string — read it
+        // off the `theme-search` node, and only after the scene has settled: the a11y walk
+        // drops exiting nodes and nodes whose entrance opacity is still ~0, so a read right
+        // after `scene`'s 4 frames races the entrance. The expected count is likewise
+        // recomputed at assert time (see `expected_placeholder`).
+        let mut rt = scene(|s| {
             s.mode = Mode::Text;
         });
-        assert!(shows_placeholder(&rt), "placeholder {placeholder:?} missing from the search field");
+        settle(&mut rt);
+        assert_eq!(
+            search_placeholder(&rt).as_deref(),
+            Some(expected_placeholder().as_str()),
+            "the search field does not show its placeholder"
+        );
         let mut rt = scene(|s| {
             s.mode = Mode::Text;
             s.theme_search = rune::TextEdit::new("receipt");
         });
+        settle(&mut rt);
         let clear = element_with(&rt, "theme-search-clear");
         assert!(clear.rect[2] >= 36.0 && clear.rect[3] >= 36.0, "clear button hit area {:?}", clear.rect);
         click_key(&mut rt, "theme-search-clear");
         assert!(rt.state.theme_search_text().is_empty(), "the clear cross did not empty theme_search");
         assert!(!has_key(&rt, "theme-search-clear"), "the clear cross stayed after clearing the search");
-        assert!(shows_placeholder(&rt), "clearing did not bring the placeholder back");
+        assert_eq!(
+            search_placeholder(&rt).as_deref(),
+            Some(expected_placeholder().as_str()),
+            "clearing did not bring the placeholder back"
+        );
         assert!(has_key(&rt, "theme-receipt") && has_key(&rt, "theme-wanted"), "clearing did not restore all themes");
     }
 
     #[test]
     fn typing_in_the_native_search_box_filters_and_escape_clears_then_closes_the_drawer() {
+        let _palette = PaletteGuard::new();
         let mut rt = scene(|s| {
             s.mode = Mode::Text;
         });
+        settle(&mut rt);
         // The native TextInput takes the focus on press, like the preset name field.
         click_key(&mut rt, "theme-search");
         settle(&mut rt);
