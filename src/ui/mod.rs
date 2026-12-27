@@ -40,9 +40,9 @@ fn escape_closes_popover(s: &mut App, e: &rune::KeyEvent, _: &mut Tx) -> bool {
     false
 }
 
-/// The active popover in its click-outside backdrop, or nothing when none is open. The toolbar
-/// popovers already carry their own scrim shell; wrapping them in the same backdrop keeps one
-/// layer above the scene for every kind.
+/// The active popover in its click-outside backdrop, or nothing when none is open. Toolbar
+/// popovers return their anchored panel alone, so this one backdrop is the single scrim above
+/// the scene for every kind.
 fn active_popover_layer(s: &App) -> Option<El> {
     let panel = match s.active_popover? {
         Popover::Printers => printers_popover(s),
