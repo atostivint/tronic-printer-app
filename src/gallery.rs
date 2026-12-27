@@ -576,6 +576,31 @@ impl Gallery {
             .collect()
     }
 
+    /// Drop every retained thumbnail and forget all queued or running decode work, so a
+    /// gallery that is no longer on screen holds no picture memory at all (#399). The
+    /// maps are replaced rather than cleared, so their bucket allocations go too, not
+    /// just the entries: `thumbs` held up to `MAX_LIMIT` handles, each keeping its
+    /// decoded pixels and mip chain alive (Rune's ImageCache keeps only weak refs to
+    /// them, so dropping the last handle releases the pixels). Bumping the generation
+    /// makes any result still in flight stale, and dropping both channels closes the
+    /// workers' job and result paths: a worker finishes at most the picture it is
+    /// decoding now, then its result send fails and it exits without touching the
+    /// queued jobs behind it. The next `queue_thumbnail` spawns a fresh worker pair.
+    pub fn release_thumbs(&mut self) {
+        if self.thumbs.is_empty()
+            && self.thumb_pending.is_empty()
+            && self.thumb_jobs.is_none()
+            && self.thumb_rx.is_none()
+        {
+            return;
+        }
+        self.thumbs = HashMap::new();
+        self.thumb_pending = HashSet::new();
+        self.thumb_gen = self.thumb_gen.wrapping_add(1);
+        self.thumb_jobs = None;
+        self.thumb_rx = None;
+    }
+
     /// Spawn the thumb workers if they are not running. Each worker pulls one job at a
     /// time (the shared receiver lock is held only while waiting for that job, never
     /// across a decode), decodes it with thumbnail_rgba off the caller's thread, and
@@ -1115,6 +1140,44 @@ mod tests {
         let started = Instant::now();
         drop(g);
         assert!(started.elapsed() < Duration::from_secs(5), "drop waited on thumbnail workers");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn releasing_thumbnails_forgets_pending_work_and_a_requeue_decodes_again() {
+        // #399: releasing drops retained thumbs and pending work at once, in-flight
+        // results can no longer land (their channel and generation are gone), and
+        // queueing the same path afterwards starts a fresh background decode.
+        let dir = temp_dir("thumb-release");
+        write_solid_png(&dir.join("pic.png"), 64, 48, [30, 200, 30, 255]);
+        let mut g = Gallery::default();
+        g.entries = scan(&dir);
+        let path = g.entries[0].path.clone();
+        assert!(g.queue_thumbnail(path.clone()));
+        assert!(g.has_pending_thumbs());
+        let gen_before = g.thumb_gen;
+
+        g.release_thumbs();
+        assert!(g.thumbs.is_empty(), "nothing retained after a release");
+        assert!(!g.has_pending_thumbs(), "pending work is forgotten at once");
+        assert_ne!(g.thumb_gen, gen_before, "in-flight results are stale by generation");
+        assert!(g.drain_thumbs().is_empty(), "no result can drain after a release");
+
+        assert!(g.queue_thumbnail(path.clone()), "the same path queues again after a release");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.is_empty() && Instant::now() < deadline {
+            got.extend(g.drain_thumbs());
+            if got.is_empty() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert_eq!(got.len(), 1, "the re-queued thumbnail lands");
+        assert_eq!(got[0].0, path);
+        let (w, h, _) = got[0].1.clone().expect("a plain PNG decodes");
+        assert_eq!((w, h), (64, 48));
+        assert!(!g.has_pending_thumbs());
+        drop(g);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -415,7 +415,8 @@ pub struct App {
     pub window_active: bool,
     /// Whether the picture gallery was on screen at the last gallery tick (Image tab, drawer
     /// open, window active). The tick spots the false-to-true edge — however the user got
-    /// there: tab, rail tile, drawer caret — and rescans at once.
+    /// there: tab, rail tile, drawer caret — and rescans at once; the false side is also
+    /// where the tick releases every retained thumbnail (#399).
     pub gallery_visible: bool,
     /// A gallery picture is being dragged; the compositor feeds in where the pointer is.
     pub drag: Option<ThumbDrag>,
@@ -2609,14 +2610,27 @@ impl App {
         Some(EVERY)
     }
 
+    /// Whether the picture gallery is on screen right now (Image tab, drawer open,
+    /// window active) - the same test `tick_gallery` has always used, computed fresh
+    /// so direct callers of `make_thumbs` are judged on the state they are called in,
+    /// not on what the last tick saw.
+    fn gallery_on_screen(&self) -> bool {
+        self.window_active && self.mode == Mode::Image && self.drawer_open
+    }
+
     /// Queue thumbnails for every shown picture that has none yet, and move any
     /// already-finished decodes into place. Raster decoding itself happens on the
     /// gallery's background workers (Gallery::queue_thumbnail): opening a gallery of
     /// 240 large pictures must not freeze this thread for the sum of every decode.
     /// Until a result lands the tile simply has no picture, like a still-decoding
     /// Rune image before - never a full-size cache.file decode for a raster.
+    ///
+    /// A gallery that is not on screen retains no thumbnails (#399): the tick
+    /// releases them on the way out (see `tick_gallery`), and nothing may queue new
+    /// decodes for it while it is away, from here or any other caller. Coming back
+    /// on screen rebuilds them through this same background path.
     fn make_thumbs(&mut self) {
-        if self.images.is_none() {
+        if !self.gallery_on_screen() || self.images.is_none() {
             return;
         }
         let paths: Vec<PathBuf> = self.gallery.shown().map(|e| e.path.clone()).collect();
@@ -2718,26 +2732,45 @@ impl App {
     /// Thumbnail decodes run on the gallery workers, never on this tick: finished
     /// results are drained at the top, and while any decode is pending the tick asks
     /// for a short 50 ms wake so results land promptly even when nothing else moves.
+    ///
+    /// Retention (#399): while the gallery is not on screen it holds no thumbnails.
+    /// Every tick that finds it hidden releases them (`Gallery::release_thumbs`:
+    /// retained handles, pending set and worker channels all go, in-flight results
+    /// are discarded by generation) and nothing queues a decode from here — the
+    /// watcher still walks the folder and queues arrivals to print, it just never
+    /// decodes a picture nobody can see. The release runs on every hidden tick, not
+    /// only on the leaving edge, so thumbnails made without a tick ever seeing the
+    /// gallery visible are dropped too; once released it is a no-op. Coming back is
+    /// the `gallery_visible` false-to-true edge: it forces the look above and also
+    /// rebuilds thumbnails even when the folder did not change while away (a rescan
+    /// then reports no change, and the released thumbs would otherwise stay missing).
     pub fn tick_gallery(&mut self, now: Instant) -> Option<std::time::Duration> {
+        let visible = self.gallery_on_screen();
+        if !visible {
+            self.gallery.release_thumbs();
+        }
         if self.gallery.dir.is_none() && self.gallery.queue.is_empty() {
+            self.gallery_visible = visible;
             return None;
         }
-        if self.drain_gallery_thumbs() > 0 {
+        if visible && self.drain_gallery_thumbs() > 0 {
             self.touch_auto();
         }
         let watching = self.gallery.auto;
-        let visible = self.window_active && self.mode == Mode::Image && self.drawer_open;
-        if visible && !self.gallery_visible {
+        let returned = visible && !self.gallery_visible;
+        if returned {
             self.gallery.request_rescan();
         }
         self.gallery_visible = visible;
         if watching || visible {
             let (changed, arrived) = self.gallery.rescan(now);
             if changed {
-                self.make_thumbs();
                 // A folder change is automatic (see `touch_auto`): redraw, never restart the
                 // foreground idle clock behind a window nobody is touching.
                 self.touch_auto();
+            }
+            if visible && (changed || returned) {
+                self.make_thumbs();
             }
             if watching && !arrived.is_empty() {
                 if let Some(name) = arrived.last().and_then(|p| p.file_name()) {

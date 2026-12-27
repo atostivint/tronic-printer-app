@@ -2606,6 +2606,127 @@ and another one"));
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn leaving_the_gallery_releases_its_thumbnails_and_returning_rebuilds_them() {
+        // #399: a populated gallery that leaves the screen (tab or drawer) drops
+        // every retained thumbnail and forgets queued decodes at the next tick, and
+        // while hidden nothing queues a new decode. Coming back rebuilds the thumbs
+        // in the background even though the folder did not change while away - the
+        // case a changed-only rebuild would leave empty forever.
+        let (mut app, _rx, dir) = gallery_app("release-return", false, false);
+        let pic1 = dir.join("one.png");
+        write_png(&pic1);
+        app.images = Some(rune::ImageCache::new(std::sync::Arc::new(|| {})));
+        app.mode = Mode::Image;
+        app.drawer_open = true;
+        let t0 = Instant::now();
+        app.tick_gallery(t0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.gallery.thumbs.contains_key(&pic1) && Instant::now() < deadline {
+            app.tick_gallery(t0);
+            if !app.gallery.thumbs.contains_key(&pic1) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(app.gallery.thumbs.contains_key(&pic1), "the thumbnail landed while visible");
+        assert_eq!(app.gallery.thumbs.len(), 1);
+
+        // A second picture queues a decode, then the gallery leaves before it lands.
+        let pic2 = dir.join("two.png");
+        write_png(&pic2);
+        app.tick_gallery(t0 + gallery::SCAN_EVERY);
+        assert_eq!(app.gallery.entries.len(), 2, "the new picture was listed");
+        app.mode = Mode::Text;
+        app.drawer_open = false;
+        assert!(app.tick_gallery(t0 + gallery::SCAN_EVERY * 2).is_none(), "hidden, watcher off: no wake asked for");
+        assert!(app.gallery.thumbs.is_empty(), "leaving the gallery releases every thumbnail");
+        assert!(!app.gallery.has_pending_thumbs(), "and forgets the decode queued on the way out");
+
+        // Further hidden ticks (and a direct make_thumbs) queue nothing and walk nothing.
+        assert!(app.tick_gallery(t0 + gallery::SCAN_EVERY * 3).is_none());
+        app.make_thumbs();
+        assert!(app.gallery.thumbs.is_empty() && !app.gallery.has_pending_thumbs(), "nothing decodes while hidden");
+        assert_eq!(app.gallery.scan_count, 2, "the folder was not walked while away either");
+
+        // Back on screen inside the scan interval since the last walk: only the forced
+        // return look can walk, and the entries come back unchanged - yet both
+        // released thumbnails are rebuilt by the background path.
+        app.mode = Mode::Image;
+        app.drawer_open = true;
+        let back = t0 + gallery::SCAN_EVERY + std::time::Duration::from_millis(500);
+        app.tick_gallery(back);
+        assert_eq!(app.gallery.scan_count, 3, "the return walks the folder at once");
+        assert_eq!(app.gallery.entries.len(), 2, "unchanged while away: no rescan change to rebuild from");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.gallery.thumbs.len() < 2 && Instant::now() < deadline {
+            app.tick_gallery(back);
+            if app.gallery.thumbs.len() < 2 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(app.gallery.thumbs.contains_key(&pic1) && app.gallery.thumbs.contains_key(&pic2), "both thumbnails rebuilt after the return");
+        let image = app.gallery.thumbs.get(&pic1).expect("the rebuilt thumbnail landed");
+        assert_eq!(image.wait().ok(), Some([24, 16]), "rebuilt at thumbnail size, not full size");
+        assert!(!app.gallery.has_pending_thumbs());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_change_after_a_release_still_invalidates_the_old_thumbnails() {
+        // #399 + #398 together: put the window away (thumbnails released), point the
+        // gallery at another folder while away, come back - only the new folder's
+        // thumbnail lands, the old folder's decoded work is generation-stale.
+        let (mut app, _rx, dir) = gallery_app("release-folder", false, false);
+        let old_pic = dir.join("old.png");
+        write_png(&old_pic);
+        app.images = Some(rune::ImageCache::new(std::sync::Arc::new(|| {})));
+        app.mode = Mode::Image;
+        app.drawer_open = true;
+        let t0 = Instant::now();
+        app.tick_gallery(t0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.gallery.thumbs.contains_key(&old_pic) && Instant::now() < deadline {
+            app.tick_gallery(t0);
+            if !app.gallery.thumbs.contains_key(&old_pic) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(app.gallery.thumbs.contains_key(&old_pic), "the old thumbnail landed while visible");
+
+        app.window_active = false;
+        assert!(app.tick_gallery(t0 + gallery::SCAN_EVERY).is_none(), "window away: no look scheduled");
+        assert!(app.gallery.thumbs.is_empty(), "the window going away releases the thumbnails");
+        assert!(!app.gallery.has_pending_thumbs());
+
+        let dir2 = std::env::temp_dir().join(format!("tronic-app-gallery-release-folder2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir2);
+        std::fs::create_dir_all(&dir2).unwrap();
+        let new_pic = dir2.join("new.png");
+        write_png(&new_pic);
+        app.gallery.set_dir(dir2.clone());
+
+        app.window_active = true;
+        let back = t0 + gallery::SCAN_EVERY * 2;
+        app.tick_gallery(back);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.gallery.thumbs.contains_key(&new_pic) && Instant::now() < deadline {
+            app.tick_gallery(back);
+            if !app.gallery.thumbs.contains_key(&new_pic) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(app.gallery.thumbs.contains_key(&new_pic), "the new folder's thumbnail landed after the return");
+        assert!(!app.gallery.thumbs.contains_key(&old_pic), "no thumbnail of the old folder survives the change");
+        assert_eq!(app.gallery.entries.len(), 1);
+        assert_eq!(app.gallery.entries[0].path, new_pic);
+        assert!(!app.gallery.has_pending_thumbs());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
     #[test]
     fn a_picture_dropped_in_the_watched_folder_prints_by_itself_once_it_has_settled() {
         let (mut app, mut rx, dir) = gallery_app("auto", true, true);
