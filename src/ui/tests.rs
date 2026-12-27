@@ -1356,7 +1356,7 @@ fn clicking_ink_white_on_black_inverts_the_image() {
     let mut rt = picked_scene(|s: &mut App| {
         s.drawer_open = false;
         s.mode = Mode::Image;
-        s.image_more_open = false;
+        s.active_popover = None;
     });
     assert!(!rt.state.pic_opts.invert, "the scene starts black on white");
     let at = center_of(&rt, "toolbar-ink-white");
@@ -1370,7 +1370,7 @@ fn both_ink_options_are_visible_outside_more_with_opposite_swatches() {
     let mut rt = picked_scene(|s: &mut App| {
         s.drawer_open = false;
         s.mode = Mode::Image;
-        s.image_more_open = false;
+        s.active_popover = None;
     });
     // Both choices sit on the editor toolbar, with More shut.
     let a = rect_of(&rt, "toolbar-ink-black");
@@ -1417,10 +1417,13 @@ fn both_ink_options_are_visible_outside_more_with_opposite_swatches() {
     let brightness = |c: Color| c.r + c.g + c.b;
     assert!(brightness(light_ink) < brightness(dark_ink), "black on white uses dark ink, white on black uses cream ink");
     // The old switch is gone even when More is opened, and Ink stays on the strip.
-    rt.state.image_more_open = true;
+    rt.state.active_popover = Some(Popover::ImageMore);
+    assert_eq!(rt.state.active_popover, Some(Popover::ImageMore), "More did not open");
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     let opened = rt.elements();
+    assert!(opened.iter().any(|e| e.key.as_deref() == Some("toolbar-popover")), "the Image More popover is not mounted when More is opened");
+    assert!(opened.iter().any(|e| e.key.as_deref() == Some("toolbar-image-more")), "the More toggle left the strip when More opened");
     assert!(!opened.iter().any(|e| e.label.as_deref() == Some("Invert")), "Invert is still inside More");
     assert!(opened.iter().any(|e| e.key.as_deref() == Some("toolbar-ink-white")), "Ink left the strip when More opened");
 }
@@ -1454,7 +1457,7 @@ fn no_settings_row_is_clipped_at_any_width() {
     fn image(s: &mut App) {
         s.drawer_open = false;
         s.mode = Mode::Image;
-        s.image_more_open = true;
+        s.active_popover = Some(Popover::ImageMore);
         s.refresh();
     }
     fn codes(s: &mut App) {
