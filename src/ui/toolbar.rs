@@ -2,13 +2,13 @@
 
 use rune::tok::{motion, type_};
 use rune::{Color, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ScrollBar, SegmentedControl, TextInput, glyphs};
+use rune_kit::{Button, ButtonVariant, ScrollBar, TextInput, glyphs};
 use crate::app::{App, Mode, Popover};
 use crate::jobs::clamp_copies;
 use crate::render::{self, Align, Dither, FontChoice, FrameId, Theme};
 use crate::style::{self, coral, dim, ink, panel, pink};
 
-use super::{ROW_GAP, kit, caption, hit_area, row_label, choice_fit, strip_item, strip_switch, print_key};
+use super::{kit, caption, hit_area, choice_fit, strip_item, strip_switch, print_key, segmented_press_over};
 
 // One "Aa" raster per face. The bytes are cached here so rebuilding the view does not rasterize
 // fifteen samples each frame; ImageCache::rgba deduplicates the handle by content, so asking for
@@ -101,60 +101,6 @@ pub(crate) fn print_space_shows_copies(label: bool) -> bool {
     !label
 }
 
-/// Darkness, the number of copies and the blank paper below the ticket: the whole Print space of
-/// the drawer. The density fits its three words whole instead of a fixed share of the drawer that
-/// cut "Medium" to "Medi…".
-///
-/// The density and the copies share a line only while they fit in the card: together they ask for
-/// more than a card gives, so the row wraps rather than pushing the "+" out of the panel. On a
-/// label printer there are no copies to count, and the line holds the density alone.
-pub(crate) fn print_options(s: &App) -> El {
-    let k = kit();
-    let density = SegmentedControl::new(&["Light", "Medium", "Dark"], Some(s.density)).fit().on_pick(|s: &mut App, i, _| {
-        s.density = i;
-        s.touch();
-    }).build(k);
-    let copies = row()
-        .gap(6.0)
-        .center_y()
-        .child(Button::new("−").on_press(|s: &mut App| {
-            s.copies = clamp_copies(s.copies.saturating_sub(1));
-            s.touch();
-        }).build(k))
-        .child(text(format!("×{}", s.copies)).font(type_::BODY).color(ink()).w(26.0))
-        .child(Button::new("+").on_press(|s: &mut App| {
-            s.copies = clamp_copies(s.copies + 1);
-            s.touch();
-        }).build(k));
-    let mut line = row().w_full().gap(ROW_GAP).center_y().flex_wrap().child(density);
-    if print_space_shows_copies(s.on_a_label_printer()) {
-        line = line.child(copies);
-    }
-    let mut body = col().w_full().gap(ROW_GAP).child(caption("Print")).child(line);
-    // A label is cut at its edge, so there is no paper to leave below it: the row is the pocket
-    // printer's alone.
-    if !s.on_a_label_printer() {
-        body = body.child(row_label("Space after", dim(), space_after_control(s), false));
-    }
-body
-}
-
-/// Blank paper below the pocket ticket, 0 to [`render::MAX_SPACE_MM`], in 5 mm steps: enough to
-/// tear the sheet off without cutting into the next one.
-pub(crate) fn space_after_control(s: &App) -> El {
-    let k = kit();
-    row()
-        .gap(6.0)
-        .center_y()
-        .child(Button::new("−").on_press(|s: &mut App| {
-            s.set_space_after(s.space_after.saturating_sub(5));
-        }).build(k))
-        .child(text(format!("{} mm", s.space_after)).font(type_::LABEL).color(ink()).w(50.0).truncate())
-        .child(Button::new("+").on_press(|s: &mut App| {
-            s.set_space_after(s.space_after.saturating_add(5));
-        }).build(k))
-}
-
 // ---- Atelier Lot 2: the contextual editor toolbar and its popovers ----------
 
 /// The density names of the compact Print options popover. The legacy Print card says "Medium";
@@ -176,24 +122,43 @@ fn toolbar_pill(key: &str, label: String, active: bool) -> El {
         .center_y()
         .radius(10.0)
         .fill(if active { coral().alpha(0.16) } else { Color::TRANSPARENT })
+        // Tactile wash on the pill itself (callers attach on_press): the press goes through
+        // segmented_press_over so pressing over hover lands exactly on kit().c.pressed.
+        .hover(kit().c.hover)
+        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
         .border(if active { 2.0 } else { 1.0 }, if active { coral() } else { style::control_border() })
+}
+
+/// A quiet vertical hairline between logical tool groups of the toolbar: 1 pt wide, 20 pt tall.
+fn toolbar_divider(key: &str) -> El {
+    el().key(key).w(1.0).h(20.0).fill(Color::WHITE.alpha(0.10)).a11y_hidden()
 }
 
 /// The left toggle: opens the library, or hides it when it is already open. The label follows
 /// the mode so a closed drawer says what it would show.
 fn library_toggle(s: &App) -> El {
     let say = if s.drawer_open {
-        "◀ Hide library"
+        "Hide library"
     } else {
         match s.mode {
-            Mode::Text => "▶ Themes",
-            Mode::Image => "▶ Images",
-            Mode::Codes => "▶ Templates",
-            Mode::Terminal => "▶ CLI & MCP",
+            Mode::Text => "Themes",
+            Mode::Image => "Images",
+            Mode::Codes => "Templates",
+            Mode::Terminal => "CLI & MCP",
         }
     };
+    // rune_kit has no left/right chevron glyph, so CHEVRON_DOWN turns 90 degrees: clockwise
+    // (+PI/2) points left, the edge an open drawer folds to; counter-clockwise (-PI/2) points
+    // right, into the closed drawer.
     toolbar_pill("toolbar-library-toggle", say.to_string(), false)
         .on_press(|s: &mut App| s.toggle_drawer())
+        .child(
+            icon(&glyphs::CHEVRON_DOWN, 12.0)
+                .key("toolbar-library-toggle-chevron")
+                .color(dim())
+                .rotate(if s.drawer_open { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 })
+                .a11y_hidden(),
+        )
         .child(text(say.to_string()).font(type_::LABEL).color(ink()))
 }
 
@@ -216,7 +181,13 @@ fn font_trigger(s: &App) -> El {
     }
     pill
         .child(text(choice.display_name().to_string()).key("toolbar-font-trigger-name").font(type_::LABEL).color(ink()))
-        .child(text("▾".to_string()).key("toolbar-font-trigger-caret").font(type_::LABEL).color(dim()))
+        .child(
+            icon(&glyphs::CHEVRON_DOWN, 12.0)
+                .key("toolbar-font-trigger-caret")
+                .color(dim())
+                .rotate(if active { std::f32::consts::PI } else { 0.0 })
+                .a11y_hidden(),
+        )
 }
 
 /// The Frame trigger: hidden on Plain (a plain sheet has nothing for a frame to draw around),
@@ -231,7 +202,13 @@ fn frame_trigger(s: &App) -> Option<El> {
         toolbar_pill("toolbar-frame-trigger", format!("Frame: {name}"), active)
             .on_press(|s: &mut App| s.toggle_popover(Popover::Frames))
             .child(text(name.to_string()).key("toolbar-frame-trigger-name").font(type_::LABEL).color(ink()))
-            .child(text("▾".to_string()).key("toolbar-frame-trigger-caret").font(type_::LABEL).color(dim())),
+            .child(
+                icon(&glyphs::CHEVRON_DOWN, 12.0)
+                    .key("toolbar-frame-trigger-caret")
+                    .color(dim())
+                    .rotate(if active { std::f32::consts::PI } else { 0.0 })
+                    .a11y_hidden(),
+            ),
     )
 }
 
@@ -283,8 +260,15 @@ fn print_options_trigger(s: &App) -> El {
     let summary = print_summary(s);
     toolbar_pill("toolbar-print-options-trigger", format!("Print options: {summary}"), active)
         .on_press(|s: &mut App| s.toggle_popover(Popover::PrintOpts))
-        .child(text("Print options ▾".to_string()).key("toolbar-print-options-label").font(type_::LABEL).color(ink()))
+        .child(text("Print options".to_string()).key("toolbar-print-options-label").font(type_::LABEL).color(ink()))
         .child(text(summary).key("toolbar-print-options-summary").font(type_::LABEL).color(dim()))
+        .child(
+            icon(&glyphs::CHEVRON_DOWN, 12.0)
+                .key("toolbar-print-options-caret")
+                .color(dim())
+                .rotate(if active { std::f32::consts::PI } else { 0.0 })
+                .a11y_hidden(),
+        )
 }
 
 /// A compact Ink choice for the toolbar: the visible word is "Black" or "White" with a small
@@ -304,6 +288,8 @@ fn toolbar_ink_choice(key: &str, short: &'static str, full: &'static str, white_
         .center_y()
         .radius(8.0)
         .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { Color::WHITE.alpha(0.08) })
+        .hover(kit().c.hover)
+        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
         .on_press(move |s: &mut App| setter(s, white_on_black))
         .child(
             el()
@@ -387,6 +373,9 @@ fn avatar_pick(s: &App) -> Option<El> {
 fn text_toolbar_controls(s: &App) -> El {
     let o = s.text_opts;
     let mut controls = row().key("toolbar-text-controls").gap(8.0).center_y().flex_wrap();
+    // The plain typography row (Font/Size/Align/Ink) is one group; Frame/avatar, then
+    // Pictograms/Presets are the next. The divider below marks that seam.
+    let mut grouped = s.theme == Theme::Plain;
     if s.theme == Theme::Plain {
         let size_ix = [22.0, 32.0, 48.0, 72.0].iter().position(|p| *p == o.px).unwrap_or(1);
         let align_ix = [Align::Left, Align::Center, Align::Right].iter().position(|a| *a == o.align).unwrap_or(0);
@@ -413,9 +402,14 @@ fn text_toolbar_controls(s: &App) -> El {
     }
     if let Some(frame) = frame_trigger(s) {
         controls = controls.child(frame);
+        grouped = true;
     }
     if let Some(pick) = avatar_pick(s) {
         controls = controls.child(pick);
+        grouped = true;
+    }
+    if grouped {
+        controls = controls.child(toolbar_divider("toolbar-divider-text-groups"));
     }
     controls.child(pictograms_trigger(s)).child(presets_trigger(s))
 }
@@ -436,28 +430,33 @@ fn toolbar_look_selector(selected: usize) -> El {
         .box_shadow(rune::Shadow { spread: 0.5, color: kit().c.border_base, ..Default::default() });
     for (i, (label, dither)) in LOOKS.iter().enumerate() {
         let on = i == selected;
+        let mut seg = row()
+            .key(format!("toolbar-look-{i}"))
+            .role("radio")
+            .label((*label).to_string())
+            .focusable(true)
+            .focus_selected(on)
+            .h(24.0)
+            .px(10.0)
+            .center()
+            .radius(5.0)
+            .fill(if on { coral() } else { Color::TRANSPARENT });
+        // Only an unselected segment wears the kit hover/press overlays: on the selected one
+        // they would paint over the solid coral fill (same rule as the top-bar tabs).
+        if !on {
+            seg = seg.hover(kit().c.hover).press(segmented_press_over(kit().c.hover, kit().c.pressed));
+        }
         r = r.child(
-            row()
-                .key(format!("toolbar-look-{i}"))
-                .role("radio")
-                .label((*label).to_string())
-                .focusable(true)
-                .focus_selected(on)
-                .h(24.0)
-                .px(10.0)
-                .center()
-                .radius(5.0)
-                .fill(if on { coral() } else { Color::TRANSPARENT })
-                .on_press_tx(move |s: &mut App, _: &mut Tx| {
-                    s.pic_opts.dither = *dither;
-                    s.touch();
-                })
-                .child(
-                    text((*label).to_string())
-                        .key("label")
-                        .font(if on { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL })
-                        .color(if on { style::on_accent() } else { dim() }),
-                ),
+            seg.on_press_tx(move |s: &mut App, _: &mut Tx| {
+                s.pic_opts.dither = *dither;
+                s.touch();
+            })
+            .child(
+                text((*label).to_string())
+                    .key("label")
+                    .font(if on { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL })
+                    .color(if on { style::on_accent() } else { dim() }),
+            ),
         );
     }
     r
@@ -516,7 +515,8 @@ pub(super) fn editor_toolbar(s: &App) -> El {
         .radius(12.0)
         .fill(panel())
         .border(1.0, Color::WHITE.alpha(0.10))
-        .child(library_toggle(s));
+        .child(library_toggle(s))
+        .child(toolbar_divider("toolbar-divider-library"));
     bar = match s.mode {
         Mode::Text => bar.child(text_toolbar_controls(s)),
         Mode::Image => bar.child(image_toolbar_controls(s)),
@@ -538,6 +538,10 @@ fn toolbar_popover_close() -> El {
         .size(32.0, 32.0)
         .center()
         .radius(8.0)
+        // Tactile wash, same as the top-bar popover close (popovers.rs): press pre-compensated
+        // over hover so it lands exactly on kit().c.pressed.
+        .hover(kit().c.hover)
+        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
         .on_press(|s: &mut App| s.close_popover())
         .child(icon(&glyphs::CLOSE, 14.0).color(dim()).a11y_hidden())
 }
@@ -595,7 +599,9 @@ fn fonts_popover_body(s: &App) -> El {
                 .center_y()
                 .radius(8.0)
                 .fill(if on { coral().alpha(0.14) } else { Color::TRANSPARENT })
-                .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { Color::WHITE.alpha(0.08) });
+                .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { Color::WHITE.alpha(0.08) })
+                .hover(kit().c.hover)
+                .press(segmented_press_over(kit().c.hover, kit().c.pressed));
             if let Some(image) = font_preview(s, choice) {
                 chip = chip.child(
                     el()
@@ -662,6 +668,8 @@ fn frames_popover_body(s: &App) -> El {
                 .radius(8.0)
                 .fill(if on { coral().alpha(0.16) } else { Color::TRANSPARENT })
                 .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { style::control_border() })
+                .hover(kit().c.hover)
+                .press(segmented_press_over(kit().c.hover, kit().c.pressed))
                 .on_press(move |s: &mut App| s.set_frame(id))
                 .child(
                     text(id.label().to_string())
@@ -697,6 +705,8 @@ fn pictograms_popover_body(s: &App) -> El {
         .center_y()
         .radius(8.0)
         .border(1.0, style::control_border())
+        .hover(kit().c.hover)
+        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
         .on_press(|s: &mut App| {
             s.placements.clear();
             s.set_icon("");
@@ -835,6 +845,8 @@ fn presets_popover_body(s: &App) -> El {
                         .center_y()
                         .radius(8.0)
                         .border(1.0, style::control_border())
+                        .hover(kit().c.hover)
+                        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
                         .on_press(move |s: &mut App| s.apply_preset(&apply_name))
                         .child(text(pname.clone()).font(type_::LABEL).color(ink()).truncate()),
                 )
@@ -848,6 +860,8 @@ fn presets_popover_body(s: &App) -> El {
                         .size(28.0, 28.0)
                         .center()
                         .radius(8.0)
+                        .hover(kit().c.hover)
+                        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
                         .on_press(move |s: &mut App| s.delete_preset(&del_name))
                         .child(icon(&glyphs::CLOSE, 12.0).color(dim()).a11y_hidden()),
                 ),
@@ -1257,7 +1271,7 @@ mod tests {
             s.theme = Theme::Plain;
         });
         assert!(has_key(&rt, "editor-toolbar"), "the editor toolbar is missing");
-        assert!(has_text(&rt, "▶ Themes"), "the closed library toggle should offer Themes");
+        assert!(has_text(&rt, "Themes"), "the closed library toggle should offer Themes");
         assert!(has_key(&rt, "toolbar-font-trigger"), "the Font trigger is missing");
         assert!(has_key(&rt, "toolbar-pictograms-trigger"), "the Pictograms trigger is missing");
         assert!(has_key(&rt, "toolbar-presets-trigger"), "the Presets trigger is missing");
@@ -1859,18 +1873,187 @@ mod tests {
             s.mode = Mode::Text;
             s.drawer_open = false;
         });
-        assert!(has_text(&rt, "▶ Themes"));
+        assert!(has_text(&rt, "Themes"));
         click_key(&mut rt, "toolbar-library-toggle");
         assert!(rt.state.drawer_open, "the library toggle did not open the drawer");
-        assert!(has_text(&rt, "◀ Hide library"), "the open drawer label is missing");
+        assert!(has_text(&rt, "Hide library"), "the open drawer label is missing");
         click_key(&mut rt, "toolbar-library-toggle");
         assert!(!rt.state.drawer_open, "the library toggle did not close the drawer");
-        for (mode, label) in [(Mode::Image, "▶ Images"), (Mode::Codes, "▶ Templates"), (Mode::Terminal, "▶ CLI & MCP")] {
+        for (mode, label) in [(Mode::Image, "Images"), (Mode::Codes, "Templates"), (Mode::Terminal, "CLI & MCP")] {
             let rt = scene(|s| {
                 s.mode = mode;
                 s.drawer_open = false;
             });
             assert!(has_text(&rt, label), "mode {mode:?} closed library label missing: {label}");
         }
+    }
+
+    #[test]
+    fn toolbar_vector_chevrons_dividers_and_tactile_states() {
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+        });
+        // No raw Unicode triangle survives as visible text anywhere in the toolbar tree.
+        for e in rt.elements() {
+            if !e.exiting {
+                if let Some(t) = e.text.as_deref() {
+                    assert!(!["◀", "▶", "▾"].contains(&t), "raw triangle {t:?} is still rendered as text");
+                }
+            }
+        }
+        // The vector chevrons replacing them are mounted under the old caret keys, with a box.
+        for key in ["toolbar-library-toggle-chevron", "toolbar-font-trigger-caret", "toolbar-print-options-caret"] {
+            assert!(has_key(&rt, key), "{key} chevron is missing");
+            let r = rect_of(&rt, key);
+            assert!(r[2] > 0.0 && r[3] > 0.0, "{key} chevron has no box: {r:?}");
+        }
+        let themed = scene(|s| {
+            s.mode = Mode::Text;
+            s.set_theme(Theme::Receipt);
+        });
+        assert!(has_key(&themed, "toolbar-frame-trigger-caret"), "the Frame chevron is missing on a themed ticket");
+        // Group dividers: after the library toggle and between the Text groups, 1x20 hairlines.
+        for key in ["toolbar-divider-library", "toolbar-divider-text-groups"] {
+            let r = rect_of(&rt, key);
+            assert!((r[2] - 1.0).abs() <= 0.6 && (r[3] - 20.0).abs() <= 0.6, "{key} is {r:?}, not a 1x20 hairline");
+        }
+        // A pill answers hover and press (ElementInfo carries the live state amounts).
+        let at = center_of(&rt, "toolbar-library-toggle");
+        rt.pointer_move(at.0, at.1);
+        settle(&mut rt);
+        settle(&mut rt);
+        assert!(element_with(&rt, "toolbar-library-toggle").hover > 0.0, "the library pill does not answer hover");
+        rt.pointer_down(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(element_with(&rt, "toolbar-library-toggle").press > 0.0, "the library pill does not answer press");
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(rt.state.drawer_open, "pressing the library pill did not toggle the drawer");
+        rt.state.drawer_open = false;
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(has_text(&rt, "Themes"), "the library pill did not return to its closed label");
+        // The Ink choices answer hover too.
+        let at = center_of(&rt, "toolbar-ink-black");
+        rt.pointer_move(at.0, at.1);
+        settle(&mut rt);
+        settle(&mut rt);
+        assert!(element_with(&rt, "toolbar-ink-black").hover > 0.0, "the Ink choice does not answer hover");
+        // Look selector: the selected segment (Photo at rest) wears no overlay, an unselected
+        // one answers hover and press.
+        let mut img = scene(|s| {
+            s.mode = Mode::Image;
+        });
+        let at = center_of(&img, "toolbar-look-0");
+        img.pointer_move(at.0, at.1);
+        settle(&mut img);
+        settle(&mut img);
+        assert_eq!(element_with(&img, "toolbar-look-0").hover, 0.0, "the selected Look segment wears a hover overlay");
+        let at = center_of(&img, "toolbar-look-2");
+        img.pointer_move(at.0, at.1);
+        settle(&mut img);
+        settle(&mut img);
+        assert!(element_with(&img, "toolbar-look-2").hover > 0.0, "an unselected Look segment does not answer hover");
+        img.pointer_down(at.0, at.1);
+        img.frame(1.0 / 60.0);
+        settle(&mut img);
+        assert!(element_with(&img, "toolbar-look-2").press > 0.0, "an unselected Look segment does not answer press");
+        img.pointer_up(at.0, at.1);
+        img.frame(1.0 / 60.0);
+        settle(&mut img);
+        assert_eq!(img.state.pic_opts.dither, Dither::Threshold, "pressing Line art did not pick it");
+    }
+
+    #[test]
+    fn toolbar_popover_options_and_close_answer_hover_and_press() {
+        // Fonts popover: the close cross and an unselected font option.
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+        });
+        click_key(&mut rt, "toolbar-font-trigger");
+        assert_eq!(rt.state.active_popover, Some(Popover::Fonts));
+        for key in ["toolbar-popover-close", "toolbar-font-option-mono"] {
+            let at = center_of(&rt, key);
+            rt.pointer_move(at.0, at.1);
+            settle(&mut rt);
+            settle(&mut rt);
+            assert!(element_with(&rt, key).hover > 0.0, "{key} does not answer hover in the Fonts popover");
+        }
+        let at = center_of(&rt, "toolbar-font-option-mono");
+        rt.pointer_down(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(element_with(&rt, "toolbar-font-option-mono").press > 0.0, "the Mono option does not answer press");
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.text_opts.font, FontChoice::Mono, "pressing Mono did not select it");
+        assert_eq!(rt.state.active_popover, None, "choosing a font should close the popover");
+        // Frames popover: an unselected frame pill.
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.set_theme(Theme::Receipt);
+        });
+        click_key(&mut rt, "toolbar-frame-trigger");
+        assert_eq!(rt.state.active_popover, Some(Popover::Frames));
+        let at = center_of(&rt, "toolbar-frame-option-corners");
+        rt.pointer_move(at.0, at.1);
+        settle(&mut rt);
+        settle(&mut rt);
+        assert!(element_with(&rt, "toolbar-frame-option-corners").hover > 0.0, "the Corners pill does not answer hover");
+        rt.pointer_down(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(element_with(&rt, "toolbar-frame-option-corners").press > 0.0, "the Corners pill does not answer press");
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.frame, Some(FrameId::Corners), "pressing Corners did not set the frame");
+        // Pictograms popover: the None / Clear button.
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.add_icon("airplane-fill");
+        });
+        click_key(&mut rt, "toolbar-pictograms-trigger");
+        assert_eq!(rt.state.active_popover, Some(Popover::Pictograms));
+        let at = center_of(&rt, "toolbar-pictograms-clear");
+        rt.pointer_move(at.0, at.1);
+        settle(&mut rt);
+        settle(&mut rt);
+        assert!(element_with(&rt, "toolbar-pictograms-clear").hover > 0.0, "None / Clear does not answer hover");
+        // Presets popover: a saved row and its delete cross.
+        let n = PRESET_UI_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!("tronic-toolbar-preset-hover-{}-{}.txt", std::process::id(), n));
+        let mut rt = scene(|s| {
+            s.preset_file = Some(file.clone());
+            s.presets.clear();
+            s.mode = Mode::Text;
+            s.preset_name = rune::TextEdit::new("pin");
+        });
+        click_key(&mut rt, "toolbar-presets-trigger");
+        click_key(&mut rt, "toolbar-preset-save");
+        assert!(has_key(&rt, "toolbar-preset-pin"), "the saved preset row is missing");
+        for key in ["toolbar-preset-pin", "toolbar-preset-del-pin"] {
+            let at = center_of(&rt, key);
+            rt.pointer_move(at.0, at.1);
+            settle(&mut rt);
+            settle(&mut rt);
+            assert!(element_with(&rt, key).hover > 0.0, "{key} does not answer hover in the Presets popover");
+        }
+        let at = center_of(&rt, "toolbar-preset-del-pin");
+        rt.pointer_down(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(element_with(&rt, "toolbar-preset-del-pin").press > 0.0, "the preset delete cross does not answer press");
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(rt.state.presets().is_empty(), "pressing the delete cross did not remove the preset");
+        let _ = std::fs::remove_file(&file);
     }
 }
