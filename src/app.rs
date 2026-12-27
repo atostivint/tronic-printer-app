@@ -2617,7 +2617,17 @@ impl App {
         let Some(cache) = &self.images else { return };
         let paths: Vec<PathBuf> = self.gallery.shown().map(|e| e.path.clone()).collect();
         for path in paths {
-            let image = self.gallery.thumbs.entry(path.clone()).or_insert_with(|| cache.file(&path, 108.0, 2.0));
+            // Raster pictures are decoded here at thumbnail size first: Rune's file path
+            // ignores the requested size for rasters and would retain the full decode
+            // plus its mip chain in gallery.thumbs (audit #352: ~1.5 GB). cache.rgba
+            // dedupes by the small RGBA content, so identical pictures share one image
+            // and a changed file gets a new thumb once its old entry is gone. Anything
+            // the raster helper cannot decode (SVG content, corrupt, unsupported)
+            // keeps the old file path, placeholder behavior included.
+            let image = self.gallery.thumbs.entry(path.clone()).or_insert_with(|| match gallery::thumbnail_rgba(&path) {
+                Some((w, h, rgba)) => cache.rgba(w, h, rgba),
+                None => cache.file(&path, 108.0, 2.0),
+            });
             if rune::is_headless() {
                 // A snapshot draws one frame: let the thumbnails finish decoding first.
                 let _ = image.wait();

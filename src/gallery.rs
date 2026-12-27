@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
+use image::{GenericImageView, ImageDecoder};
 use rune::Image;
 
 pub const EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "bmp", "gif", "webp"];
@@ -20,6 +21,12 @@ pub const MAX_LIMIT: usize = 240;
 /// drawer open). Off screen with the watcher off, `App::tick_gallery` does not look at all and
 /// asks for no wake-up; coming back on screen forces one look (see `request_rescan`).
 pub const SCAN_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// Largest side of a gallery thumbnail, in pixels. A tile draws at 118x92 pt, so 256 px covers
+/// it at about 2x without keeping the picture at its native size: Rune's ImageCache::file
+/// ignores the requested size for raster files and retains the full decode plus its whole mip
+/// chain in Gallery::thumbs (audit #352 measured ~1.5 GB of that). 256x256 with mips is
+/// ~0.35 MB per thumbnail at worst, against tens of MB for a full-resolution picture.
+pub const THUMB_MAX_PX: u32 = 256;
 
 /// Short weekday/month names for the seven day groups, full ones for the month groups. UTC, like
 /// `render::today()`; no date crate is needed for a dozen fixed names.
@@ -77,6 +84,59 @@ pub(crate) fn slash_path(path: &Path) -> String {
 
 pub fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+/// Decode a raster picture file straight to thumbnail-sized RGBA: (width, height, pixels),
+/// each side at most THUMB_MAX_PX, aspect preserved, never upscaled. The full decode is
+/// transient - it is dropped here, so only the small RGBA (and the mip chain Rune builds
+/// from it) is retained by the caller.
+///
+/// Decoding mirrors Rune's own file decode (format guessed from the content, 8192x8192 /
+/// 256 MB limits, EXIF orientation applied), because thumbnails used to come from there.
+/// Triangle filtering, not Lanczos3: at 256 px the finer filter is not visible on screen
+/// and costs most of a large downscale (the same trade label_prepare makes).
+///
+/// None for anything this cannot decode as a raster - missing or corrupt files, formats
+/// outside the image crate features in use (SVG included), and pictures past the limits.
+/// The caller keeps its old Rune file path for those, so SVG rasterization and the failed-
+/// decode placeholder behave exactly as before. A codec panic is caught the same way
+/// Rune catches it on its worker, and also becomes None.
+pub fn thumbnail_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    thumbnail_rgba_sized(path, THUMB_MAX_PX)
+}
+
+fn thumbnail_rgba_sized(path: &Path, max_px: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if max_px == 0 {
+        return None;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(256 * 1024 * 1024);
+        reader.limits(limits.clone());
+        let mut decoder = reader.into_decoder().ok()?;
+        limits.reserve(decoder.total_bytes()).ok()?;
+        decoder.set_limits(limits).ok()?;
+        let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+        let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+        image.apply_orientation(orientation);
+        let (w, h) = image.dimensions();
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let small = if w <= max_px && h <= max_px {
+            image
+        } else {
+            image.resize(max_px, max_px, image::imageops::FilterType::Triangle)
+        };
+        let rgba = small.into_rgba8();
+        let (w, h) = rgba.dimensions();
+        Some((w, h, rgba.into_raw()))
+    }))
+    .ok()
+    .flatten()
 }
 
 /// The pictures in `dir` and in every folder under it, newest first. An unreadable folder
@@ -757,5 +817,60 @@ mod tests {
         assert_eq!(groups[0].entries[0].name, "fav.png");
         assert_eq!(groups[1].entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["new.png", "old.png"]);
         assert_eq!(g.shown().count(), 3);
+    }
+
+    fn write_solid_png(path: &Path, w: u32, h: u32, px: [u8; 4]) {
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba(px)));
+        img.save(path).unwrap();
+    }
+
+    #[test]
+    fn a_large_picture_decodes_to_a_bounded_thumbnail() {
+        // The regression this guards: gallery thumbnails used to retain full-resolution
+        // decodes plus mip chains. The helper must hand back thumbnail-sized RGBA only.
+        let dir = temp_dir("thumb-large");
+        let path = dir.join("big.png");
+        write_solid_png(&path, 1024, 768, [200, 30, 30, 255]);
+        let (w, h, rgba) = thumbnail_rgba(&path).expect("a plain PNG decodes");
+        assert!(w <= THUMB_MAX_PX && h <= THUMB_MAX_PX, "{w}x{h} past the thumbnail bound");
+        assert_eq!((w, h), (256, 192), "aspect preserved, largest side at the bound");
+        assert_eq!(rgba.len(), w as usize * h as usize * 4);
+        let centre = ((h / 2 * w + w / 2) * 4) as usize;
+        assert!(rgba[centre] > 190 && rgba[centre + 1] < 45, "the picture survives the resize");
+
+        // A tall picture fits by its height instead, keeping the same aspect.
+        let tall = dir.join("tall.png");
+        write_solid_png(&tall, 400, 1200, [30, 200, 30, 255]);
+        let (w, h, rgba) = thumbnail_rgba(&tall).expect("a tall PNG decodes");
+        assert_eq!(h, THUMB_MAX_PX);
+        assert!((80..=90).contains(&w), "width follows the aspect: {w}");
+        assert_eq!(rgba.len(), w as usize * h as usize * 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_small_picture_is_not_upscaled_into_a_thumbnail() {
+        let dir = temp_dir("thumb-small");
+        let path = dir.join("small.png");
+        write_solid_png(&path, 48, 32, [30, 30, 200, 255]);
+        let (w, h, rgba) = thumbnail_rgba(&path).expect("a small PNG decodes");
+        assert_eq!((w, h), (48, 32));
+        assert_eq!(rgba.len(), 48 * 32 * 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_undecodable_picture_has_no_thumbnail_to_fall_back_from() {
+        // None is the signal for the caller to keep its old Rune file path, so SVG
+        // content and failed decodes behave exactly as they did before.
+        let dir = temp_dir("thumb-bad");
+        let corrupt = dir.join("corrupt.png");
+        fs::write(&corrupt, b"not a picture").unwrap();
+        assert!(thumbnail_rgba(&corrupt).is_none());
+        let svg = dir.join("drawing.png");
+        fs::write(&svg, b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
+        assert!(thumbnail_rgba(&svg).is_none(), "SVG stays on the Rune rasterizer path");
+        assert!(thumbnail_rgba(&dir.join("missing.jpg")).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
