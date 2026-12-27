@@ -16,7 +16,9 @@ pub const DEFAULT_LIMIT: usize = 96;
 /// Ceiling for the saved setting: the folder still keeps 500 names, but never decodes more than
 /// this many pictures at once.
 pub const MAX_LIMIT: usize = 240;
-/// How often the folder is looked at.
+/// How often the folder is looked at while it is watched (auto-print) or on screen (Image tab,
+/// drawer open). Off screen with the watcher off, `App::tick_gallery` does not look at all and
+/// asks for no wake-up; coming back on screen forces one look (see `request_rescan`).
 pub const SCAN_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Short weekday/month names for the seven day groups, full ones for the month groups. UTC, like
@@ -165,6 +167,13 @@ pub struct Gallery {
     pub auto: bool,
     pub watch: Watch,
     pub last_scan: Option<Instant>,
+    /// How many times the folder was actually walked: a `rescan` past its interval gate, or a
+    /// forced one. The tick's schedule is otherwise invisible from outside, so tests read this
+    /// to prove no scan happened while the gallery was off screen.
+    pub scan_count: u64,
+    /// A rescan was asked for out of schedule (folder changed, or the gallery came back on
+    /// screen): the next `rescan` walks the folder whatever the interval says, once.
+    pub force_scan: bool,
     /// Pictures waiting for the printer to be free.
     pub queue: VecDeque<PathBuf>,
     /// How many pictures were printed by the watcher since it was switched on.
@@ -193,6 +202,8 @@ impl Default for Gallery {
             auto: false,
             watch: Watch::default(),
             last_scan: None,
+            scan_count: 0,
+            force_scan: false,
             queue: VecDeque::new(),
             auto_printed: 0,
             selected: None,
@@ -393,17 +404,30 @@ impl Gallery {
         self.queue.clear();
         self.watch.reset();
         self.last_scan = None;
+        self.scan_count = 0;
+        // A new folder is walked at the next tick, interval or not (the `last_scan = None`
+        // above already says so; the flag says it again out loud).
+        self.force_scan = true;
         self.selected = None;
     }
 
-    /// Look at the folder if it is time. Returns true when the list of pictures changed, plus
-    /// the pictures that just arrived.
+    /// Ask for the next `rescan` to walk the folder now, even inside `SCAN_EVERY`. Used when
+    /// the gallery comes back on screen after a stretch where it was not looked at: what
+    /// arrived meanwhile should show at once, not up to one interval late.
+    pub fn request_rescan(&mut self) {
+        self.force_scan = true;
+    }
+
+    /// Look at the folder if it is time (or a rescan was requested). Returns true when the list
+    /// of pictures changed, plus the pictures that just arrived.
     pub fn rescan(&mut self, now: Instant) -> (bool, Vec<PathBuf>) {
         let Some(dir) = &self.dir else { return (false, Vec::new()) };
-        if self.last_scan.is_some_and(|t| now.duration_since(t) < SCAN_EVERY) {
+        if !self.force_scan && self.last_scan.is_some_and(|t| now.duration_since(t) < SCAN_EVERY) {
             return (false, Vec::new());
         }
+        self.force_scan = false;
         self.last_scan = Some(now);
+        self.scan_count += 1;
         let entries = scan(dir);
         let arrived = self.watch.arrivals(&entries);
         let changed = entries != self.entries;
@@ -576,6 +600,30 @@ mod tests {
         let (_, arrived) = g.rescan(t0 + SCAN_EVERY * 2);
         assert_eq!(arrived, [dir.join("two.png")]);
         assert_eq!(g.folder_name().as_deref(), dir.file_name().and_then(|n| n.to_str()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_requested_rescan_walks_the_folder_out_of_schedule_and_scans_are_counted() {
+        let dir = temp_dir("forced-rescan");
+        fs::write(dir.join("one.png"), b"1").unwrap();
+        let mut g = Gallery::default();
+        let t0 = Instant::now();
+        g.set_dir(dir.clone());
+        assert_eq!(g.scan_count, 0, "setting the folder has not walked it yet");
+        let _ = g.rescan(t0);
+        assert_eq!(g.scan_count, 1, "the new folder is walked at once");
+        let _ = g.rescan(t0 + Duration::from_millis(500));
+        assert_eq!(g.scan_count, 1, "inside the interval, no walk");
+        fs::write(dir.join("two.png"), b"22").unwrap();
+        g.request_rescan();
+        let (changed, _) = g.rescan(t0 + Duration::from_millis(600));
+        assert!(changed, "the requested rescan sees the new picture at once");
+        assert_eq!(g.scan_count, 2, "and counts");
+        let _ = g.rescan(t0 + Duration::from_millis(700));
+        assert_eq!(g.scan_count, 2, "the request is spent: back to the interval");
+        g.set_dir(dir.clone());
+        assert_eq!(g.scan_count, 0, "a new folder starts the count over");
         let _ = fs::remove_dir_all(&dir);
     }
 

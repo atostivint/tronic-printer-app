@@ -2400,6 +2400,9 @@ and another one"));
         assert!(app.gallery.queue.is_empty());
 
         let (mut quiet, mut rx2, dir2) = gallery_app("quiet", false, true);
+        // Watcher off, but the gallery is on screen: the folder is still listed, never printed.
+        quiet.mode = Mode::Image;
+        quiet.drawer_open = true;
         quiet.tick_gallery(t0);
         write_png(&dir2.join("b.png"));
         quiet.tick_gallery(t0 + gallery::SCAN_EVERY);
@@ -2418,6 +2421,108 @@ and another one"));
         app.gallery.auto_printed = 3;
         app.set_auto_print(false);
         assert!(app.gallery.queue.is_empty() && app.gallery.auto_printed == 0 && !app.gallery.auto);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_gallery_folder_is_not_walked_while_off_screen_with_the_watcher_off() {
+        let (mut app, _rx, dir) = gallery_app("idle-scan", false, true);
+        write_png(&dir.join("old.png"));
+        let t0 = Instant::now();
+        app.mode = Mode::Image;
+        app.drawer_open = true;
+        assert_eq!(app.tick_gallery(t0), Some(gallery::SCAN_EVERY), "on screen: the tick keeps its schedule");
+        assert_eq!(app.gallery.scan_count, 1);
+        assert_eq!(app.gallery.entries.len(), 1);
+        assert_eq!(app.tick_gallery(t0 + gallery::SCAN_EVERY), Some(gallery::SCAN_EVERY));
+        assert_eq!(app.gallery.scan_count, 2, "still on screen: walked again at the interval");
+
+        // Away from the gallery, watcher off: no walk, and no wake-up asked for. The ticks
+        // stay inside the interval since the last walk (t0 + 2 s, SCAN_EVERY after t0) on
+        // purpose, so the return below can only rescan because coming back forces it: the
+        // last of them is at t0 + 3.9 s, still inside that interval.
+        app.mode = Mode::Text;
+        app.drawer_open = false;
+        write_png(&dir.join("new.png"));
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        assert!(app.tick_gallery(ms(2_500)).is_none(), "off screen: nothing schedules a look");
+        assert!(app.tick_gallery(ms(3_000)).is_none());
+        assert_eq!(app.gallery.scan_count, 2, "the folder was not walked while away");
+        assert_eq!(app.gallery.entries.len(), 1, "what arrived meanwhile is not listed yet");
+
+        // On screen again but the window put away: still no walk.
+        app.mode = Mode::Image;
+        app.drawer_open = true;
+        app.window_active = false;
+        assert!(app.tick_gallery(ms(3_500)).is_none(), "window away: no look either");
+        assert_eq!(app.gallery.scan_count, 2);
+
+        // Coming back (window active, tab and drawer as the user drives them) rescans at
+        // once — 3.9 s is inside the interval since the walk at 2 s, so only the forced
+        // return look can explain the new picture showing up now.
+        app.window_active = true;
+        app.mode = Mode::Text;
+        app.drawer_open = false;
+        app.switch_mode(Mode::Image);
+        app.toggle_drawer();
+        assert_eq!(app.tick_gallery(ms(3_900)), Some(gallery::SCAN_EVERY));
+        assert_eq!(app.gallery.scan_count, 3, "the return to the gallery walks the folder");
+        assert_eq!(app.gallery.entries.len(), 2, "and the picture dropped meanwhile is listed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_watcher_keeps_scanning_off_screen_and_prints_a_new_nested_picture_exactly_once() {
+        let (mut app, mut rx, dir) = gallery_app("watch-sched", true, true);
+        let sub = dir.join("holidays");
+        std::fs::create_dir_all(&sub).unwrap();
+        write_png(&sub.join("old.png"));
+        let t0 = Instant::now();
+        // Text tab, drawer shut (the gallery_app defaults): the watcher still walks.
+        assert_eq!(app.mode, Mode::Text);
+        assert!(!app.drawer_open);
+        assert_eq!(app.tick_gallery(t0), Some(gallery::SCAN_EVERY), "watching: the tick keeps its schedule off screen");
+        assert_eq!(app.gallery.scan_count, 1);
+        assert!(rx.try_recv().is_err(), "the first look only notes the nested picture already there");
+        write_png(&sub.join("new.png"));
+        assert_eq!(app.tick_gallery(t0 + gallery::SCAN_EVERY), Some(gallery::SCAN_EVERY));
+        assert!(rx.try_recv().is_err(), "first sight: still being copied");
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))), "settled: the new nested picture prints");
+        assert_eq!(app.gallery.auto_printed, 1);
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 3);
+        assert!(rx.try_recv().is_err(), "and never twice");
+        assert_eq!(app.gallery.auto_printed, 1);
+        assert_eq!(app.gallery.scan_count, 4, "every interval walked the folder, off screen included");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn returning_to_the_gallery_never_auto_prints_what_was_already_there() {
+        let (mut app, mut rx, dir) = gallery_app("return-prime", false, true);
+        write_png(&dir.join("old.png"));
+        let t0 = Instant::now();
+        // Watcher off and gallery off screen: the folder has never been looked at, so the
+        // watcher below starts unprimed with a picture already in it.
+        assert!(app.tick_gallery(t0).is_none());
+        assert_eq!(app.gallery.scan_count, 0);
+        app.set_auto_print(true);
+        app.switch_mode(Mode::Image);
+        app.toggle_drawer();
+        app.tick_gallery(t0 + gallery::SCAN_EVERY);
+        assert_eq!(app.gallery.entries.len(), 1, "the return look lists what was there");
+        assert!(rx.try_recv().is_err(), "but prints none of it: that look only takes note");
+        assert!(app.gallery.queue.is_empty() && app.gallery.auto_printed == 0);
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
+        assert!(rx.try_recv().is_err(), "settled or not, yesterday's picture never prints");
+        // A picture dropped only now is a real arrival and still prints, once.
+        write_png(&dir.join("new.png"));
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 3);
+        assert!(rx.try_recv().is_err(), "first sight");
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 4);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))), "the new one prints");
+        assert_eq!(app.gallery.auto_printed, 1);
+        assert!(rx.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

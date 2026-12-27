@@ -371,6 +371,16 @@ pub struct App {
     pub gallery_limit: usize,
     /// Whether the gallery groups by day and month, kept between runs (`group_by_date`).
     pub group_by_date: bool,
+    /// Whether the window is in front of the user (not minimised or put away). No focus signal
+    /// reaches `App` yet — nothing in the shell reports focus or occlusion, and `fx_on` is the
+    /// effects switch, not a pause — so this rests at `true` (unknown counts as active). The
+    /// gallery tick reads it, so a shell that learns the state can stop the folder walks while
+    /// the window is away until the user comes back (see `tick_gallery`).
+    pub window_active: bool,
+    /// Whether the picture gallery was on screen at the last gallery tick (Image tab, drawer
+    /// open, window active). The tick spots the false-to-true edge — however the user got
+    /// there: tab, rail tile, drawer caret — and rescans at once.
+    pub gallery_visible: bool,
     /// A gallery picture is being dragged; the compositor feeds in where the pointer is.
     pub drag: Option<ThumbDrag>,
     pub pointer: Option<(f32, f32)>,
@@ -503,6 +513,8 @@ impl Default for App {
             gallery: Gallery { limit: gallery_limit, group_by_date, ..Gallery::default() },
             gallery_limit,
             group_by_date,
+            window_active: true,
+            gallery_visible: false,
             drag: None,
             pointer: None,
             over_stage: false,
@@ -2135,6 +2147,13 @@ impl App {
         let on = on && !self.review_mode;
         self.gallery.auto = on;
         self.gallery.auto_printed = 0;
+        if on {
+            // Re-prime the watcher: the next look only notes what is already there. While the
+            // watcher was off and the gallery off screen the folder was not walked, so a
+            // picture dropped in meanwhile must count as pre-existing, never as an arrival
+            // the watcher may print (the anti-reprint rule the first look always honoured).
+            self.gallery.watch.reset();
+        }
         if !on {
             self.gallery.queue.clear();
         }
@@ -2387,25 +2406,48 @@ impl App {
         }
     }
 
-    /// Called every frame: look at the gallery folder, queue what arrived, print what is waiting.
-    /// Returns when to look again.
+    /// Called every frame: look at the gallery folder when there is a reason to, queue what
+    /// arrived, print what is waiting. Returns when to look again.
+    ///
+    /// Looking is recursive and used to happen every `SCAN_EVERY` whatever the user was doing.
+    /// Now the folder is walked only while the watcher is on (`gallery.auto`: it must notice
+    /// arrivals, sub-folders included, wherever the user is) or while the gallery is on screen
+    /// (Image tab, drawer open, window active). Off screen with the watcher off there is
+    /// nothing to do: no walk, and `None` comes back so `poll` asks for no wake-up either —
+    /// the folder is looked at again the moment the gallery comes back on screen (the
+    /// `gallery_visible` edge below forces that look, however the user got there: tab, rail
+    /// tile or drawer caret, direct flag writes included) or the folder path changes
+    /// (`set_gallery_dir` forces its own first look). Rescans are metadata only — thumbnails
+    /// are built for missing pictures only (`make_thumbs`), never redone for unchanged ones.
     pub fn tick_gallery(&mut self, now: Instant) -> Option<std::time::Duration> {
         if self.gallery.dir.is_none() && self.gallery.queue.is_empty() {
             return None;
         }
-        let (changed, arrived) = self.gallery.rescan(now);
-        if changed {
-            self.make_thumbs();
-            self.touch();
+        let watching = self.gallery.auto;
+        let visible = self.window_active && self.mode == Mode::Image && self.drawer_open;
+        if visible && !self.gallery_visible {
+            self.gallery.request_rescan();
         }
-        if self.gallery.auto && !arrived.is_empty() {
-            if let Some(name) = arrived.last().and_then(|p| p.file_name()) {
-                self.status = format!("New picture: {}", name.to_string_lossy());
+        self.gallery_visible = visible;
+        if watching || visible {
+            let (changed, arrived) = self.gallery.rescan(now);
+            if changed {
+                self.make_thumbs();
+                self.touch();
             }
-            self.gallery.queue.extend(arrived);
+            if watching && !arrived.is_empty() {
+                if let Some(name) = arrived.last().and_then(|p| p.file_name()) {
+                    self.status = format!("New picture: {}", name.to_string_lossy());
+                }
+                self.gallery.queue.extend(arrived);
+            }
         }
         self.drain_gallery_queue();
-        Some(gallery::SCAN_EVERY)
+        if watching || visible || !self.gallery.queue.is_empty() {
+            Some(gallery::SCAN_EVERY)
+        } else {
+            None
+        }
     }
 
     /// How hot the flames at the paper slot are, 0 to 1: rising with the job, dying down after it,
