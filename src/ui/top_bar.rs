@@ -227,16 +227,29 @@ pub(super) fn atelier_gear_button(s: &App) -> El {
         .child(icon(&ATELIER_GEAR, 18.0).color(if open { coral() } else { ink() }).a11y_hidden())
 }
 
-/// The Atelier header: one compact row — brand and mode tabs on the left, the always-visible
-/// printer pill and App Settings gear on the right — on an 8 pt spacing rhythm.
+/// The Atelier header: one compact row — the brand on the left, the mode tabs in the middle,
+/// the always-visible printer pill and App Settings gear on the right — on an 8 pt spacing
+/// rhythm. The left and right zones both `.grow(1.0)`, and Rune's `grow` is `flex: 1 1 0`
+/// (zero basis), so the two zones always split whatever the tabs leave exactly in half: the
+/// tabs sit at the bar's centre whatever the pill shows, offline or online. At the 960 pt
+/// minimum window each zone is still wide enough for what it holds — the brand, capped by its
+/// own 240 pt, on the left, and pill + gear packed to the right edge on the right.
 #[allow(dead_code)]
 pub(super) fn atelier_top_bar(s: &App) -> El {
     let left = row()
         .key("atelier-bar-left")
+        .grow(1.0)
         .gap(8.0)
         .center_y()
-        .child(brand(s))
-        .child(atelier_mode_tabs(s));
+        .child(brand(s));
+    let right = row()
+        .key("atelier-bar-right")
+        .grow(1.0)
+        .gap(8.0)
+        .center_y()
+        .justify_end()
+        .child(top_printer_pill(s))
+        .child(atelier_gear_button(s));
     row()
         .key("top-bar")
         .w_full()
@@ -244,9 +257,8 @@ pub(super) fn atelier_top_bar(s: &App) -> El {
         .gap(8.0)
         .center_y()
         .child(left)
-        .child(row().key("atelier-bar-spacer").grow(1.0))
-        .child(top_printer_pill(s))
-        .child(atelier_gear_button(s))
+        .child(atelier_mode_tabs(s))
+        .child(right)
 }
 
 
@@ -424,6 +436,117 @@ mod tests {
         }
         assert!(blocks[0].1[2] <= 240.0 + 0.5, "the brand box is wider than its 240 pt cap: {:?}", blocks[0].1);
         assert!(blocks[0].1[2] >= 180.0 - 0.5, "the brand box shrank under its 180 pt floor: {:?}", blocks[0].1);
+    }
+
+    /// The four blocks of the bar at the 960 pt minimum window, in the given link state:
+    /// every block inside the window, none overlapping its neighbour, and the brand between
+    /// its 180 pt floor and its 240 pt cap.
+    fn assert_top_bar_fits_at_960(rt: &rune::Runtime<App>, state: &str) {
+        let blocks: [(&str, [f32; 4]); 4] = [
+            ("brand", rect_of(rt, "brand")),
+            ("atelier-mode-tabs", rect_of(rt, "atelier-mode-tabs")),
+            ("top-printer-pill", rect_of(rt, "top-printer-pill")),
+            ("app-settings-gear", rect_of(rt, "app-settings-gear")),
+        ];
+        for (name, r) in &blocks {
+            assert!(r[0] >= 0.0, "{state}: {name} starts left of the window: {r:?}");
+            assert!(r[0] + r[2] <= 960.0 + 0.5, "{state}: {name} runs past the 960 pt window: {r:?}");
+        }
+        for w in blocks.windows(2) {
+            let (prev_name, prev_rect) = w[0];
+            let (next_name, next_rect) = &w[1];
+            assert!(
+                prev_rect[0] + prev_rect[2] <= next_rect[0] + 0.5,
+                "{state}: {prev_name} {prev_rect:?} overlaps {next_name} {next_rect:?} at 960 pt"
+            );
+        }
+        assert!(blocks[0].1[2] <= 240.0 + 0.5, "{state}: the brand box is wider than its 240 pt cap: {:?}", blocks[0].1);
+        assert!(blocks[0].1[2] >= 180.0 - 0.5, "{state}: the brand box shrank under its 180 pt floor: {:?}", blocks[0].1);
+    }
+
+    fn pocket_online(s: &mut App) {
+        s.link = Link::Online("Mini Pocket Printer_BLE".into());
+        s.preferred = Some("Mini Pocket Printer_BLE".into());
+        s.preferred_kind = Some(protocol::Kind::Pocket);
+        s.battery = Some(82);
+        s.rssi = Some(-55);
+    }
+
+    #[test]
+    fn atelier_mode_tabs_are_centered_in_the_top_bar_at_1180pt() {
+        let _guard = SettingsGuard::new();
+        // The two sides must stay balanced in every mode and link state: the online pill
+        // (LED, battery gauge and percentage, signal bars, chevron) is wider than the
+        // offline one, and the selected tab's semibold label widens the tab strip, so a
+        // layout that merely balanced the left block against the right block would drift.
+        for (mode, online) in [
+            (Mode::Text, false),
+            (Mode::Image, false),
+            (Mode::Text, true),
+            (Mode::Image, true),
+            (Mode::Codes, true),
+            (Mode::Terminal, false),
+        ] {
+            let rt = scene_at((1180.0, 940.0), |s| {
+                s.mode = mode;
+                if online {
+                    pocket_online(s);
+                }
+            });
+            let bar = rect_of(&rt, "top-bar");
+            let tabs = rect_of(&rt, "atelier-mode-tabs");
+            let bar_cx = bar[0] + bar[2] * 0.5;
+            let tabs_cx = tabs[0] + tabs[2] * 0.5;
+            assert!(
+                (tabs_cx - bar_cx).abs() <= 16.0,
+                "{} mode, {}: the mode tabs {:?} are centred at {tabs_cx:.1}, off the top bar {:?} centre {bar_cx:.1} by {:.1} pt",
+                mode.label(),
+                if online { "online" } else { "offline" },
+                tabs,
+                bar,
+                (tabs_cx - bar_cx).abs()
+            );
+            assert_top_bar_blocks_ordered(&rt, mode.label(), online);
+        }
+    }
+
+    /// At 1180 pt the four blocks also stay in order and inside the bar while centred.
+    fn assert_top_bar_blocks_ordered(rt: &rune::Runtime<App>, mode_label: &str, online: bool) {
+        let blocks: [(&str, [f32; 4]); 4] = [
+            ("brand", rect_of(rt, "brand")),
+            ("atelier-mode-tabs", rect_of(rt, "atelier-mode-tabs")),
+            ("top-printer-pill", rect_of(rt, "top-printer-pill")),
+            ("app-settings-gear", rect_of(rt, "app-settings-gear")),
+        ];
+        let bar = rect_of(rt, "top-bar");
+        let state = format!("1180 pt, {mode_label} mode, {}", if online { "online" } else { "offline" });
+        for (name, r) in &blocks {
+            assert!(r[0] >= bar[0] - 0.5, "{state}: {name} {r:?} starts before the bar {bar:?}");
+            assert!(r[0] + r[2] <= bar[0] + bar[2] + 0.5, "{state}: {name} {r:?} runs past the bar {bar:?}");
+        }
+        for w in blocks.windows(2) {
+            let (prev_name, prev_rect) = w[0];
+            let (next_name, next_rect) = &w[1];
+            assert!(
+                prev_rect[0] + prev_rect[2] <= next_rect[0] + 0.5,
+                "{state}: {prev_name} {prev_rect:?} overlaps {next_name} {next_rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn atelier_top_bar_fits_960pt_offline_and_online_without_overlap() {
+        let _guard = SettingsGuard::new();
+        // Offline first, then the real online shape: the pocket pill carries its LED,
+        // battery gauge and percentage, signal bars and chevron, so it is the widest the
+        // right zone ever gets at the minimum window width.
+        let rt = scene_at((960.0, 720.0), |_| {});
+        assert_top_bar_fits_at_960(&rt, "offline");
+        let rt = scene_at((960.0, 720.0), pocket_online);
+        assert!(has_text(&rt, "82%"), "the online 960 pt scene lost its battery percentage");
+        assert!(has_key(&rt, "top-printer-battery"), "the online 960 pt scene lost its battery gauge");
+        assert!(has_key(&rt, "top-printer-signal"), "the online 960 pt scene lost its signal bars");
+        assert_top_bar_fits_at_960(&rt, "online");
     }
 
     #[test]
