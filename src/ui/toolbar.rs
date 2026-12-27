@@ -1,7 +1,7 @@
 //! The settings strip: text, image, font, frame and preset controls, and the print options.
 
 use rune::tok::{motion, type_};
-use rune::{Color, Drag, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Color, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ScrollBar, SegmentedControl, TextInput, glyphs};
 use crate::app::{App, Mode, Popover};
 use crate::jobs::clamp_copies;
@@ -329,8 +329,61 @@ fn toolbar_ink_control(s: &App, inverted: bool, setter: fn(&mut App, bool)) -> E
         .child(toolbar_ink_choice("toolbar-ink-white", "White", "White on black", true, inverted, letter, paper, setter))
 }
 
+/// The profile picture of a theme that shows one (the tweet): a file, not a line on the paper,
+/// so it keeps a picker of its own in the Text toolbar. Compact pills in the toolbar's own
+/// style: `Avatar…` (or `Change…` once a picture is set) opens the picture file
+/// dialog and writes the chosen path into the `avatar` field, `Clear` empties that field (the
+/// theme then draws a ring with the author's initials), and the trailing text names the file
+/// that is set. Absent entirely on themes with no `avatar` field.
+fn avatar_pick(s: &App) -> Option<El> {
+    let label = s.theme.fields().iter().find(|f| f.key == "avatar")?.label;
+    let path = s.theme_edits.get("avatar").map(|e| e.display().0.trim().to_string()).unwrap_or_default();
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+    let choose = if path.is_empty() { "Avatar\u{2026}" } else { "Change\u{2026}" };
+    Some(
+        row()
+            .key("toolbar-avatar")
+            .gap(6.0)
+            .center_y()
+            .child(
+                toolbar_pill("toolbar-avatar-pick", format!("{label}: choose a profile picture"), false)
+                    .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
+                        let dialog = FileDialogOptions { title: "Choose a profile picture".into(), ..Default::default() }
+                            .filter("Pictures", &["png", "jpg", "jpeg", "bmp", "gif", "webp"]);
+                        tx.open_file(dialog, move |s: &mut App, result, _| {
+                            // Errors are dropped here, so a dialog already showing (Rune's
+                            // "already open") is a no-op already, and a picker that cannot
+                            // open leaves the avatar as it was.
+                            if let Ok(Some(path)) = result {
+                                s.edit_for("avatar").replace_text(path.to_string_lossy().to_string());
+                                s.touch();
+                            }
+                        });
+                    })
+                    .child(text(choose.to_string()).key("toolbar-avatar-pick-label").font(type_::LABEL).color(ink())),
+            )
+            .child(
+                toolbar_pill("toolbar-avatar-clear", format!("Clear {label}"), false)
+                    .on_press(|s: &mut App| {
+                        s.edit_for("avatar").replace_text("");
+                        s.touch();
+                    })
+                    .child(text("Clear".to_string()).key("toolbar-avatar-clear-label").font(type_::LABEL).color(ink())),
+            )
+            .child(
+                text(if name.is_empty() { "a ring with the initials".to_string() } else { name })
+                    .key("toolbar-avatar-name")
+                    .font(type_::LABEL)
+                    .color(dim())
+                    .max_w(110.0)
+                    .truncate(),
+            ),
+    )
+}
+
 /// The Text-mode centre of the toolbar: Font trigger, inline Size/Align/Ink on a plain sheet,
-/// the Frame trigger on any themed ticket, Pictograms and Presets.
+/// the Frame trigger on any themed ticket, the avatar picker on a theme that has one,
+/// Pictograms and Presets.
 fn text_toolbar_controls(s: &App) -> El {
     let o = s.text_opts;
     let mut controls = row().key("toolbar-text-controls").gap(8.0).center_y().flex_wrap();
@@ -360,6 +413,9 @@ fn text_toolbar_controls(s: &App) -> El {
     }
     if let Some(frame) = frame_trigger(s) {
         controls = controls.child(frame);
+    }
+    if let Some(pick) = avatar_pick(s) {
+        controls = controls.child(pick);
     }
     controls.child(pictograms_trigger(s)).child(presets_trigger(s))
 }
@@ -622,8 +678,10 @@ fn frames_popover_body(s: &App) -> El {
         .child(text("Press the chosen frame again to clear it.".to_string()).font(type_::LABEL).color(dim()).wrap())
 }
 
-/// The Pictograms popover: "None / Clear" followed by the forty-two vendored monochrome icons
-/// in a scrollable grid. A press adds a pictogram to the ticket; Clear removes every placement.
+/// The Pictograms popover: the pictograms actually on the ticket first, each a compact cream
+/// paper chip with its own cross to remove just that one, then "None / Clear" and the forty-two
+/// vendored monochrome icons in a scrollable grid. A press adds a pictogram to the ticket;
+/// Clear removes every placement.
 fn pictograms_popover_body(s: &App) -> El {
     let paper = style::paper();
     let clear = row()
@@ -668,14 +726,65 @@ fn pictograms_popover_body(s: &App) -> El {
         ));
         tiles = tiles.child(chip);
     }
-    let scroll = col()
-        .key("toolbar-icons-scroll")
+    // The placed chips and Clear are pinned above the grid's own scroll viewport inside one
+    // fixed 150 pt block: the grid viewport shrinks by exactly what they take (30 pt for the
+    // placed strip, 32 pt for Clear, 8 pt gaps), so pinning a pictogram never grows the
+    // popover. The block keeps the `toolbar-icons-scroll` key and its 150 pt height.
+    let placed_h = if s.placements.is_empty() { 0.0 } else { 30.0 };
+    let gaps_h = if placed_h > 0.0 { 16.0 } else { 8.0 };
+    let grid = col()
+        .key("toolbar-icons-grid-scroll")
         .w_full()
-        .h(150.0)
+        .h(150.0 - placed_h - 32.0 - gaps_h)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(tiles)
         .scroll_bar(kit());
-    col().w_full().gap(8.0).child(clear).child(scroll)
+    let mut block = col().key("toolbar-icons-scroll").w_full().h(150.0).gap(8.0);
+    if !s.placements.is_empty() {
+        // The pictograms on the ticket, one compact cream paper chip each, rebuilt every frame
+        // so the index captured by each cross always matches the placement it removes, even
+        // after earlier ones go. The cross is a sibling of the preview, never nested inside a
+        // press target of its own, so a press on it removes exactly that placement. The strip
+        // is one chip tall and clipped, like the old settings card: pinning a dozen icons never
+        // grows the popover, however many wrap below the fold.
+        let mut placed = row().key("toolbar-placed-icons").w_full().h(30.0).gap(6.0).flex_wrap().clip_rounded(0.0);
+        for (index, p) in s.placements.iter().enumerate() {
+            let name = p.name.clone();
+            let mut chip = row()
+                .key(format!("placed-icon-{index}"))
+                .h(30.0)
+                .px(6.0)
+                .gap(4.0)
+                .center_y()
+                .radius(6.0)
+                .fill(paper)
+                .border(1.0, ink().alpha(0.12))
+                .help(format!("{} ({}, {})", p.name, p.x, p.y));
+            if let Some(image) = s.icon_thumbs.get(p.name.as_str()) {
+                chip = chip.child(el().size(20.0, 20.0).pixels_fit(image.pixels(), SurfaceFit::Fit));
+            } else {
+                // No preview raster yet: the pictogram's own name, in the paper's brown ink,
+                // which stays readable on the cream chip in every palette.
+                chip = chip.child(text(name.clone()).font(type_::LABEL).color(style::paper_brown()).truncate());
+            }
+            // Paper-kit ink is dark, so the cross reads on the cream swatch in every palette;
+            // its own label names the pictogram it removes.
+            let cross = row()
+                .key(format!("placed-icon-close-{index}"))
+                .role("button")
+                .label(format!("Remove {name}"))
+                .help(format!("Remove {name}"))
+                .focusable(true)
+                .size(20.0, 20.0)
+                .center()
+                .radius(10.0)
+                .on_press(move |s: &mut App| s.remove_icon(index))
+                .child(icon(&glyphs::CLOSE, 11.0).color(style::paper_kit().c.text_base));
+            placed = placed.child(chip.child(cross));
+        }
+        block = block.child(placed);
+    }
+    block.child(clear).child(grid)
 }
 
 /// The Presets popover: a name input with Save, then the saved presets as rows that apply or
@@ -1549,6 +1658,79 @@ mod tests {
         click_key(&mut rt, "toolbar-pictograms-clear");
         assert!(rt.state.placements.is_empty(), "None / Clear did not remove the placements");
         assert!(rt.state.icon.is_empty());
+    }
+
+    #[test]
+    fn tweet_theme_exposes_avatar_controls_plain_and_receipt_do_not() {
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.set_theme(Theme::Tweet);
+            s.edit_for("avatar").replace_text(r"C:\pics\me.png");
+        });
+        assert!(has_key(&rt, "toolbar-avatar"), "the avatar picker is missing on the Tweet theme");
+        assert!(has_key(&rt, "toolbar-avatar-pick"), "the avatar choose pill is missing");
+        assert!(has_key(&rt, "toolbar-avatar-clear"), "the avatar clear pill is missing");
+        assert_eq!(
+            element_with(&rt, "toolbar-avatar-pick").label.as_deref(),
+            Some("Profile picture: choose a profile picture"),
+            "the avatar pill's accessible name should say what it chooses"
+        );
+        assert!(has_text(&rt, "Change\u{2026}"), "a set avatar should offer to change it");
+        assert!(has_text(&rt, "me.png"), "the chosen file's name should be shown");
+        assert!(has_text(&rt, "Clear"), "the clear pill label is missing");
+        // The choose pill itself is not pressed here: it opens a native file dialog, which a
+        // headless test must never spawn. Its presence, key and accessible name are pinned
+        // above; the clear pill is pressed for real and must empty the avatar field.
+        click_key(&mut rt, "toolbar-avatar-clear");
+        assert_eq!(
+            rt.state.theme_edits.get("avatar").map(|e| e.display().0),
+            Some(String::new()),
+            "Clear did not empty the avatar field"
+        );
+        assert!(has_text(&rt, "Avatar\u{2026}"), "a cleared avatar should offer to choose one");
+        assert!(has_text(&rt, "a ring with the initials"), "a cleared avatar should name the fallback drawing");
+
+        let plain = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+        });
+        for key in ["toolbar-avatar", "toolbar-avatar-pick", "toolbar-avatar-clear"] {
+            assert!(!has_key(&plain, key), "{key} must stay hidden on Theme::Plain");
+        }
+        let receipt = scene(|s| {
+            s.mode = Mode::Text;
+            s.set_theme(Theme::Receipt);
+        });
+        for key in ["toolbar-avatar", "toolbar-avatar-pick", "toolbar-avatar-clear"] {
+            assert!(!has_key(&receipt, key), "{key} must stay hidden on Theme::Receipt");
+        }
+    }
+
+    #[test]
+    fn pictograms_popover_placed_chips_remove_only_that_placement() {
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.add_icon("airplane-fill");
+            s.add_icon("heart-fill");
+        });
+        click_key(&mut rt, "toolbar-pictograms-trigger");
+        assert_eq!(rt.state.active_popover, Some(Popover::Pictograms));
+        assert_eq!(rt.state.placements.len(), 2, "the scene should start with two placements");
+        for key in ["placed-icon-0", "placed-icon-1", "placed-icon-close-0", "placed-icon-close-1"] {
+            assert!(has_key(&rt, key), "placed pictogram chip {key} is missing");
+        }
+        let chip_top = rect_of(&rt, "placed-icon-close-0")[1];
+        let clear_top = rect_of(&rt, "toolbar-pictograms-clear")[1];
+        assert!(
+            chip_top < clear_top,
+            "the placed chips ({chip_top:.1}) should sit above None / Clear ({clear_top:.1}) at the top of the popover"
+        );
+        click_key(&mut rt, "placed-icon-close-0");
+        assert_eq!(rt.state.placements.len(), 1, "the cross did not remove a placement");
+        assert_eq!(rt.state.placements[0].name, "heart-fill", "only the first placement should be gone");
+        assert!(has_key(&rt, "placed-icon-close-0"), "the surviving chip should be reindexed to 0");
+        assert!(!has_key(&rt, "placed-icon-close-1"), "the removed chip's cross should be gone");
+        assert_eq!(rt.state.active_popover, Some(Popover::Pictograms), "removing a placement closed the popover");
     }
 
     static PRESET_UI_FILE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
