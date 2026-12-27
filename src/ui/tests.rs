@@ -2195,7 +2195,7 @@ fn the_frame_pills_stay_inside_the_frames_popover() {
 fn atelier_hooks_start_closed_and_empty() {
     let app = App::default();
     assert_eq!(app.active_popover, None, "no popover is open at startup");
-    assert!(app.theme_search.is_empty(), "the theme search starts empty");
+    assert!(app.theme_search_text().is_empty(), "the theme search starts empty");
     assert!(app.collapsed_families.is_empty(), "no family is folded at startup");
 }
 

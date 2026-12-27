@@ -1,23 +1,15 @@
-//! The gallery column: the themes panel, its tiles, the mode rail and the image gallery section.
+//! The Atelier library drawer: the theme and picture tiles, the picture-folder gallery, and the
+//! per-mode library panels (Text: live search, Favourites and collapsible family groups; Image:
+//! the gallery; Codes and Terminal: their side panels, delegated to their own modules).
 
 use rune::tok::type_;
 use rune::{Color, Drag, El, FileDialogOptions, Key, KeyEvent, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ScrollBar, glyphs};
+use rune_kit::{Button, ButtonVariant, ScrollBar, TextInput, glyphs};
 use crate::app::{App, Mode};
 use crate::render::{self, Family, Theme};
 use crate::style::{self, amber, coral, dim, ink, panel};
 
-use super::{SIDE_PANEL_W, RAIL_W, RAIL_PAD, ROW_GAP, SCROLL_FOOT, HIT, kit, caption, card, hit_area, row_label, switch_row, fold_button};
-
-/// The width of the left column: the gallery's panel when it is open, the rail when it is shut.
-pub(crate) fn left_column_w(open: bool) -> f32 {
-    if open { SIDE_PANEL_W } else { RAIL_W }
-}
-
-/// A mode tile's side: the rail's width minus its padding on either side, so the tiles are squares.
-pub(crate) fn rail_tile_side() -> f32 {
-    RAIL_W - 2.0 * RAIL_PAD
-}
+use super::{ROW_GAP, SCROLL_FOOT, HIT, kit, caption, card, hit_area, row_label, switch_row, print_key, segmented_press_over};
 
 /// Size of a theme's picture in the gallery, in points.
 pub(crate) const THEME_W: f32 = 92.0;
@@ -215,7 +207,14 @@ pub(crate) fn gallery_section(s: &App) -> El {
                         .gap(8.0)
                         .center_y()
                         .child(
-                            Button::new("◀ Back")
+                            // The back arrow is a vector caret turned left, not a raw triangle
+                            // glyph in the label text (Wave B3a: no raw triangles left in this file).
+                            Button::new("Back")
+                                .label_with(|font, ink| {
+                                    row().gap(4.0).center_y()
+                                        .child(icon(&glyphs::CARET_RIGHT, 14.0).color(ink).rotate(std::f32::consts::PI).a11y_hidden())
+                                        .child(text("Back".to_string()).font(font).color(ink))
+                                })
                                 .on_press(|s: &mut App| s.leave_gallery_folder())
                                 .build(kit())
                                 .key("gallery-folder-back"),
@@ -328,47 +327,6 @@ pub(crate) fn gallery_section(s: &App) -> El {
     col().w_full().gap(8.0).child(caption("Gallery")).child(body)
 }
 
-/// One mode of the shut gallery's rail: the mode's own word in a square tile, coral when it is the
-/// one on screen. Pressing it opens the gallery on that mode.
-// TP-84: selection gets a heavier face + accent border, never colour-only.
-pub(crate) fn mode_tile(mode: Mode, selected: bool) -> El {
-    col()
-        .key(format!("rail-mode-{}", mode.label()))
-        .role("tab")
-        .label(mode.label())
-        .focusable(true)
-        .w_full()
-        .h(rail_tile_side())
-        .center()
-        .radius(12.0)
-        .fill(if selected { coral() } else { panel() })
-        .border(if selected { 2.0 } else { 0.0 }, coral())
-        .child(text(mode.label().to_string()).font(if selected { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL }).color(if selected { Color::BLACK } else { dim() }).wrap_anywhere().w_full().align(rune::Align::Center))
-        .on_press(move |s: &mut App| {
-            if !s.drawer_open {
-                s.toggle_drawer();
-            }
-            s.switch_mode(mode);
-        })
-}
-
-/// The gallery, shut: the four modes as tiles down the left edge, and the caret that opens the panel.
-pub(crate) fn mode_rail(s: &App) -> El {
-    let mut rail = col()
-        .key("mode-rail")
-        .w(left_column_w(false))
-        .h_full()
-        .padding(RAIL_PAD)
-        .gap(RAIL_PAD)
-        .radius(12.0)
-        .fill(style::bg_top())
-        .border(1.0, Color::WHITE.alpha(0.08));
-    for mode in Mode::ALL {
-        rail = rail.child(mode_tile(mode, s.mode == mode));
-    }
-    rail.child(fold_button(false, rail_tile_side()))
-}
-
 // ---- Atelier Lot 3: the 280 pt Library drawer -------------------------------
 
 /// Width of the Atelier library drawer, in points.
@@ -398,101 +356,51 @@ fn family_slug(family: Family) -> &'static str {
     }
 }
 
-/// Key handler of the Atelier live search box: text typed appends to App::theme_search,
-/// Backspace deletes the last character, Escape clears a non-empty query.
-fn atelier_search_key(s: &mut App, e: &KeyEvent, _: &mut Tx) -> bool {
-    match &e.key {
-        Key::Text(text) if !e.mods.cmd && !e.mods.ctrl => {
-            let mut changed = false;
-            for ch in text.chars() {
-                if !ch.is_control() {
-                    s.theme_search.push(ch);
-                    changed = true;
-                }
-            }
-            if changed {
-                s.touch();
-            }
-            true
-        }
-        Key::Backspace => {
-            if s.theme_search.pop().is_some() {
-                s.touch();
-            }
-            true
-        }
-        Key::Escape => {
-            if !s.theme_search.is_empty() {
-                s.theme_search.clear();
-                s.touch();
-                true
-            } else {
-                false
-            }
-        }
-        _ => false,
+/// Key handler of the Atelier search box, run before the editor (Rune `on_input_key`):
+/// Escape clears a non-empty query and is consumed; anything else is delegated to
+/// `print_key`, so Ctrl+P still prints and an Escape on an empty search still closes
+/// the drawer through `key_shortcut`. Typing and Backspace are the editor's own work
+/// on the `TextEdit`.
+fn theme_search_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if matches!(e.key, Key::Escape) && !s.theme_search_text().is_empty() {
+        s.clear_theme_search();
+        return true;
     }
+    print_key(s, e, tx)
 }
 
-/// The live search field of the Text library. App::theme_search is a String (no TextEdit field
-/// exists on App), so this is a focusable textbox pill whose key handler edits that String
-/// directly, with the same placeholder and clear cross as a kit TextInput.
+/// The live search field of the Text library: the kit's native `TextInput` over
+/// `App::theme_search` (a `TextEdit`), with the search glyph leading, the themed
+/// placeholder, and a 36 pt clear cross trailing whenever the query is non-empty.
 fn atelier_search_field(s: &App, count: usize) -> El {
-    let query = s.theme_search.trim();
-    let mut field = row()
-        .key("theme-search")
-        .role("textbox")
+    let mut input = TextInput::new(&s.theme_search)
         .label("Search themes")
-        .focusable(true)
-        .w_full()
-        .h(36.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(10.0)
-        .fill(Color::BLACK.alpha(0.22))
-        .border(1.0, style::control_border())
-        .on_key(atelier_search_key)
-        .child(icon(&glyphs::SEARCH, 14.0).color(dim()).a11y_hidden());
-    if query.is_empty() {
-        field = field.child(
-            text(format!("Search {count} themes…"))
-                .key("theme-search-placeholder")
-                .font(type_::LABEL)
-                .color(dim())
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        );
-    } else {
-        field = field
-            .child(
-                text(s.theme_search.clone())
-                    .key("theme-search-text")
-                    .font(type_::LABEL)
-                    .color(ink())
-                    .truncate()
-                    .grow(1.0)
-                    .min_w(0.0),
-            )
-            .child(
-                row()
-                    .key("theme-search-clear")
-                    .role("button")
-                    .label("Clear search")
-                    .help("Clear search")
-                    .focusable(true)
-                    .size(36.0, 36.0)
-                    .center()
-                    .radius(8.0)
-                    .on_press(|s: &mut App| {
-                        s.theme_search.clear();
-                        s.touch();
-                    })
-                    .child(text("×".to_string()).font(type_::BODY).color(dim())),
-            );
+        .placeholder(format!("Search {count} themes…"))
+        .width(None)
+        .height(36.0)
+        .leading_icon(&glyphs::SEARCH)
+        .leading_icon_size(14.0)
+        .on_key(theme_search_key)
+        .on_edit(|s: &mut App| &mut s.theme_search);
+    if !s.theme_search_text().is_empty() {
+        // Kit hover/pressed overlays (the repo convention, see top_bar.rs): the press
+        // overlay goes through segmented_press_over so press-over-hover lands on c.pressed.
+        let clear = row()
+            .key("theme-search-clear")
+            .role("button")
+            .label("Clear search")
+            .help("Clear search")
+            .focusable(true)
+            .size(36.0, 36.0)
+            .center()
+            .radius(8.0)
+            .hover(kit().c.hover)
+            .press(segmented_press_over(kit().c.hover, kit().c.pressed))
+            .on_press(|s: &mut App| s.clear_theme_search())
+            .child(icon(&glyphs::CLOSE, 14.0).color(dim()).a11y_hidden());
+        input = input.trailing(clear);
     }
-    field
+    input.build(kit()).key("theme-search")
 }
 
 /// Whether a theme matches the already-lowercased search query by name, tagline or family.
@@ -532,8 +440,14 @@ fn atelier_family_header(family: Family, count: usize, open: bool, can_toggle: b
         .child(text(count.to_string()).key(format!("atelier-family-count-{slug}")).font(type_::LABEL).color(dim()));
     if can_toggle {
         // Only an unfiltered list honours the collapse set; while searching the family is forced
-        // open and its header must not silently mutate collapsed_families.
-        header = header.role("button").on_press(move |s: &mut App| s.toggle_family_collapse(family));
+        // open and its header must not silently mutate collapsed_families. The kit hover/pressed
+        // overlays (segmented_press_over convention, top_bar.rs) ride only on the toggleable
+        // header: the inert one (role none, below) must not paint as if a press would do anything.
+        header = header
+            .role("button")
+            .hover(kit().c.hover)
+            .press(segmented_press_over(kit().c.hover, kit().c.pressed))
+            .on_press(move |s: &mut App| s.toggle_family_collapse(family));
     } else {
         header = header.role("none");
     }
@@ -546,7 +460,7 @@ fn atelier_theme_library(s: &App) -> El {
     let label_target = s.on_a_label_printer();
     let target = if label_target { render::Target::Label } else { render::Target::Pocket };
     let available = render::themes_for(target);
-    let query = s.theme_search.trim().to_lowercase();
+    let query = s.theme_search_text().trim().to_lowercase();
     let matching: Vec<Theme> = available.iter().copied().filter(|t| theme_matches_query(*t, &query)).collect();
     let mut content = col().key("atelier-library-content").w_full().gap(12.0);
     content = content.child(atelier_search_field(s, available.len()));
@@ -708,6 +622,9 @@ pub(super) fn atelier_library(s: &App) -> El {
                         .truncate(),
                 )
                 .child(
+                    // Kit hover/pressed overlays (segmented_press_over convention, top_bar.rs).
+                    // The glyph is CHEVRON_DOWN turned clockwise to point at the left edge the
+                    // drawer folds to (there is no CHEVRON_LEFT glyph; same turn as fold_button).
                     row()
                         .key("atelier-library-collapse")
                         .role("button")
@@ -718,8 +635,10 @@ pub(super) fn atelier_library(s: &App) -> El {
                         .center()
                         .radius(8.0)
                         .border(1.0, style::control_border())
+                        .hover(kit().c.hover)
+                        .press(segmented_press_over(kit().c.hover, kit().c.pressed))
                         .on_press(|s: &mut App| s.toggle_drawer())
-                        .child(text("◀".to_string()).font(type_::LABEL).color(dim())),
+                        .child(icon(&glyphs::CHEVRON_DOWN, 14.0).key("atelier-library-collapse-icon").color(dim()).rotate(std::f32::consts::FRAC_PI_2).a11y_hidden()),
                 ),
         )
         .child(
@@ -824,6 +743,59 @@ mod tests {
             .unwrap_or_else(|| panic!("no element keyed {key}"))
     }
 
+    /// Pins the process-global palette for the whole test, under the settings lock the other
+    /// palette-pinning tests use (`ui/tests.rs`): `style::pal()` is global, so a parallel test
+    /// swapping palettes mid-render races every element and accessibility read below.
+    struct PaletteGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        old: crate::style::PaletteId,
+    }
+
+    impl PaletteGuard {
+        fn new() -> Self {
+            let lock = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let old = crate::style::palette_id();
+            crate::style::set_palette(crate::style::PaletteId::Discount);
+            Self { _lock: lock, old }
+        }
+    }
+
+    impl Drop for PaletteGuard {
+        fn drop(&mut self) {
+            crate::style::set_palette(self.old);
+        }
+    }
+
+    /// The accessibility node keyed `key`, searched over the whole dump.
+    fn a11y_node<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"].as_array()?.iter().find_map(|c| a11y_node(c, key))
+    }
+
+    /// The first `placeholder` in `v`'s subtree: the native TextInput carries it on its inner
+    /// `input` node, so it is read off the `theme-search` subtree, not the whole dump (where a
+    /// substring match can hit a node that is still entering, exiting or gone).
+    fn subtree_placeholder(v: &serde_json::Value) -> Option<String> {
+        if let Some(p) = v["placeholder"].as_str() {
+            return Some(p.to_owned());
+        }
+        v["children"].as_array()?.iter().find_map(subtree_placeholder)
+    }
+
+    fn search_placeholder(rt: &rune::Runtime<App>) -> Option<String> {
+        let tree = rt.accessibility_json();
+        subtree_placeholder(a11y_node(&tree, "theme-search")?)
+    }
+
+    /// The placeholder the field should show *now*: the theme count comes from the process-global
+    /// custom-theme registry, which a parallel `reload_themes` can change, so it is recomputed at
+    /// assert time instead of being snapshotted before the scene is even built.
+    fn expected_placeholder() -> String {
+        format!("Search {} themes…", render::themes_for(render::Target::Pocket).len())
+    }
+
     #[test]
     fn atelier_library_header_titles_and_collapse_button_toggle_drawer() {
         let modes = [
@@ -849,7 +821,8 @@ mod tests {
             let collapse = element_with(&rt, "atelier-library-collapse");
             assert!(collapse.rect[2] >= 36.0 && collapse.rect[3] >= 36.0, "{mode:?}: collapse hit area is {:?}, expected >= 36x36", collapse.rect);
             assert_eq!(collapse.label.as_deref(), Some("Hide library"));
-            assert!(has_text(&rt, "◀"), "{mode:?}: the collapse cross is missing its arrow");
+            assert!(has_key(&rt, "atelier-library-collapse-icon"), "{mode:?}: the collapse button is missing its chevron glyph");
+            assert!(!has_text(&rt, "◀"), "{mode:?}: a raw triangle glyph crept back into the collapse button");
             click_key(&mut rt, "atelier-library-collapse");
             assert!(!rt.state.drawer_open, "{mode:?}: the collapse button did not toggle the drawer");
             assert!(rt.state.dirty, "{mode:?}: collapsing did not request a redraw");
@@ -860,7 +833,7 @@ mod tests {
     fn theme_search_filters_by_name_tagline_family_and_shows_empty_state() {
         let by_name = scene(|s| {
             s.mode = Mode::Text;
-            s.theme_search = "RECEIPT".into();
+            s.theme_search = rune::TextEdit::new("RECEIPT");
         });
         assert!(has_key(&by_name, "theme-receipt"), "case-insensitive name search missed Receipt");
         assert!(!has_key(&by_name, "theme-wanted"), "name search left an unrelated theme visible");
@@ -868,14 +841,14 @@ mod tests {
 
         let by_tagline = scene(|s| {
             s.mode = Mode::Text;
-            s.theme_search = "wax seal".into();
+            s.theme_search = rune::TextEdit::new("wax seal");
         });
         assert!(has_key(&by_tagline, "theme-parchment"), "tagline search missed Parchment (wax seal)");
         assert!(!has_key(&by_tagline, "theme-receipt"));
 
         let by_family = scene(|s| {
             s.mode = Mode::Text;
-            s.theme_search = "TRAVEL".into();
+            s.theme_search = rune::TextEdit::new("TRAVEL");
         });
         assert!(has_key(&by_family, "theme-boarding"), "family search missed Boarding pass (Travel)");
         assert!(has_key(&by_family, "theme-flight"), "family search missed Flight ticket (Travel)");
@@ -883,7 +856,7 @@ mod tests {
 
         let empty = scene(|s| {
             s.mode = Mode::Text;
-            s.theme_search = "zzzz-no-such-theme".into();
+            s.theme_search = rune::TextEdit::new("zzzz-no-such-theme");
         });
         assert!(has_key(&empty, "atelier-search-empty"));
         assert!(has_text(&empty, "No matching theme"), "friendly empty state is missing");
@@ -893,22 +866,72 @@ mod tests {
 
     #[test]
     fn theme_search_clear_button_clears_the_query_and_restores_all_themes() {
-        let count = render::themes_for(render::Target::Pocket).len();
-        let placeholder = format!("Search {count} themes…");
-        let rt = scene(|s| {
-            s.mode = Mode::Text;
-        });
-        assert!(has_text(&rt, &placeholder), "placeholder {placeholder:?} missing; got texts of search field");
+        let _palette = PaletteGuard::new();
+        // A native TextInput paints its placeholder from the field's InputSpec, not from a
+        // text element: `ElementInfo.text` is the editor's (empty) content, so `has_text`
+        // can never see it. Rune exposes the placeholder on the field's accessibility node
+        // instead ("Tests assert on it"), carrying the exact interpolated string — read it
+        // off the `theme-search` node, and only after the scene has settled: the a11y walk
+        // drops exiting nodes and nodes whose entrance opacity is still ~0, so a read right
+        // after `scene`'s 4 frames races the entrance. The expected count is likewise
+        // recomputed at assert time (see `expected_placeholder`).
         let mut rt = scene(|s| {
             s.mode = Mode::Text;
-            s.theme_search = "receipt".into();
         });
+        settle(&mut rt);
+        assert_eq!(
+            search_placeholder(&rt).as_deref(),
+            Some(expected_placeholder().as_str()),
+            "the search field does not show its placeholder"
+        );
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme_search = rune::TextEdit::new("receipt");
+        });
+        settle(&mut rt);
         let clear = element_with(&rt, "theme-search-clear");
         assert!(clear.rect[2] >= 36.0 && clear.rect[3] >= 36.0, "clear button hit area {:?}", clear.rect);
         click_key(&mut rt, "theme-search-clear");
-        assert!(rt.state.theme_search.is_empty(), "the clear cross did not empty theme_search");
-        assert!(has_text(&rt, &placeholder), "clearing did not bring the placeholder back");
+        assert!(rt.state.theme_search_text().is_empty(), "the clear cross did not empty theme_search");
+        assert!(!has_key(&rt, "theme-search-clear"), "the clear cross stayed after clearing the search");
+        assert_eq!(
+            search_placeholder(&rt).as_deref(),
+            Some(expected_placeholder().as_str()),
+            "clearing did not bring the placeholder back"
+        );
         assert!(has_key(&rt, "theme-receipt") && has_key(&rt, "theme-wanted"), "clearing did not restore all themes");
+    }
+
+    #[test]
+    fn typing_in_the_native_search_box_filters_and_escape_clears_then_closes_the_drawer() {
+        let _palette = PaletteGuard::new();
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+        });
+        settle(&mut rt);
+        // The native TextInput takes the focus on press, like the preset name field.
+        click_key(&mut rt, "theme-search");
+        settle(&mut rt);
+        rt.key(rune::KeyEvent { key: rune::Key::Text("receipt".to_string()), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.theme_search_text(), "receipt", "typing did not edit the TextEdit behind the search box");
+        assert!(has_key(&rt, "theme-receipt") && !has_key(&rt, "theme-wanted"), "the typed query did not filter the themes");
+        assert!(has_key(&rt, "theme-search-clear"), "a typed query shows no clear cross");
+
+        // Escape on a non-empty search clears it (and only it): themes come back, drawer stays.
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(rt.state.theme_search_text().is_empty(), "Escape did not clear the search");
+        assert!(rt.state.drawer_open, "the clearing Escape also closed the drawer");
+        assert!(has_key(&rt, "theme-wanted"), "clearing the search did not restore every theme");
+
+        // Escape on the now-empty search delegates to print_key/key_shortcut: the drawer closes.
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(!rt.state.drawer_open, "Escape on an empty search did not delegate to print_key");
     }
 
     #[test]
@@ -946,14 +969,14 @@ mod tests {
         let searched = scene(|s| {
             s.mode = Mode::Text;
             s.collapsed_families.insert(Family::Shop);
-            s.theme_search = "receipt".into();
+            s.theme_search = rune::TextEdit::new("receipt");
         });
         assert!(has_key(&searched, "theme-receipt"), "search did not auto-expand the collapsed Shops family");
 
         // While searching the header is inert: clicking it must not silently mutate collapsed_families.
         let mut searching = scene(|s| {
             s.mode = Mode::Text;
-            s.theme_search = "travel".into();
+            s.theme_search = rune::TextEdit::new("travel");
         });
         assert!(has_key(&searching, "theme-boarding"));
         assert!(!searching.state.collapsed_families.contains(&Family::Travel));
