@@ -11,7 +11,7 @@ use crate::render::{self, Family};
 use crate::style::{self, amber, coral, dim, ink, panel, pink, red};
 use crate::voice;
 
-use super::{PRINT_W, PRINT_H, HIT, GHOST_SIDE_MIN_W, GHOST_TEXT_W, GHOST_PAD_X, GHOST_BODY_W, GHOST_BODY_H, GHOST_TAIL_GAP, GHOST_GAP, GHOST_EDGE, Talk, Room, GhostPlace, kit, hit_area, print_key, label_online, ghost_paper, ghost_beside, ghost_place, ghost_flying, write_layer, icon_layer, write_bar};
+use super::{PRINT_W, PRINT_H, HIT, GHOST_SIDE_MIN_W, GHOST_TEXT_W, GHOST_PAD_X, GHOST_BODY_W, GHOST_BODY_H, GHOST_TAIL_GAP, GHOST_GAP, GHOST_EDGE, Talk, Room, GhostPlace, kit, hit_area, print_key, label_online, segmented_press_over, ghost_paper, ghost_beside, ghost_place, ghost_flying, write_layer, icon_layer, write_bar};
 
 /// Thumbnails per row in the gallery, and their size in points.
 pub(crate) const THUMB: f32 = 80.0;
@@ -63,7 +63,7 @@ pub(crate) fn hero_button(s: &App, label: String, on_case: bool) -> El {
     } else {
         style::dim_soft()
     };
-    let b = row()
+    let mut b = row()
         .key("print")
         .role("button")
         .label(label.clone())
@@ -89,6 +89,19 @@ pub(crate) fn hero_button(s: &App, label: String, on_case: bool) -> El {
                 .min_w(0.0),
         )
         .help(help);
+    // The shortcut hint sits inside the pill, muted, only while Print can actually run: the
+    // screen-reader name and tooltip already carry it, so the visible hint is decorative
+    // (`a11y_hidden`, like the glyphs beside it). It never appears on the busy or offline
+    // face, whose longer words need the whole width.
+    if enabled {
+        b = b.child(
+            text(App::print_shortcut_label().to_string())
+                .key("print-shortcut-hint")
+                .font(type_::LABEL)
+                .color(style::on_accent().alpha(0.75))
+                .a11y_hidden(),
+        );
+    }
     let b = if enabled {
         b.gradient(style::grad_a(), style::grad_b()).shadow(6.0, 22.0, pink().alpha(if style::pal().glow { 0.45 } else { 0.0 })).on_press(|s: &mut App| {
             s.print();
@@ -615,16 +628,25 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
                 .radius(8.0)
                 .center()
                 .fill(if fav { coral().alpha(0.18) } else { Color::WHITE.alpha(0.04) })
+                // Hover wash on the visual tile: hover propagates up from the hit overlay
+                // below, so the tile answers the pointer. Press stays with that overlay:
+                // Rune assigns the press to the pressable element itself, so the wash
+                // lives there (pre-compensated over hover, `segmented_press_over`).
+                .hover(kit().c.hover)
                 .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { coral() } else { dim() }).a11y_hidden())
                 // The visual stays a compact 28 pt tile; the press target is its own 36 pt
                 // overlay, centred on the glyph and clear of Reset beside it.
-                .child(hit_area(
-                    "stage-fav-hit".to_string(),
-                    fav_label(fav).to_string(),
-                    Some(fav_label(fav).to_string()),
-                    28.0, 28.0, (HIT, HIT),
-                    move |s: &mut App| s.toggle_fav_theme(theme),
-                )),
+                .child(
+                    hit_area(
+                        "stage-fav-hit".to_string(),
+                        fav_label(fav).to_string(),
+                        Some(fav_label(fav).to_string()),
+                        28.0, 28.0, (HIT, HIT),
+                        move |s: &mut App| s.toggle_fav_theme(theme),
+                    )
+                    .radius(8.0)
+                    .press(segmented_press_over(kit().c.hover, kit().c.pressed)),
+                ),
         );
     }
     // Reset is a sibling of the star, never its child, and the bar's 6 pt vertical padding gives
@@ -667,8 +689,9 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
     bar
 }
 
-/// The copies stepper of the action dock: − N +, clamped to the printer's 1..5. Absent on a label
-/// printer, where one print is one label and a count would only lie.
+/// The copies stepper of the action dock: a quiet "Copies" caption, then − ×N +, clamped to
+/// the printer's 1..5. The `×` and the caption keep `− ×1 +` from reading as a zoom control.
+/// Absent on a label printer, where one print is one label and a count would only lie.
 pub(crate) fn copies_stepper(s: &App) -> El {
     let step = |glyph: &'static str, delta: i32, key: &'static str, say: &'static str| {
         row()
@@ -680,6 +703,10 @@ pub(crate) fn copies_stepper(s: &App) -> El {
             .radius(12.0)
             .center()
             .fill(Color::WHITE.alpha(0.06))
+            // Tactile wash: press is pre-compensated over hover (`segmented_press_over`)
+            // so pressing lands exactly on the kit's `pressed` colour.
+            .hover(kit().c.hover)
+            .press(segmented_press_over(kit().c.hover, kit().c.pressed))
             .help(say.to_string())
             .on_press(move |s: &mut App| {
                 let next = (s.copies as i32 + delta).clamp(1, crate::jobs::MAX_COPIES as i32) as usize;
@@ -688,12 +715,24 @@ pub(crate) fn copies_stepper(s: &App) -> El {
             })
             .child(text(glyph.to_string()).font(type_::BODY).color(ink()).a11y_hidden())
     };
+    let count = format!("×{}", s.copies);
     row()
         .key("copies-stepper")
         .gap(4.0)
         .center_y()
+        .help(format!("Copies: {count}"))
+        .child(text("Copies".to_string()).key("copies-caption").font(type_::LABEL).color(dim()))
         .child(step("−", -1, "copies-minus", "Fewer copies"))
-        .child(text(format!("{}", s.copies)).key("copies-count").font(type_::BODY).color(ink()).w(16.0).align(rune::Align::Center))
+        .child(
+            text(count.clone())
+                .key("copies-count")
+                .label(format!("Copies: {count}"))
+                .help(format!("Copies: {count}"))
+                .font(type_::BODY)
+                .color(ink())
+                .w(26.0)
+                .align(rune::Align::Center),
+        )
         .child(step("+", 1, "copies-plus", "More copies"))
 }
 
@@ -718,6 +757,89 @@ pub(crate) fn feed_button(s: &App) -> El {
 
 /// The label on the hero key while a job runs. Shared so the key and the feed tooltip never drift.
 pub(crate) const BUSY_LABEL: &str = "Printing…";
+
+/// Which way the connected printer and the ticket on the paper disagree, if they do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrinterMismatch {
+    /// A Label printer is online, but the current view cannot print on a label: a pocket
+    /// theme on the Text tab, or the Codes or Terminal tab. Image is not listed: a picture
+    /// does print on a label, so it never mismatches this way.
+    LabelPrinterPocketTicket,
+    /// A Pocket printer is online, but the Text tab carries a label theme.
+    PocketPrinterLabelTicket,
+}
+
+/// The smart mismatch between the online printer and what is on the paper, if any. Offline
+/// (and a ticket that matches the connected printer) is no mismatch: there is nothing to
+/// switch and the Print key's own refusal already says why a key is greyed.
+pub(crate) fn printer_mismatch(s: &App) -> Option<PrinterMismatch> {
+    if label_online(s) {
+        let cannot_print_on_label = match s.mode {
+            Mode::Text => s.theme.target() != render::Target::Label,
+            Mode::Codes | Mode::Terminal => true,
+            Mode::Image => false,
+        };
+        if cannot_print_on_label {
+            return Some(PrinterMismatch::LabelPrinterPocketTicket);
+        }
+        return None;
+    }
+    if matches!(s.link, Link::Online(_))
+        && !s.on_a_label_printer()
+        && s.mode == Mode::Text
+        && s.theme.target() == render::Target::Label
+    {
+        return Some(PrinterMismatch::PocketPrinterLabelTicket);
+    }
+    None
+}
+
+/// The warm action banner above the dock when the ticket and the online printer disagree:
+/// it names the mismatch in one line and offers the one-click switch to the connected
+/// printer's themes. Amber border and tint only — the words stay in ink.
+pub(crate) fn printer_mismatch_banner(s: &App) -> Option<El> {
+    let (message, button_label, button_key, to_label) = match printer_mismatch(s)? {
+        PrinterMismatch::LabelPrinterPocketTicket => (
+            "Label printer (DP-L13) connected — this ticket is for the 58mm Pocket roll.",
+            "Switch to Label themes",
+            "switch-to-label-themes",
+            true,
+        ),
+        PrinterMismatch::PocketPrinterLabelTicket => (
+            "Pocket printer connected — this ticket is for the Label (DP-L13) tag.",
+            "Switch to Pocket themes",
+            "switch-to-pocket-themes",
+            false,
+        ),
+    };
+    Some(
+        row()
+            .key("printer-mismatch-banner")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .px(12.0)
+            .py(8.0)
+            .radius(10.0)
+            .fill(amber().alpha(0.12))
+            .border(1.0, amber().alpha(0.45))
+            .child(
+                text(message.to_string())
+                    .font(type_::BODY)
+                    .color(ink())
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                Button::new(button_label)
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |s: &mut App| s.switch_to_target_themes(to_label))
+                    .build(kit())
+                    .key(button_key),
+            ),
+    )
+}
 
 /// The centered Print Action Dock under the printer: quick copies and quick feed (pocket only)
 /// and the hero Print key. Printers now live in the top bar, so the old footer's pill, caret and
@@ -995,6 +1117,11 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
     }
     stage = stage.child(title_card(s, fit));
     stage = stage.child(drop_zone);
+    // Smart mismatch: when the ticket cannot print on the online printer, the warm banner
+    // sits directly above the dock with the one-click switch to that printer's themes.
+    if let Some(banner) = printer_mismatch_banner(s) {
+        stage = stage.child(banner);
+    }
     // One centered Print Action Dock under the scene for both layouts; on a label printer the
     // write bar (when the theme needs it) sits under the dock, never over the case or the tag.
     stage = stage.child(atelier_action_dock(s));
@@ -1133,6 +1260,20 @@ mod tests {
         rt.frame(1.0 / 60.0);
         rt.pointer_up(at.0, at.1);
         rt.frame(1.0 / 60.0);
+    }
+
+    fn element_with(rt: &Runtime<App>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element keyed {key} in the headless tree"))
+    }
+
+    /// Let a hover/press animation run its course, as the top-bar tests do.
+    fn settle(rt: &mut Runtime<App>) {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
     }
 
     #[test]
@@ -1421,5 +1562,254 @@ mod tests {
         assert!(dock[1] >= group[1] + group[3] - 1.0, "the dock overlaps the printer/ticket: dock {:?} group {:?}", dock, group);
         assert!(bar[1] >= dock[1] + dock[3] - 1.0, "the write bar overlaps the dock: bar {:?} dock {:?}", bar, dock);
         assert!(has_key(&rt, "copies-stepper") == false, "the label dock still shows copies");
+    }
+
+    #[test]
+    fn label_online_with_pocket_theme_shows_mismatch_banner_and_switches_to_label() {
+        let mut rt = scene(1140.0, |s| {
+            // No popover open in the scene: its full-window backdrop would rightly take
+            // the press first. The popover closing is asserted on the switch itself below.
+            s.drawer_open = false;
+            s.preferred_kind = Some(protocol::Kind::Label);
+            s.link = Link::Online("DP-L13".into());
+            s.set_theme(render::Theme::Receipt);
+            s.text = rune::TextEdit::new("Hello");
+            s.refresh();
+        });
+        assert!(rt.state.on_a_label_printer(), "the scene is a label printer");
+        assert_eq!(printer_mismatch(&rt.state), Some(PrinterMismatch::LabelPrinterPocketTicket));
+        assert!(has_key(&rt, "printer-mismatch-banner"), "the mismatch banner is missing");
+        assert!(has_key(&rt, "switch-to-label-themes"), "the switch-to-label key is missing");
+        assert!(has_text(&rt, "Label printer (DP-L13) connected — this ticket is for the 58mm Pocket roll."),
+            "the label mismatch wording is missing");
+        assert!(has_text(&rt, "Switch to Label themes"), "the switch button label is missing");
+        // The banner sits directly above the action dock.
+        let banner = rect(&rt, "printer-mismatch-banner");
+        let dock = rect(&rt, "stage-footer");
+        assert!(banner[1] + banner[3] <= dock[1] + 1.0, "the banner is not above the dock: banner {:?} dock {:?}", banner, dock);
+
+        let first_label = render::Theme::BUILTIN
+            .into_iter()
+            .find(|t| t.target() == render::Target::Label)
+            .expect("a built-in label theme");
+        let at = center_of(&rt, "switch-to-label-themes");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.mode, Mode::Text);
+        assert!(rt.state.drawer_open, "switching to label themes must open the drawer");
+        assert_eq!(rt.state.active_popover, None, "switching must close the popover");
+        // The switch the button calls also puts any open popover away.
+        let mut app = App::default();
+        app.active_popover = Some(crate::app::Popover::Printers);
+        app.switch_to_target_themes(true);
+        assert_eq!(app.active_popover, None);
+        assert!(app.drawer_open);
+        assert_eq!(rt.state.theme, first_label);
+        assert_eq!(rt.state.theme.target(), render::Target::Label);
+        assert_eq!(printer_mismatch(&rt.state), None, "the ticket matches the printer after switching");
+    }
+
+    #[test]
+    fn mismatch_is_none_when_the_ticket_matches_the_printer_or_offline() {
+        // Label online with a label theme: matched.
+        let mut label = App::default();
+        label.preferred_kind = Some(protocol::Kind::Label);
+        label.link = Link::Online("DP-L13".into());
+        label.set_theme(render::Theme::LabelOpened);
+        assert!(label.on_a_label_printer());
+        assert_eq!(printer_mismatch(&label), None, "a label theme on a label printer mismatches");
+
+        // Offline: nothing to switch to, whatever the theme.
+        let mut offline = App::default();
+        offline.set_theme(render::Theme::LabelOpened);
+        assert!(matches!(offline.link, Link::Offline));
+        assert_eq!(printer_mismatch(&offline), None, "offline must show no mismatch banner");
+
+        // Pocket online with a pocket theme: matched.
+        let mut pocket = App::default();
+        pocket.preferred_kind = Some(protocol::Kind::Pocket);
+        pocket.link = Link::Online("Mini Pocket Printer_BLE".into());
+        pocket.set_theme(render::Theme::Receipt);
+        assert!(!pocket.on_a_label_printer());
+        assert_eq!(printer_mismatch(&pocket), None, "a pocket theme on a pocket printer mismatches");
+
+        // And the matched label scene really builds no banner above its dock.
+        let rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.preferred_kind = Some(protocol::Kind::Label);
+            s.link = Link::Online("DP-L13".into());
+            s.set_theme(render::Theme::LabelOpened);
+            s.text = rune::TextEdit::new("Label");
+            s.refresh();
+        });
+        assert!(!has_key(&rt, "printer-mismatch-banner"), "a matched label ticket grew a banner");
+        assert!(has_key(&rt, "stage-footer"), "the matched label scene lost its dock");
+    }
+
+    #[test]
+    fn pocket_online_with_label_theme_shows_mismatch_banner_and_switches_to_plain() {
+        let mut rt = scene(1140.0, |s| {
+            // No popover open in the scene (its backdrop would take the press); the
+            // switch's own popover closing is asserted on the switch itself below.
+            s.drawer_open = false;
+            s.preferred_kind = Some(protocol::Kind::Pocket);
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.set_theme(render::Theme::LabelOpened);
+            s.text = rune::TextEdit::new("Label");
+            s.refresh();
+        });
+        assert!(!rt.state.on_a_label_printer(), "the scene is a pocket printer");
+        assert_eq!(printer_mismatch(&rt.state), Some(PrinterMismatch::PocketPrinterLabelTicket));
+        assert!(has_key(&rt, "printer-mismatch-banner"), "the mismatch banner is missing");
+        assert!(has_key(&rt, "switch-to-pocket-themes"), "the switch-to-pocket key is missing");
+        assert!(has_text(&rt, "Pocket printer connected — this ticket is for the Label (DP-L13) tag."),
+            "the pocket mismatch wording is missing");
+        assert!(has_text(&rt, "Switch to Pocket themes"), "the switch button label is missing");
+
+        let at = center_of(&rt, "switch-to-pocket-themes");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.mode, Mode::Text);
+        assert!(rt.state.drawer_open, "switching to pocket themes must open the drawer");
+        assert_eq!(rt.state.active_popover, None, "switching must close the popover");
+        let mut app = App::default();
+        app.active_popover = Some(crate::app::Popover::App);
+        app.switch_to_target_themes(false);
+        assert_eq!(app.active_popover, None);
+        assert!(app.drawer_open);
+        assert_eq!(rt.state.theme, render::Theme::Plain);
+        assert_eq!(printer_mismatch(&rt.state), None, "the ticket matches the printer after switching");
+    }
+
+    #[test]
+    fn label_online_codes_and_terminal_mismatch_but_image_does_not() {
+        // Pure decision over every tab on a label printer.
+        for (mode, want) in [
+            (Mode::Codes, Some(PrinterMismatch::LabelPrinterPocketTicket)),
+            (Mode::Terminal, Some(PrinterMismatch::LabelPrinterPocketTicket)),
+            (Mode::Image, None),
+        ] {
+            let mut app = App::default();
+            app.preferred_kind = Some(protocol::Kind::Label);
+            app.link = Link::Online("DP-L13".into());
+            app.mode = mode;
+            assert_eq!(printer_mismatch(&app), want, "{mode:?} on a label printer");
+        }
+
+        // The Codes scene carries the banner; the Image scene (which prints on a label) does not.
+        let codes = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.preferred_kind = Some(protocol::Kind::Label);
+            s.link = Link::Online("DP-L13".into());
+            s.mode = Mode::Codes;
+            s.code_text = rune::TextEdit::new("12345678");
+            s.refresh();
+        });
+        assert!(has_key(&codes, "printer-mismatch-banner"), "Codes on a label printer lost its banner");
+        assert!(has_key(&codes, "switch-to-label-themes"), "Codes lost its switch key");
+
+        let image = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.preferred_kind = Some(protocol::Kind::Label);
+            s.link = Link::Online("DP-L13".into());
+            s.mode = Mode::Image;
+            s.refresh();
+        });
+        assert!(has_key(&image, "stage-footer"), "the Image label scene lost its dock");
+        assert!(!has_key(&image, "printer-mismatch-banner"), "Image on a label printer grew a banner");
+    }
+
+    #[test]
+    fn copies_stepper_shows_times_count_with_its_caption_and_steps() {
+        let mut rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+        });
+        assert_eq!(rt.state.copies, 1);
+        assert!(has_text(&rt, "Copies"), "the copies caption is missing");
+        assert!(has_key(&rt, "copies-caption"), "the copies caption lost its key");
+        assert!(has_text(&rt, "×1"), "the stepper does not read ×1");
+        let count = element_with(&rt, "copies-count");
+        assert_eq!(count.text.as_deref(), Some("×1"));
+        assert!(count.help.as_deref().is_some_and(|h| h.contains("Copies")), "the count tooltip lost its meaning: {:?}", count.help);
+        assert!(count.label.as_deref().is_some_and(|l| l.contains("Copies")), "the count a11y label lost its meaning: {:?}", count.label);
+
+        let at = center_of(&rt, "copies-plus");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.copies, 2);
+        assert!(has_text(&rt, "×2"), "the stepper does not read ×2 after +");
+
+        let at = center_of(&rt, "copies-minus");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.copies, 1);
+        assert!(has_text(&rt, "×1"), "the stepper does not read ×1 after −");
+    }
+
+    #[test]
+    fn print_shortcut_hint_shows_only_when_print_is_enabled() {
+        let rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.text = rune::TextEdit::new("Hello");
+            s.refresh();
+        });
+        assert!(rt.state.can_print(), "the scene must be able to print");
+        let hint = element_with(&rt, "print-shortcut-hint");
+        assert_eq!(hint.text.as_deref(), Some(App::print_shortcut_label()));
+        // The hint lives inside the pill and the word Print is drawn whole beside it.
+        let print = rect(&rt, "print");
+        assert!(hint.rect[0] >= print[0] && hint.rect[0] + hint.rect[2] <= print[0] + print[2] + 0.75,
+            "the hint {:?} leaves the Print pill {:?}", hint.rect, print);
+        let els = rt.elements();
+        let word = els.iter().find(|e| !e.exiting && e.text.as_deref() == Some("Print")).expect("the Print word is missing");
+        assert!(word.visible[2] >= word.rect[2] - 0.75, "Print is clipped by its hint: visible {:?} of {:?}", word.visible, word.rect);
+        assert!(word.rect[0] >= print[0] - 0.75 && word.rect[0] + word.rect[2] <= print[0] + print[2] + 0.75,
+            "the Print word {:?} leaves its pill {:?}", word.rect, print);
+
+        // Offline: no hint. Busy: no hint either, the key says Printing… there.
+        let offline = scene(1140.0, |s| {
+            s.drawer_open = false;
+        });
+        assert!(!has_key(&offline, "print-shortcut-hint"), "an offline Print key shows a shortcut hint");
+
+        let busy = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.printing = Printing::Running { progress: 0.4 };
+        });
+        assert!(!has_key(&busy, "print-shortcut-hint"), "a busy Print key shows a shortcut hint");
+    }
+
+    #[test]
+    fn copies_keys_and_favourite_star_answer_hover_and_press() {
+        // (point, hover, press): the star's hover washes its visual tile while its press
+        // lands on the clickable hit overlay, so each is read on the element that wears it.
+        for (point_key, hover_key, press_key) in [
+            ("copies-minus", "copies-minus", "copies-minus"),
+            ("copies-plus", "copies-plus", "copies-plus"),
+            ("stage-fav", "stage-fav", "stage-fav-hit"),
+        ] {
+            let mut rt = scene(1140.0, |s| {
+                s.drawer_open = false;
+                s.text = rune::TextEdit::new("Hello");
+                s.refresh();
+            });
+            let at = center_of(&rt, point_key);
+            rt.pointer_move(at.0, at.1);
+            settle(&mut rt);
+            let hovered = element_with(&rt, hover_key);
+            assert!(hovered.hover > 0.0, "{hover_key} does not answer hover: hover={}", hovered.hover);
+            rt.pointer_down(at.0, at.1);
+            rt.frame(1.0 / 60.0);
+            settle(&mut rt);
+            let pressed = element_with(&rt, press_key);
+            assert!(pressed.press > 0.0, "{press_key} does not answer press: press={}", pressed.press);
+            rt.pointer_up(at.0, at.1);
+            rt.frame(1.0 / 60.0);
+            settle(&mut rt);
+        }
+        // The star's 36 pt press target survived the wash on its visual tile.
+        let rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+        });
+        let hit = element_with(&rt, "stage-fav-hit");
+        assert!(hit.rect[2] >= HIT && hit.rect[3] >= HIT, "the star hit box shrank: {:?}", hit.rect);
     }
 }
