@@ -1086,6 +1086,61 @@ mod tests {
             .unwrap_or_else(|| panic!("no element keyed {key}"))
     }
 
+    /// The top-left a Start-aligned, below-side popover must land at for `trigger`, mirroring
+    /// Rune's `anchor_position` (pinned revision, `runtime/anchor.rs`): the panel's left edge on
+    /// the trigger's left edge (its right edge when that would overflow the window and the
+    /// flipped alignment fits), 8 pt below the trigger's bottom edge (above it when below does
+    /// not fit and above does), then clamped inside the 1280×940 test window with an 8 pt
+    /// margin. The 8 pt gap is the one `toolbar_popover_shell` passes to `.anchored`.
+    fn expected_start_anchor(trigger: [f32; 4], panel: [f32; 4]) -> (f32, f32) {
+        const VIEW_W: f32 = 1280.0;
+        const VIEW_H: f32 = 940.0;
+        const GAP: f32 = 8.0;
+        const MARGIN: f32 = 8.0;
+        let (w, h) = (panel[2], panel[3]);
+        let mut x = trigger[0];
+        let mut y = trigger[1] + trigger[3] + GAP;
+        if y + h > VIEW_H - MARGIN && trigger[1] - h - GAP >= MARGIN {
+            y = trigger[1] - h - GAP;
+        }
+        if x + w > VIEW_W - MARGIN && trigger[0] + trigger[2] - w >= MARGIN {
+            x = trigger[0] + trigger[2] - w;
+        }
+        x = x.clamp(MARGIN, (VIEW_W - w - MARGIN).max(MARGIN));
+        y = y.max(MARGIN);
+        (x, y)
+    }
+
+    /// Asserts the mounted `toolbar-popover` hangs from `trigger_key`'s own rect: left edge at
+    /// the Start-aligned x and top edge 8 pt below the trigger's bottom (see
+    /// `expected_start_anchor` for the flip/clamp Rune applies near the window edges). The
+    /// expectation is derived from the intended trigger alone, so a typo'd anchor key (panel
+    /// left unanchored in the backdrop flow), a swapped key (panel at another trigger) or the
+    /// old whole-toolbar anchor all land somewhere else and fail — unlike a mere
+    /// "panel below trigger" check, which the toolbar anchor also satisfies.
+    fn assert_panel_anchored_below_trigger(rt: &rune::Runtime<App>, trigger_key: &str) {
+        let trigger = rect_of(rt, trigger_key);
+        let panel = rect_of(rt, "toolbar-popover");
+        assert!(
+            trigger[2] > 0.0 && trigger[3] > 0.0,
+            "the {trigger_key} trigger has no size: {trigger:?}"
+        );
+        assert!(panel[2] > 0.0 && panel[3] > 0.0, "the popover panel has no size: {panel:?}");
+        let (want_x, want_y) = expected_start_anchor(trigger, panel);
+        assert!(
+            (panel[0] - want_x).abs() <= 2.0,
+            "the popover panel {panel:?} is not Start-aligned under its {trigger_key} trigger \
+             {trigger:?}: left edge {:.1}, expected {want_x:.1}",
+            panel[0]
+        );
+        assert!(
+            (panel[1] - want_y).abs() <= 2.0,
+            "the popover panel {panel:?} does not hang 8 pt below its {trigger_key} trigger \
+             {trigger:?}: top edge {:.1}, expected {want_y:.1}",
+            panel[1]
+        );
+    }
+
     #[test]
     fn text_toolbar_exposes_picker_triggers_without_inline_font_chips() {
         let rt = scene(|s| {
@@ -1186,14 +1241,18 @@ mod tests {
         assert!(has_key(&rt, "toolbar-image-flip"), "Flip is missing");
         assert!(has_key(&rt, "toolbar-image-reset"), "Reset is missing");
         assert!(!has_key(&rt, "crop_x"), "the Crop X slider showed before any crop was chosen");
-        // The panel hangs below its own More trigger, not below the whole toolbar.
-        let trigger = rect_of(&rt, "toolbar-image-more");
+        // The panel hangs from its own More trigger — Start-aligned to the trigger's left edge,
+        // 8 pt below the trigger's bottom edge — not from the whole toolbar. A plain "below the
+        // trigger" check also passes under the old `editor-toolbar` anchor (the panel then sits
+        // 8 pt below the toolbar, at its left edge), so pin both coordinates to the trigger and
+        // keep the panel away from the toolbar's left edge.
+        assert_panel_anchored_below_trigger(&rt, "toolbar-image-more");
         let panel = rect_of(&rt, "toolbar-popover");
+        let toolbar = rect_of(&rt, "editor-toolbar");
         assert!(
-            panel[1] >= trigger[1] + trigger[3] - 0.5,
-            "the Image More panel {:?} does not sit below its trigger {:?}",
-            panel,
-            trigger
+            (panel[0] - toolbar[0]).abs() > 2.0,
+            "the Image More panel {panel:?} sits at the toolbar's left edge {toolbar:?}, \
+             as the old editor-toolbar anchor left it"
         );
 
         click_key(&mut rt, "toolbar-image-rotate");
@@ -1326,6 +1385,69 @@ mod tests {
         let layer_path = element_with(&rt, "popover-layer").path;
         let panel_path = element_with(&rt, "toolbar-popover").path;
         assert!(panel_path.starts_with(&layer_path), "the panel {panel_path:?} is not inside its layer {layer_path:?}");
+    }
+
+    #[test]
+    fn start_popovers_anchor_below_their_own_triggers() {
+        // Fonts, Pictograms and Presets coexist on a Plain ticket. Their triggers sit at
+        // distinct x positions, so a swapped or typo'd anchor key in `toolbar_popover` moves
+        // the panel and fails the exact Start/below-8pt assertions — a click-by-centre test
+        // alone would still pass with an unanchored panel. Frames only exists on a themed
+        // ticket (where Font is hidden), so it gets its own scene.
+        let plain = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+        });
+        let font = rect_of(&plain, "toolbar-font-trigger");
+        let pictos = rect_of(&plain, "toolbar-pictograms-trigger");
+        let presets = rect_of(&plain, "toolbar-presets-trigger");
+        for (a_name, a, b_name, b) in [
+            ("toolbar-font-trigger", font, "toolbar-pictograms-trigger", pictos),
+            ("toolbar-pictograms-trigger", pictos, "toolbar-presets-trigger", presets),
+            ("toolbar-font-trigger", font, "toolbar-presets-trigger", presets),
+        ] {
+            assert!(
+                (a[0] - b[0]).abs() > 8.0,
+                "{a_name} {a:?} and {b_name} {b:?} share a left edge, so swapping their anchor keys would go unnoticed"
+            );
+        }
+
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+        });
+        click_key(&mut rt, "toolbar-font-trigger");
+        assert_eq!(rt.state.active_popover, Some(Popover::Fonts), "the Font trigger did not open Popover::Fonts");
+        assert!(has_key(&rt, "toolbar-popover"), "the Fonts popover is not mounted");
+        assert_panel_anchored_below_trigger(&rt, "toolbar-font-trigger");
+
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.set_theme(Theme::Receipt);
+        });
+        click_key(&mut rt, "toolbar-frame-trigger");
+        assert_eq!(rt.state.active_popover, Some(Popover::Frames), "the Frame trigger did not open Popover::Frames");
+        assert!(has_key(&rt, "toolbar-popover"), "the Frames popover is not mounted");
+        assert_panel_anchored_below_trigger(&rt, "toolbar-frame-trigger");
+
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+        });
+        click_key(&mut rt, "toolbar-pictograms-trigger");
+        assert_eq!(rt.state.active_popover, Some(Popover::Pictograms), "the Pictograms trigger did not open Popover::Pictograms");
+        assert!(has_key(&rt, "toolbar-popover"), "the Pictograms popover is not mounted");
+        assert_panel_anchored_below_trigger(&rt, "toolbar-pictograms-trigger");
+
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+        });
+        click_key(&mut rt, "toolbar-presets-trigger");
+        assert_eq!(rt.state.active_popover, Some(Popover::Presets), "the Presets trigger did not open Popover::Presets");
+        assert!(has_key(&rt, "toolbar-popover"), "the Presets popover is not mounted");
+        assert!(has_key(&rt, "toolbar-preset-name"), "the Presets popover body is not mounted");
+        assert_panel_anchored_below_trigger(&rt, "toolbar-presets-trigger");
     }
 
     #[test]
