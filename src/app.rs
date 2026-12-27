@@ -216,6 +216,11 @@ pub struct App {
     /// clock freezes. Refreshed by `refresh_ambient_pause` from focus, idleness, printing and
     /// dragging, and cleared the moment any of those says the user is back.
     pub fx_paused: bool,
+    /// How many times the ambient pause has lifted (Perf 317d review): the compositor and the
+    /// ghost's bob clock compare it between renders, because a wake render is already
+    /// unpaused and may follow a pause that no frame ever observed — neither clock may add
+    /// the slept span to its first step back.
+    pub fx_wake_epoch: u64,
     /// When the Print button was last pressed (the shockwave starts there).
     pub press_at: Option<f64>,
     pub error_at: Option<f64>,
@@ -238,6 +243,18 @@ pub struct App {
     pub ghost_spot: u8,
     /// When the ghost last drifted to another spot, so it does not drift on every frame.
     pub ghost_moved_at: f64,
+    /// The ghost bob's own clock (Perf 317d review): the app clock accumulated only while
+    /// effects are on and unpaused, stamped by `tick_ghost`. The bob reads this, never the
+    /// raw clock, so a pause freezes the bob in place and waking resumes its phase instead
+    /// of teleporting to wherever the raw clock has got to.
+    pub ghost_clock_t: f64,
+    /// The app clock at the last ghost-clock stamp.
+    pub ghost_clock_seen: Option<f64>,
+    /// The last stamp was frozen (effects off or paused): the next live stamp steps zero.
+    pub ghost_clock_frozen: bool,
+    /// The wake epoch as of the last ghost-clock stamp, so a wake with no stamp in between
+    /// (the idle timeout pauses before any stamp sees it) also steps zero.
+    pub ghost_clock_epoch: u64,
     /// Where the ghost's column stood when the hand grabbed it, in stage points from the stage's
     /// top-left. While the button is held, a move puts the column back there plus the pointer's
     /// travel since the press, so the ghost does not jump under the hand.
@@ -438,6 +455,7 @@ impl Default for App {
             window_focused: true,
             last_activity_at: 0.0,
             fx_paused: false,
+            fx_wake_epoch: 0,
             press_at: None,
             error_at: None,
             fire_until: None,
@@ -451,6 +469,10 @@ impl Default for App {
             mode_at: f32::NEG_INFINITY,
             ghost_spot: 0,
             ghost_moved_at: 0.0,
+            ghost_clock_t: 0.0,
+            ghost_clock_seen: None,
+            ghost_clock_frozen: false,
+            ghost_clock_epoch: 0,
             ghost_drag: None,
             ghost_at: None,
             ghost_swing: 0.0,
@@ -631,19 +653,36 @@ fn preset_mode(label: &str) -> Mode {
 impl App {
     /// Ask for the preview to be rebuilt before the next frame. Nearly every handler that
     /// changes something on screen calls this, so it also stamps the moment as user activity:
-    /// the ambient pause (Perf 317d) measures its foreground idle time from here.
+    /// the ambient pause (Perf 317d) measures its foreground idle time from here. Only real
+    /// input, print and drag handlers may call this — see [`App::touch_auto`] for the rest.
     pub fn touch(&mut self) {
         self.dirty = true;
         self.note_activity();
     }
 
+    /// Ask for the preview to be rebuilt before the next frame, without stamping activity:
+    /// an automatic source changed something on screen — a Bluetooth discovery cycle, a
+    /// watched folder or themes folder changing, a terminal line arriving over the pipe —
+    /// which must redraw but never restart the foreground idle clock. Stamping here would
+    /// hold the ambient pause off forever behind an idle window the user has walked away
+    /// from (the auto-connect retry alone cycles faster than `FX_IDLE_PAUSE`). Automatic
+    /// paths take this; user input, print and drag paths take [`App::touch`].
+    pub fn touch_auto(&mut self) {
+        self.dirty = true;
+    }
+
     /// Note that the user (or a print) just did something, so the ambient effects are awake:
     /// the idle clock restarts and any pause lifts at once. `poll` re-derives the pause from
     /// focus and printing on its next pass, so stamping activity in a background window does
-    /// not wake its effects for more than that pass.
+    /// not wake its effects for more than that pass. Lifting an actual pause bumps the wake
+    /// epoch, which is how the effects' clocks learn the span was slept through even when
+    /// no frame ran paused in between.
     pub fn note_activity(&mut self) {
         self.last_activity_at = self.clock;
-        self.fx_paused = false;
+        if self.fx_paused {
+            self.fx_paused = false;
+            self.fx_wake_epoch += 1;
+        }
     }
 
     /// The window gained or lost focus (`main::on_focus` forwards Rune's transition here).
@@ -662,12 +701,18 @@ impl App {
     /// before the tick is read, and from `set_window_focused` on focus loss.
     pub fn refresh_ambient_pause(&mut self) {
         let dragging = crate::chrome::window_moving() || self.drag.is_some() || self.ghost_drag.is_some();
-        self.fx_paused = ambient_pause_due(
+        let due = ambient_pause_due(
             self.window_focused,
             self.clock - self.last_activity_at,
             self.printing.is_busy(),
             dragging,
         );
+        // A refresh that lifts the pause (a print started, a drag began) is a wake like any
+        // other: bump the epoch once, on the transition only.
+        if self.fx_paused && !due {
+            self.fx_wake_epoch += 1;
+        }
+        self.fx_paused = due;
     }
 
     /// Open the drawer, or close it. The `touch` is the whole point: `poll` only rebuilds the view
@@ -1011,6 +1056,13 @@ impl App {
     /// the Receipt's item list cannot land on a Wanted poster. Plain is the exception: its body
     /// is always empty so plain tickets show the user's own text.
     pub fn set_theme(&mut self, theme: Theme) {
+        self.set_theme_stamped(theme, true);
+    }
+
+    /// `set_theme`, with the redraw stamped as user activity only when `user` says so:
+    /// the automatic calls (a printer connecting, the watched themes folder changing) must
+    /// redraw without restarting the idle clock — see [`App::touch_auto`].
+    fn set_theme_stamped(&mut self, theme: Theme, user: bool) {
         let body = self.text.display().0.to_string();
         if !body.trim().is_empty() {
             // What was left on the theme we are leaving stays there, keyed by its id. An emptied
@@ -1023,7 +1075,11 @@ impl App {
         self.form_shuffle = 0;
         self.theme_edits.clear();
         self.text = TextEdit::new(self.theme_bodies.get(theme.id()).cloned().unwrap_or_else(|| if theme == Theme::Plain { String::new() } else { theme.sample().to_string() }));
-        self.touch();
+        if user {
+            self.touch();
+        } else {
+            self.touch_auto();
+        }
     }
 
     /// Clear everything written on this ticket: close any open box, drop the form's values and
@@ -1559,10 +1615,10 @@ impl App {
         self.preferred = Some(id.into());
         self.preferred_kind = Some(kind);
         match kind {
-            protocol::Kind::Label => self.pick_label_theme(),
+            protocol::Kind::Label => self.pick_label_theme(true),
             // Going back to a pocket printer: its head is 384 dots wide and would draw a 112-dot
             // label theme as a sliver in the left corner. Back to a plain ticket.
-            protocol::Kind::Pocket => self.drop_label_theme(),
+            protocol::Kind::Pocket => self.drop_label_theme(true),
         }
         self.connect();
     }
@@ -1570,23 +1626,33 @@ impl App {
     /// The label printer's paper is a 14 × 30 mm tag: a pocket theme has nothing to draw on it, so
     /// `compose` would leave a blank label under the user's eyes. Reach for a label theme, but
     /// never take away one the user already chose.
-    fn pick_label_theme(&mut self) {
+    /// `user` stamps the redraw as activity (the user picked the printer); an automatic
+    /// connect does not — see [`App::touch_auto`].
+    fn pick_label_theme(&mut self, user: bool) {
         if self.theme.target() == render::Target::Label {
             return;
         }
-        self.set_theme(Theme::LabelAddress);
-        self.touch();
+        self.set_theme_stamped(Theme::LabelAddress, user);
+        if user {
+            self.touch();
+        } else {
+            self.touch_auto();
+        }
     }
 
     /// The other way round: on a 384-dot pocket head a label theme is a sliver. Leave it for
     /// Plain, which keeps whatever the user typed, but never take away a pocket theme already
     /// chosen (this runs on every connect to a pocket printer).
-    fn drop_label_theme(&mut self) {
+    fn drop_label_theme(&mut self, user: bool) {
         if self.theme.target() != render::Target::Label {
             return;
         }
-        self.set_theme(Theme::Plain);
-        self.touch();
+        self.set_theme_stamped(Theme::Plain, user);
+        if user {
+            self.touch();
+        } else {
+            self.touch_auto();
+        }
     }
 
     /// The first thing the app does without a chosen printer: open the drawer on the Printer
@@ -1995,13 +2061,24 @@ impl App {
         self.touch();
     }
 
+    /// One event from the Bluetooth worker. These are automatic sources, so they redraw
+    /// (`touch_auto`) and never stamp user activity — with one exception class: the printing
+    /// machine's own steps (`Progress`, `PrintDone`, and a loss or error that ends a running
+    /// job) stamp like a print press, because while a job runs the busy guard holds the
+    /// pause off anyway, and stamping at its end starts the idle grace from the job's end
+    /// instead of freezing its done/failed feedback the moment it lands. Discovery is the
+    /// case that matters most: the auto-connect retry cycles a scan faster than
+    /// `FX_IDLE_PAUSE`, so stamping there would hold the pause off forever.
     pub fn apply(&mut self, event: Event) {
         match event {
-            Event::Status(s) => self.status = s,
+            Event::Status(s) => {
+                self.status = s;
+                self.touch_auto();
+            }
             Event::Discovered(list) => {
                 self.scanning = false;
                 self.set_discovered(list);
-                self.touch();
+                self.touch_auto();
             }
             Event::Connected(name, rssi) => {
                 let kind = protocol::kind_of(&name);
@@ -2023,10 +2100,10 @@ impl App {
                 // Arriving on a label printer with a pocket theme would show a blank tag: take one
                 // of its own, unless the user already picked one (or the pick said Label already).
                 if kind == Some(protocol::Kind::Label) {
-                    self.pick_label_theme();
+                    self.pick_label_theme(false);
                 } else if kind == Some(protocol::Kind::Pocket) {
                     // And back on the pocket head a label theme would print 112 dots on 384.
-                    self.drop_label_theme();
+                    self.drop_label_theme(false);
                 }
                 // A fresh link starts clean: a print that died with the old link must not latch
                 // the machine. `Done` stays, the effects still read its stamp.

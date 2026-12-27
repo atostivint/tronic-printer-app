@@ -97,12 +97,23 @@ fn live_when(fast: bool, paused: bool) -> bool {
 /// The effects' own clock (Perf 317d): Rune's clock accumulated only while not paused, so
 /// pausing freezes every layer in place — the aurora background stays drawn, frozen, with no
 /// black flash — and waking resumes from the frozen instant instead of jumping by the whole
-/// time spent asleep. The last Rune time is always noted, paused or not, so the paused span
-/// never leaks into the first step after waking.
+/// time spent asleep.
+///
+/// The paused span must never leak into the first step after waking, and the real cadence
+/// gives this clock no paused frame to learn from: pausing stops the renders (`live` off,
+/// no app tick), and the wake render is already unpaused, because the input or focus event
+/// that woke the window cleared the pause before it. So the paused-to-unpaused transition
+/// itself steps zero whenever the previous frame was paused (or drawn plain mid-drag, which
+/// also advances this clock as paused), and a wake with no paused frame at all is caught by
+/// [`App`]'s wake epoch instead: the compositor rebases the clock (see
+/// [`FxClock::rebase`]) when the epoch moves between renders.
 #[derive(Default)]
 struct FxClock {
     t: f32,
     last: Option<f32>,
+    /// The previous frame was paused (or plain): the next unpaused frame steps zero and
+    /// re-baselines, so the whole time spent frozen is never added at once.
+    frozen: bool,
 }
 
 impl FxClock {
@@ -114,9 +125,17 @@ impl FxClock {
                 if !paused {
                     self.t = rt_t;
                 }
+                self.frozen = paused;
             }
             Some(prev) => {
-                if !paused {
+                if paused {
+                    self.frozen = true;
+                } else if self.frozen {
+                    // Resuming: step zero whatever the gap was — no frame ran while paused
+                    // to walk the clock forward, and the drain of the whole span into this
+                    // one step is exactly the jump the pause exists to avoid.
+                    self.frozen = false;
+                } else {
                     // A clock that goes back (a snapshot, a reset) must not rewind the effects.
                     self.t += (rt_t - prev).max(0.0);
                 }
@@ -124,6 +143,14 @@ impl FxClock {
         }
         self.last = Some(rt_t);
         self.t
+    }
+
+    /// Re-baseline at `rt_t` without moving the effects' instant: a wake happened between
+    /// renders with no paused frame in between (see the type's docs), so the elapsed span —
+    /// paused or not — must contribute nothing.
+    fn rebase(&mut self, rt_t: f32) {
+        self.last = Some(rt_t);
+        self.frozen = false;
     }
 }
 
@@ -390,6 +417,10 @@ pub struct Gfx {
     live: bool,
     /// The effects' accumulated clock, frozen while the ambient pause is on (Perf 317d).
     clock: FxClock,
+    /// The app's wake epoch (`App::fx_wake_epoch`) as of the last render: when it moves, the
+    /// window woke between renders — possibly with no paused frame for the clock to freeze
+    /// on — so the clock rebases at this frame and adds none of the slept span.
+    clock_epoch: u64,
     bars_set: bool,
 }
 
@@ -418,6 +449,14 @@ impl Compositor<App> for Gfx {
         }
         let (device, queue, size) = (f.device, f.queue, f.size);
         let paused = f.rt.state.fx_paused;
+        // A wake between renders (the epoch moved) may come with no paused frame at all:
+        // rebase so this frame steps zero, then the paused/plain advance below re-freezes
+        // the clock if this frame itself is paused or plain.
+        let epoch = f.rt.state.fx_wake_epoch;
+        if epoch != self.clock_epoch {
+            self.clock_epoch = epoch;
+            self.clock.rebase(f.rt.t as f32);
+        }
         if plain_frame(crate::chrome::window_moving()) {
             // Perf 317c: mid-drag, draw the committed UI plain — no slot layers prepared, no
             // backdrop blur, no fire simulation — and report not animating, so Rune stops its
@@ -515,8 +554,8 @@ mod tests {
     }
 
     /// Perf 317d: the effects clock freezes while paused and resumes without a jump — a long
-    /// pause contributes nothing, and the first step after waking is only the step since the
-    /// frame before it.
+    /// pause contributes nothing, and the wake frame itself steps zero: it is the first frame
+    /// after the frozen span, so nothing since the last live frame may be added to it.
     #[test]
     fn the_effects_clock_freezes_while_paused_and_resumes_without_a_jump() {
         let mut clock = FxClock::default();
@@ -525,12 +564,53 @@ mod tests {
         let frozen = clock.advance(11.0, true);
         assert_eq!(frozen, 10.5, "pausing holds the instant");
         assert_eq!(clock.advance(600.0, true), 10.5, "a long pause changes nothing");
-        assert_eq!(clock.advance(600.25, false), 10.75, "waking steps by the last frame only, not by the pause");
-        assert_eq!(clock.advance(600.25, false), 10.75, "a repeated time adds nothing");
+        assert_eq!(clock.advance(600.25, false), 10.5, "the wake frame steps zero, pause or no paused frame since");
+        assert_eq!(clock.advance(600.5, false), 10.75, "and only then does the clock run again");
+        assert_eq!(clock.advance(600.5, false), 10.75, "a repeated time adds nothing");
         assert_eq!(clock.advance(500.0, false), 10.75, "a backwards clock never rewinds the effects");
         let mut still = FxClock::default();
         assert_eq!(still.advance(3.0, true), 0.0, "paused on the first frame starts frozen at zero");
-        assert_eq!(still.advance(3.5, false), 0.5, "and steps from there");
+        assert_eq!(still.advance(3.5, false), 0.0, "waking from it still steps zero");
+        assert_eq!(still.advance(4.0, false), 0.5, "and steps from there");
+    }
+
+    /// The real pause cadence (review of Perf 317d): no render runs while paused — the
+    /// tick stops and the compositor reports not animating — and the wake render is already
+    /// unpaused, because the waking event cleared the pause before it. So the sequence is
+    /// one paused frame at pause start, then a long gap, then an unpaused frame: the gap
+    /// must add nothing. The plain drag path advances the clock paused the same way, so a
+    /// landing frame after a held-still drag steps zero too.
+    #[test]
+    fn waking_after_a_pause_with_no_paused_frames_in_between_adds_no_paused_span() {
+        let mut clock = FxClock::default();
+        assert_eq!(clock.advance(10.0, false), 10.0);
+        assert_eq!(clock.advance(11.0, true), 10.0, "the frame that enters the pause");
+        assert_eq!(clock.advance(600.0, false), 10.0, "the wake frame, its span never added");
+        assert_eq!(clock.advance(600.25, false), 10.25, "then the clock runs from the frozen instant");
+
+        // The same shape through the plain (window-drag) path: its frames advance paused.
+        let mut dragged = FxClock::default();
+        assert_eq!(dragged.advance(10.0, false), 10.0);
+        assert_eq!(dragged.advance(10.5, true), 10.0, "held still mid-drag: frozen");
+        assert_eq!(dragged.advance(600.0, false), 10.0, "the landing frame steps zero, drag length excluded");
+        assert_eq!(dragged.advance(600.5, false), 10.5);
+    }
+
+    /// A wake that left no paused frame at all (the idle timeout pauses with no render,
+    /// the waking input unpauses before the next): the compositor sees the app's wake
+    /// epoch move and rebases, which must hold the instant and step zero on that frame.
+    #[test]
+    fn rebasing_at_a_wake_holds_the_instant_and_steps_zero() {
+        let mut clock = FxClock::default();
+        assert_eq!(clock.advance(10.0, false), 10.0);
+        assert_eq!(clock.advance(11.0, false), 11.0);
+        clock.rebase(600.0);
+        assert_eq!(clock.advance(600.0, false), 11.0, "the rebased wake frame adds nothing");
+        assert_eq!(clock.advance(600.5, false), 11.5, "and runs on from there");
+        // A rebase landing on a paused or plain frame still freezes for the next one.
+        clock.rebase(900.0);
+        assert_eq!(clock.advance(900.0, true), 11.5, "paused at the rebase: still frozen");
+        assert_eq!(clock.advance(1200.0, false), 11.5, "and its wake still steps zero");
     }
 
     /// Perf 317d: only a fast effect (or a moving non-aurora slot) keeps the continuous loop,
