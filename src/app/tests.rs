@@ -1645,13 +1645,255 @@ use crate::voice;
 
     #[test]
     fn each_thing_that_moves_gets_its_own_frame_rate_and_a_still_window_gets_none() {
-        assert_eq!(frame_step(false, false, false, true, false), Some(FRAME_DRAG), "a hand on something: 120 a second");
-        assert_eq!(frame_step(false, false, false, true, true), Some(FRAME_DRAG), "a drag outranks the bob beside it");
-        assert_eq!(frame_step(true, false, false, false, false), Some(FRAME_MOVE), "the tagline coming up: 60");
-        assert_eq!(frame_step(false, true, false, false, false), Some(FRAME_MOVE), "flames, smoke, a shake: 60");
-        assert_eq!(frame_step(false, false, true, false, false), Some(FRAME_MOVE), "a line typing itself out: 60");
-        assert_eq!(frame_step(false, false, false, false, true), Some(FRAME_MOVE), "the ghost bobbing beside a ticket: 60");
-        assert_eq!(frame_step(false, false, false, false, false), None, "nothing moving: the window rests");
+        assert_eq!(frame_step(false, false, false, true, false, false), Some(FRAME_DRAG), "a hand on something: 120 a second");
+        assert_eq!(frame_step(false, false, false, true, true, false), Some(FRAME_DRAG), "a drag outranks the bob beside it");
+        assert_eq!(frame_step(true, false, false, false, false, false), Some(FRAME_MOVE), "the tagline coming up: 60");
+        assert_eq!(frame_step(false, true, false, false, false, false), Some(FRAME_MOVE), "flames, smoke, a shake: 60");
+        assert_eq!(frame_step(false, false, true, false, false, false), Some(FRAME_MOVE), "a line typing itself out: 60");
+        assert_eq!(frame_step(false, false, false, false, true, false), Some(FRAME_FLOAT), "Perf 317d: the ghost merely bobbing beside a ticket, and the aurora with no fast effect over it: the slow ambient rate, not 60");
+        assert_eq!(frame_step(false, false, false, false, false, false), None, "nothing moving: the window rests");
+        // Perf 317d, paused tier: at rest nothing ticks — not the bob, not a rise that happens
+        // while nobody looks — but a hand coming back outranks the pause.
+        assert_eq!(frame_step(false, false, false, false, true, true), None, "paused: no bob tick");
+        assert_eq!(frame_step(true, true, true, false, true, true), None, "paused: nothing ticks at all");
+        assert_eq!(frame_step(false, false, false, true, true, true), Some(FRAME_DRAG), "paused but dragged: the hand wakes it");
+    }
+
+    /// Perf 317d: the pause decision itself — focus loss pauses at once, foreground idleness
+    /// after `FX_IDLE_PAUSE`, and neither a print in flight nor a drag ever pauses.
+    #[test]
+    fn the_ambient_pause_is_due_on_focus_loss_and_foreground_idleness_but_never_while_printing_or_dragging() {
+        assert!(ambient_pause_due(false, 0.0, false, false), "focus lost: paused at once, however fresh the activity");
+        assert!(!ambient_pause_due(true, 0.0, false, false), "focused and just active: awake");
+        assert!(!ambient_pause_due(true, FX_IDLE_PAUSE - 1.0, false, false), "focused and still within the idle grace");
+        assert!(ambient_pause_due(true, FX_IDLE_PAUSE, false, false), "focused but idle too long: paused");
+        assert!(ambient_pause_due(true, FX_IDLE_PAUSE * 10.0, false, false));
+        assert!(!ambient_pause_due(false, 0.0, true, false), "never pause during an active print, even unfocused");
+        assert!(!ambient_pause_due(true, FX_IDLE_PAUSE * 10.0, true, false), "…and not for idleness either");
+        assert!(!ambient_pause_due(false, 0.0, false, true), "never pause mid-drag, even unfocused");
+        assert!(!ambient_pause_due(true, FX_IDLE_PAUSE * 10.0, false, true));
+    }
+
+    /// Perf 317d, through the app: focus loss pauses, focus return / interaction / a print /
+    /// a drag wake at once, and the foreground idle timeout pauses after `FX_IDLE_PAUSE`
+    /// seconds without input. `tick_interval` follows: paused asks for no frames, the bob
+    /// alone ticks at the ambient rate, and a fast effect restores 60.
+    #[test]
+    fn focus_interaction_print_and_drag_wake_the_ambient_pause_and_idleness_brings_it() {
+        // An image cache so `refresh` leaves a preview picture (see the cache test near the
+        // end of this file): without one there is no ticket for the ghost to bob beside.
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let mut app = App { fx_on: true, images: Some(ImageCache::new(waker)), ..App::default() };
+        app.clock = TAGLINE_RISE; // past the tagline's rise: only the bob could tick
+        app.refresh();
+        assert!(app.preview.is_some(), "a ticket on the stage for the ghost to bob beside");
+        assert_eq!(app.tick_interval(), Some(FRAME_FLOAT), "bob and aurora only: the ambient rate");
+
+        // A fast effect restores 60 even beside the bob.
+        app.error_at = Some(app.clock);
+        assert_eq!(app.tick_interval(), Some(FRAME_MOVE), "a shake over the bob: 60 again");
+        app.error_at = None;
+
+        // A fresh error is a quick effect, but a pause still silences every tick.
+        app.fx_paused = true;
+        assert_eq!(app.tick_interval(), None, "paused: the bob does not tick");
+
+        // Interaction wakes at once.
+        app.touch();
+        assert!(!app.fx_paused, "touching anything lifts the pause");
+        assert_eq!(app.last_activity_at, app.clock);
+
+        // Losing focus pauses at once; regaining it is activity and wakes.
+        app.set_window_focused(false);
+        assert!(app.fx_paused, "background window: paused");
+        assert_eq!(app.tick_interval(), None);
+        app.clock += 5.0;
+        app.set_window_focused(true);
+        assert!(!app.fx_paused, "focus is back: awake");
+        assert_eq!(app.last_activity_at, app.clock);
+
+        // Foreground idleness: the pause arrives only once the grace has run out, measured
+        // from the last activity (the focus return above).
+        app.clock += FX_IDLE_PAUSE - 1.0;
+        app.refresh_ambient_pause();
+        assert!(!app.fx_paused, "still reading within the grace: awake");
+        app.clock += 2.0;
+        app.refresh_ambient_pause();
+        assert!(app.fx_paused, "idle past the grace: paused even in the foreground");
+
+        // A print in flight never pauses, however idle or unfocused.
+        app.printing = Printing::Sending;
+        app.refresh_ambient_pause();
+        assert!(!app.fx_paused, "printing: never paused");
+        app.printing = Printing::Idle;
+
+        // A drag (the ghost's face, here) wakes and holds off the pause.
+        app.ghost_drag = Some((100.0, 100.0));
+        app.refresh_ambient_pause();
+        assert!(!app.fx_paused, "dragging: awake");
+        assert_eq!(app.tick_interval(), Some(FRAME_DRAG), "and the hand keeps its own rate");
+
+        // Printing itself is activity: pressing Print restamps the idle clock. (Offline, the
+        // job is refused — the stamp is what this asserts, not a print.)
+        app.ghost_drag = None;
+        app.refresh_ambient_pause();
+        assert!(app.fx_paused, "pause is back once idle and still");
+        app.clock += 10.0;
+        let before = app.last_activity_at;
+        app.print();
+        assert!(app.last_activity_at > before, "pressing Print counts as activity");
+        assert!(!app.fx_paused, "and lifts the pause at once");
+    }
+
+    /// Perf 317d review (should-fix): a job that runs longer than `FX_IDLE_PAUSE` must not
+    /// freeze its own done/failed feedback in the poll that completes it. The job's own steps
+    /// (`Progress`, `PrintDone`, and a loss or error that ends a running job) stamp like a
+    /// print press, so the idle grace is measured from the job's end, not its start. A loss
+    /// or error at idle stamps nothing.
+    #[test]
+    fn a_job_longer_than_the_idle_grace_does_not_freeze_its_done_or_failed_feedback() {
+        let mut app = App { fx_on: true, ..App::default() };
+        app.clock = 0.0;
+        app.apply(Event::Progress(0.5));
+        assert_eq!(app.last_activity_at, 0.0);
+
+        // Done, long after the grace ran out: the completion stamps, so the flames play.
+        app.clock = FX_IDLE_PAUSE + 30.0;
+        app.apply(Event::PrintDone);
+        assert_eq!(app.last_activity_at, app.clock, "PrintDone stamps the completion");
+        app.refresh_ambient_pause();
+        assert!(!app.fx_paused, "the done feedback is not paused in the poll that lands it");
+        assert_eq!(app.tick_interval(), Some(FRAME_MOVE), "and the flames keep their fast tick");
+
+        // Failed by an error that ends a running job: stamps the same way.
+        app.clock = 200.0;
+        app.apply(Event::Progress(0.2));
+        app.clock = 300.0;
+        app.apply(Event::Error("the printer stopped accepting data".into()));
+        assert_eq!(app.last_activity_at, 300.0, "an error ending a job stamps");
+        app.refresh_ambient_pause();
+        assert!(!app.fx_paused, "the failed feedback plays out");
+        assert_eq!(app.tick_interval(), Some(FRAME_MOVE), "the shake keeps its fast tick");
+
+        // Failed by the link dying mid-job: stamps too.
+        app.clock = 400.0;
+        app.apply(Event::Progress(0.2));
+        app.clock = 500.0;
+        app.apply(Event::Disconnected);
+        assert_eq!(app.last_activity_at, 500.0, "a disconnect ending a job stamps");
+        app.refresh_ambient_pause();
+        assert!(!app.fx_paused);
+
+        // At idle, a disconnect or an error is the link's business, not a print's: no stamp.
+        app.clock = 600.0;
+        app.apply(Event::Disconnected);
+        assert_eq!(app.last_activity_at, 500.0, "a disconnect at idle stamps nothing");
+        app.clock = 700.0;
+        app.apply(Event::Error("bluetooth is off".into()));
+        assert_eq!(app.last_activity_at, 500.0, "an idle link error stamps nothing");
+    }
+
+    /// Perf 317d review: repeated automatic discoveries (the auto-connect retry cycles them
+    /// faster than `FX_IDLE_PAUSE`) redraw but never restart the idle clock, so the pause
+    /// still arrives behind an idle window; a user event (`touch`) resets it again.
+    #[test]
+    fn repeated_automatic_discoveries_do_not_advance_the_idle_clock_but_a_user_event_does() {
+        let mut app = App { fx_on: true, ..App::default() };
+        app.clock = 10.0;
+        app.touch();
+        assert_eq!(app.last_activity_at, 10.0);
+        for step in 1..=6 {
+            app.clock = 10.0 + 20.0 * step as f64;
+            app.dirty = false;
+            app.apply(Event::Discovered(Vec::new()));
+            assert!(app.dirty, "discovery #{step}: the redraw still happens");
+            assert_eq!(app.last_activity_at, 10.0, "discovery #{step}: the idle clock did not move");
+        }
+        app.refresh_ambient_pause();
+        assert!(app.fx_paused, "the idle pause still arrives despite the discoveries");
+        app.touch();
+        assert_eq!(app.last_activity_at, app.clock, "a user event resets the idle clock");
+        assert!(!app.fx_paused, "and lifts the pause");
+    }
+
+    /// Perf 317d review (audit of the remaining automatic `touch` sites): a streamed IPC
+    /// line, the themes-folder reload's theme swap, and a gallery folder change all redraw
+    /// via `touch_auto` — `dirty`, but no activity stamp. The user-called `set_theme` stamps.
+    #[test]
+    fn automatic_sources_redraw_without_stamping_activity() {
+        let mut app = App::default();
+        app.clock = 20.0;
+        app.touch();
+        assert_eq!(app.last_activity_at, 20.0);
+
+        app.clock = 30.0;
+        app.dirty = false;
+        app.handle_ipc(IpcMsg::Line("streamed line".into()), Instant::now());
+        assert!(app.dirty, "a streamed line redraws");
+        assert!(app.term.text().contains("streamed line"), "and lands in the terminal");
+        assert_eq!(app.last_activity_at, 20.0, "but a streamed line does not stamp activity");
+
+        app.clock = 40.0;
+        app.dirty = false;
+        app.set_theme_stamped(Theme::Receipt, false);
+        assert!(app.dirty, "an automatic theme swap redraws");
+        assert_eq!(app.last_activity_at, 20.0, "and does not stamp activity");
+        app.set_theme(Theme::Plain);
+        assert_eq!(app.last_activity_at, 40.0, "the user-called set_theme stamps");
+
+        let (mut app, _rx, dir) = gallery_app("idle-clock", false, false);
+        write_png(&dir.join("a.png"));
+        app.clock = 50.0;
+        app.last_activity_at = 20.0;
+        app.dirty = false;
+        app.tick_gallery(Instant::now());
+        assert!(app.dirty, "a folder change redraws");
+        assert_eq!(app.last_activity_at, 20.0, "but a folder change does not stamp activity");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Perf 317d review: typing in the small editors is activity even though the focused
+    /// editor takes those keys before `main::on_key` — `poll` stamps the change it sees.
+    #[test]
+    fn typing_in_the_small_editors_counts_as_activity() {
+        let mut app = App::default();
+        app.clock = 10.0;
+        app.note_text_input_activity();
+        assert_eq!(app.last_activity_at, 0.0, "nothing typed: nothing stamped");
+
+        app.preset_name.replace_text("recu");
+        app.clock = 20.0;
+        app.note_text_input_activity();
+        assert_eq!(app.last_activity_at, 20.0, "typing in the preset name stamps");
+
+        app.clock = 30.0;
+        app.note_text_input_activity();
+        assert_eq!(app.last_activity_at, 20.0, "an unchanged poll stamps nothing");
+
+        app.mcp_port.replace_text("7392");
+        app.clock = 40.0;
+        app.note_text_input_activity();
+        assert_eq!(app.last_activity_at, 40.0, "typing in the port box stamps");
+
+        app.code_text.replace_text("https://example.invalid");
+        app.clock = 50.0;
+        app.note_text_input_activity();
+        assert_eq!(app.last_activity_at, 50.0, "and in the code box");
+    }
+
+    /// Perf 317d review: with effects on, the aurora ticks at the ambient rate even when
+    /// there is no preview picture; paused, it ticks not at all.
+    #[test]
+    fn the_aurora_ticks_at_the_ambient_rate_even_without_a_preview() {
+        let mut app = App { fx_on: true, ..App::default() };
+        app.clock = TAGLINE_RISE;
+        assert!(app.preview.is_none(), "no window, no picture: the state under review");
+        assert_eq!(app.tick_interval(), Some(FRAME_FLOAT), "fx on and unpaused: the ambient tick carries the aurora");
+        app.fx_paused = true;
+        assert_eq!(app.tick_interval(), None, "paused: no ambient tick");
+        app.fx_on = false;
+        app.fx_paused = false;
+        assert_eq!(app.tick_interval(), None, "effects off: no ambient tick either");
     }
 
     #[test]
@@ -1671,9 +1913,9 @@ use crate::voice;
         assert_eq!(app.tick_ghost_swing(10.0), None, "with the clock running on, it has settled");
         assert_eq!(app.tick_interval(), None, "settled: the window rests again");
         // The bob is an effect: off, the same ticket gets a ghost that hangs still, and no frames.
-        assert!(ghost_bobs(true, true), "effects on beside a ticket: it floats");
-        assert!(!ghost_bobs(app.fx_on, true), "effects off: no bob, so nothing to draw");
-        assert_eq!(frame_step(false, false, false, false, ghost_bobs(app.fx_on, true)), None);
+        assert_eq!(frame_step(false, false, false, false, false, false), None, "effects off: no bob, so nothing to draw");
+        app.fx_on = true;
+        assert_eq!(app.tick_interval(), Some(FRAME_FLOAT), "effects on: the bob (and aurora) tick at the ambient rate, preview or not");
     }
 
     #[test]
@@ -1685,7 +1927,7 @@ use crate::voice;
         app.fx_on = true;
         app.refresh();
         assert!(app.composed.is_ok(), "the blank sheet keeps the paper on the stage");
-        assert_eq!(app.tick_interval(), None, "no preview picture without a window: nothing floats on its own");
+        assert_eq!(app.tick_interval(), Some(FRAME_FLOAT), "no preview picture without a window: the aurora alone still ticks at the ambient rate (Perf 317d review)");
         app.clock = 3.0;
         for _ in 0..4 {
             app.logo_tap();
@@ -2457,7 +2699,7 @@ and another one"));
         app.clock = 16.5;
         assert_eq!(app.smoke(), 0.0);
         app.composed = Ok(Bitmap::blank(5));
-        assert_eq!(app.tick_interval(), None, "and the window rests again (with a ticket on the paper)");
+        assert_eq!(app.tick_interval(), Some(FRAME_FLOAT), "and only the ambient tick remains (aurora/bob, with a ticket on the paper)");
         app.fx_on = false;
         app.clock = 11.5;
         assert_eq!(app.smoke(), 0.0, "no effects, no smoke");
