@@ -2527,6 +2527,75 @@ and another one"));
     }
 
     #[test]
+    fn a_picture_dropped_while_the_watcher_was_off_never_prints_when_it_is_switched_back_on() {
+        // The load-bearing case for the watcher reset in `set_auto_print(true)`: here the
+        // watcher IS primed (unlike the unprimed return above), so without the reset the
+        // picture dropped while the watcher was off would look like a fresh arrival — first
+        // sight, then settled — and print. Intended behaviour: it counts as pre-existing.
+        let (mut app, mut rx, dir) = gallery_app("reprime", true, true);
+        write_png(&dir.join("old.png"));
+        let t0 = Instant::now();
+        app.mode = Mode::Image;
+        app.drawer_open = true;
+        app.tick_gallery(t0);
+        assert_eq!(app.gallery.scan_count, 1, "primed: the first look noted old.png");
+        assert!(rx.try_recv().is_err());
+
+        app.set_auto_print(false);
+        app.mode = Mode::Text;
+        app.drawer_open = false;
+        write_png(&dir.join("while-off.png"));
+        assert!(app.tick_gallery(t0 + gallery::SCAN_EVERY).is_none(), "watcher off, gallery away: no look at all");
+        assert_eq!(app.gallery.scan_count, 1, "while-off.png has not been seen by anyone");
+
+        app.set_auto_print(true);
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
+        assert_eq!(app.gallery.entries.len(), 2, "the look back on lists it");
+        assert!(rx.try_recv().is_err(), "but only takes note: it was already there");
+        assert!(app.gallery.queue.is_empty() && app.gallery.auto_printed == 0);
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 3);
+        assert!(rx.try_recv().is_err(), "settled, still never printed: the reset is what marks it seen here");
+
+        // Dropped only now, with the watcher on, it is a real arrival and prints once.
+        write_png(&dir.join("fresh.png"));
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 4);
+        assert!(rx.try_recv().is_err(), "first sight");
+        app.tick_gallery(t0 + gallery::SCAN_EVERY * 5);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))), "the fresh one prints");
+        assert_eq!(app.gallery.auto_printed, 1);
+        assert!(rx.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_put_away_window_keeps_the_gallery_folder_unwalked_until_it_is_back() {
+        // `window_active` is written by the shell (`main::view`, Rune's `on_window_focus`);
+        // here the test drives the field the way the focus callback does. Image tab and
+        // drawer stay open the whole time: only the window going away stops the walks.
+        let (mut app, _rx, dir) = gallery_app("window-away", false, true);
+        write_png(&dir.join("old.png"));
+        let t0 = Instant::now();
+        app.mode = Mode::Image;
+        app.drawer_open = true;
+        assert_eq!(app.tick_gallery(t0), Some(gallery::SCAN_EVERY));
+        assert_eq!(app.gallery.scan_count, 1);
+        write_png(&dir.join("new.png"));
+        app.window_active = false;
+        assert!(app.tick_gallery(t0 + gallery::SCAN_EVERY).is_none(), "window away: no look scheduled");
+        assert!(app.tick_gallery(t0 + gallery::SCAN_EVERY * 2).is_none());
+        assert_eq!(app.gallery.scan_count, 1, "the folder was not walked while the window was away");
+        assert_eq!(app.gallery.entries.len(), 1, "nor listed what arrived meanwhile");
+        // Back inside the interval since the last walk (t0 + 1.5 s < SCAN_EVERY after t0):
+        // only the forced return look can explain the scan and the new listing.
+        app.window_active = true;
+        let back = t0 + gallery::SCAN_EVERY - std::time::Duration::from_millis(500);
+        assert_eq!(app.tick_gallery(back), Some(gallery::SCAN_EVERY));
+        assert_eq!(app.gallery.scan_count, 2, "the window coming back rescans at once");
+        assert_eq!(app.gallery.entries.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_dropped_picture_is_shown_ready_to_print_never_printed_by_itself() {
         let (mut app, mut rx, dir) = gallery_app("drop", false, false);
         let pic = dir.join("dropped.png");

@@ -217,6 +217,20 @@ fn setup(s: &mut App, waker: Waker) {
     profile("setup-done", *PROCESS_START.get().unwrap_or(&t));
 }
 
+/// The root view, plus window focus: Rune reports native window activation/deactivation to
+/// the app root (`El::on_window_focus`), and the gallery tick reads it (`App::window_active`)
+/// so a put-away window stops walking its folder. On Windows a minimised window deactivates
+/// too, so minimised counts as inactive here. A change asks for a redraw (`touch`): the next
+/// poll then sees the new state at once — and, on the way back, force-rescans the gallery.
+fn view(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
+    ui::view(s, cx).on_window_focus(|s: &mut App, focused: bool, _tx: &mut rune::Tx| {
+        if s.window_active != focused {
+            s.window_active = focused;
+            s.touch();
+        }
+    })
+}
+
 /// The Konami code, typed anywhere a text field does not have the keys.
 fn on_key(s: &mut App, e: &KeyEvent, _: &mut Tx) -> bool {
     if s.key_shortcut(e) {
@@ -677,7 +691,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new(TITLE, (1180.0, 940.0), App::default, ui::view)
+        ..AppSpec::new(TITLE, (1180.0, 940.0), App::default, view)
     };
     // The compositor draws the frame, adding GPU effects at the view's effect slots.
     rune::App::new(spec).compositor(fx::Gfx::default()).run();

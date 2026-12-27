@@ -371,11 +371,11 @@ pub struct App {
     pub gallery_limit: usize,
     /// Whether the gallery groups by day and month, kept between runs (`group_by_date`).
     pub group_by_date: bool,
-    /// Whether the window is in front of the user (not minimised or put away). No focus signal
-    /// reaches `App` yet — nothing in the shell reports focus or occlusion, and `fx_on` is the
-    /// effects switch, not a pause — so this rests at `true` (unknown counts as active). The
-    /// gallery tick reads it, so a shell that learns the state can stop the folder walks while
-    /// the window is away until the user comes back (see `tick_gallery`).
+    /// Whether the window is in front of the user (not minimised or put away). Written by the
+    /// shell's root view (`main::view`, Rune's `on_window_focus`): a minimised window
+    /// deactivates on Windows, so it reads `false` too. Rests at `true` until the first focus
+    /// event (unknown counts as active; headless snapshots never hear one). The gallery tick
+    /// reads it, so the folder is not walked while the window is away (see `tick_gallery`).
     pub window_active: bool,
     /// Whether the picture gallery was on screen at the last gallery tick (Image tab, drawer
     /// open, window active). The tick spots the false-to-true edge — however the user got
