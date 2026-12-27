@@ -99,8 +99,38 @@ const TEMPLATES: [CodeTemplate; 5] = [
     },
 ];
 
-/// One clickable template card. The kind it will pick is highlighted so the library shows what
-/// the sheet is already using.
+/// Whether the sheet is already showing template `t`: both its kind and its exact payload must
+/// match. Kind alone would light every QR template (Wi-Fi, URL and contact card) at once; the
+/// payloads are all distinct, so at most one card is ever picked, and a hand-typed payload that
+/// differs from every template picks none.
+fn template_picked(kind: CodeKind, current_payload: &str, t: CodeTemplate) -> bool {
+    kind == t.kind && current_payload == t.payload
+}
+
+/// Apply template `t` to the sheet, without silently destroying text the user typed by hand.
+/// The payload is replaced only when the field is empty or still holds a template payload
+/// byte-for-byte (nothing typed since a template filled it, whatever kind is now selected), so
+/// hopping from one template to the next keeps working as before. Any other text is custom:
+/// keep it, its kind, and say so in the status line instead of pairing the typed payload with
+/// the clicked template's kind. Clicking the already-picked template changes nothing.
+fn apply_template(s: &mut App, t: CodeTemplate) {
+    let current = s.code_text.display().0;
+    if template_picked(s.code_opts.kind, &current, t) {
+        return;
+    }
+    let replaceable = current.trim().is_empty() || TEMPLATES.iter().any(|known| current == known.payload);
+    if !replaceable {
+        s.status = "Custom payload kept".into();
+        s.touch();
+        return;
+    }
+    s.code_text = rune::TextEdit::new(t.payload);
+    s.code_opts.kind = t.kind;
+    s.touch();
+}
+
+/// One clickable template card. The template the sheet is already showing is highlighted so the
+/// library shows what the sheet is using; see `template_picked` for what "showing" means.
 fn template_card(t: CodeTemplate, picked: bool) -> El {
     col()
         .key(t.key)
@@ -114,11 +144,7 @@ fn template_card(t: CodeTemplate, picked: bool) -> El {
         .fill(if picked { coral().alpha(0.16) } else { panel() })
         .border(if picked { 2.0 } else { 1.0 }, if picked { coral() } else { Color::WHITE.alpha(0.08) })
         .hover(Color::WHITE.alpha(0.06))
-        .on_press(move |s: &mut App| {
-            s.code_text = rune::TextEdit::new(t.payload);
-            s.code_opts.kind = t.kind;
-            s.touch();
-        })
+        .on_press(move |s: &mut App| apply_template(s, t))
         .child(text(t.name.to_string()).font(type_::BODY).color(ink()))
         .child(text(t.detail.to_string()).font(type_::LABEL).color(dim()).wrap())
 }
@@ -137,8 +163,9 @@ fn format_hint(kind: CodeKind) -> &'static str {
 /// currently chosen. Cards use the standard 12 pt radius and wrap their text at 280 pt.
 pub(super) fn library_panel(s: &App) -> El {
     let mut templates = col().w_full().gap(8.0);
+    let current_payload = s.code_text.display().0;
     for t in TEMPLATES {
-        templates = templates.child(template_card(t, s.code_opts.kind == t.kind));
+        templates = templates.child(template_card(t, template_picked(s.code_opts.kind, &current_payload, t)));
     }
     let kind = s.code_opts.kind;
     col()
@@ -202,6 +229,39 @@ mod tests {
         rt.elements().into_iter().filter_map(|e| e.text).collect()
     }
 
+    /// Rebuild the view after a click or a state change done by hand, so the element tree
+    /// carries the new picked fills, then run frames until the fill springs rest:
+    /// `elements()` reports the presented (spring-smoothed) fill, so after a rebuild a picked
+    /// card is still travelling towards its accent fill, and only at rest does the presented
+    /// fill equal the authored one. (`frame` reports whether another frame is needed.)
+    fn settle(rt: &mut rune::Runtime<App>) {
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        for _ in 0..600 {
+            if !rt.frame(1.0 / 60.0) {
+                break;
+            }
+        }
+    }
+
+    /// Keys of the template cards wearing a picked fill (an accent at 16%), in tree order.
+    /// Any palette's accent counts, not just the one worn right now: the worn palette is a
+    /// process-wide atomic other tests flip in parallel, while a card's authored fill follows
+    /// the palette at its last build — comparing against `coral()` alone then finds no picked
+    /// card whenever a flip lands between that build and this read.
+    fn picked_template_keys(rt: &rune::Runtime<App>) -> Vec<String> {
+        let accents: Vec<Color> = crate::style::PALETTES
+            .iter()
+            .map(|p| crate::style::rgb(p.accent).alpha(0.16))
+            .collect();
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && accents.contains(&e.fill))
+            .filter_map(|e| e.key)
+            .filter(|k| k.starts_with("code-template-"))
+            .collect()
+    }
+
     #[test]
     fn clicking_code_templates_sets_kind_and_payload() {
         let mut rt = render(App::default(), library_view);
@@ -232,6 +292,103 @@ mod tests {
         click(&mut rt, at);
         assert_eq!(rt.state.code_opts.kind, CodeKind::Ean13);
         assert_eq!(rt.state.code_text.display().0, "3017620422003");
+    }
+
+    #[test]
+    fn only_the_chosen_qr_template_card_is_picked() {
+        let mut rt = render(App::default(), library_view);
+        assert_eq!(
+            picked_template_keys(&rt),
+            Vec::<String>::new(),
+            "an empty sheet picks no QR template, however many share the QR kind"
+        );
+        let copy = [
+            ("code-template-wifi", "WIFI:T:WPA;S:MyNetwork;P:password;;"),
+            ("code-template-url", "https://"),
+            (
+                "code-template-contact",
+                "BEGIN:VCARD\nVERSION:3.0\nN:Doe;Jane\nFN:Jane Doe\nTEL:+33123456789\nEND:VCARD",
+            ),
+        ];
+        for (key, payload) in copy {
+            let at = center(&rt, key);
+            click(&mut rt, at);
+            settle(&mut rt);
+            assert_eq!(rt.state.code_text.display().0, payload, "{key} filled the sheet payload");
+            assert_eq!(
+                picked_template_keys(&rt),
+                vec![key.to_string()],
+                "{key} is the only picked card after clicking it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_custom_code_payload_survives_a_template_click() {
+        let mut app = App::default();
+        app.code_opts.kind = CodeKind::Code128;
+        app.code_text = rune::TextEdit::new("MY-CUSTOM-42");
+        let mut rt = render(app, library_view);
+        assert_eq!(picked_template_keys(&rt), Vec::<String>::new(), "a custom payload picks no template");
+
+        let at = center(&rt, "code-template-product");
+        click(&mut rt, at);
+        settle(&mut rt);
+        assert_eq!(rt.state.code_text.display().0, "MY-CUSTOM-42", "the typed payload is kept, not overwritten");
+        assert_eq!(rt.state.code_opts.kind, CodeKind::Code128, "the kind is not swapped under the typed payload");
+        assert_eq!(rt.state.status, "Custom payload kept", "the status line says why nothing changed");
+        assert_eq!(picked_template_keys(&rt), Vec::<String>::new(), "clicking a template lights no card over a custom payload");
+
+        // Cleared by hand: the next template click fills normally again.
+        rt.state.code_text = rune::TextEdit::new("");
+        settle(&mut rt);
+        let at = center(&rt, "code-template-product");
+        click(&mut rt, at);
+        settle(&mut rt);
+        assert_eq!(rt.state.code_opts.kind, CodeKind::Ean13);
+        assert_eq!(rt.state.code_text.display().0, "3017620422003");
+        assert_eq!(picked_template_keys(&rt), vec!["code-template-product".to_string()]);
+
+        // Still holding the previous template's payload: picking another template moves on.
+        let at = center(&rt, "code-template-inventory");
+        click(&mut rt, at);
+        settle(&mut rt);
+        assert_eq!(rt.state.code_opts.kind, CodeKind::Code128);
+        assert_eq!(rt.state.code_text.display().0, "TRONIC-001");
+        assert_eq!(picked_template_keys(&rt), vec!["code-template-inventory".to_string()]);
+
+        // Clicking the already-picked template again is a no-op.
+        let at = center(&rt, "code-template-inventory");
+        click(&mut rt, at);
+        settle(&mut rt);
+        assert_eq!(rt.state.code_opts.kind, CodeKind::Code128, "re-clicking the picked template keeps its kind");
+        assert_eq!(rt.state.code_text.display().0, "TRONIC-001", "re-clicking the picked template keeps its payload");
+        assert_eq!(picked_template_keys(&rt), vec!["code-template-inventory".to_string()]);
+    }
+
+    #[test]
+    fn ean13_and_code128_templates_still_fill_kind_and_payload() {
+        let mut rt = render(App::default(), library_view);
+        let at = center(&rt, "code-template-product");
+        click(&mut rt, at);
+        settle(&mut rt);
+        assert_eq!(rt.state.code_opts.kind, CodeKind::Ean13, "the product template picks EAN-13");
+        assert_eq!(rt.state.code_text.display().0, "3017620422003", "the product template fills its payload");
+        assert_eq!(picked_template_keys(&rt), vec!["code-template-product".to_string()]);
+
+        let at = center(&rt, "code-template-inventory");
+        click(&mut rt, at);
+        settle(&mut rt);
+        assert_eq!(rt.state.code_opts.kind, CodeKind::Code128, "the inventory template picks Code 128");
+        assert_eq!(rt.state.code_text.display().0, "TRONIC-001", "the inventory template fills its payload");
+        assert_eq!(picked_template_keys(&rt), vec!["code-template-inventory".to_string()]);
+
+        let at = center(&rt, "code-template-product");
+        click(&mut rt, at);
+        settle(&mut rt);
+        assert_eq!(rt.state.code_opts.kind, CodeKind::Ean13, "back to the product template picks EAN-13 again");
+        assert_eq!(rt.state.code_text.display().0, "3017620422003");
+        assert_eq!(picked_template_keys(&rt), vec!["code-template-product".to_string()]);
     }
 
     #[test]
