@@ -217,8 +217,17 @@ fn setup(s: &mut App, waker: Waker) {
     profile("setup-done", *PROCESS_START.get().unwrap_or(&t));
 }
 
+/// The window gained or lost keyboard focus (Rune's `App::on_focus`, Perf 317d): losing it
+/// pauses the ambient effects at once, gaining it wakes them — see `App::set_window_focused`.
+fn on_focus(s: &mut App, focused: bool, _: &mut Tx) {
+    s.set_window_focused(focused);
+}
+
 /// The Konami code, typed anywhere a text field does not have the keys.
 fn on_key(s: &mut App, e: &KeyEvent, _: &mut Tx) -> bool {
+    // A key reached the focused window: that is activity, so the ambient pause lifts. (Keys a
+    // text field takes instead still pass through here first in Rune's delivery.)
+    s.note_activity();
     if s.key_shortcut(e) {
         return true;
     }
@@ -269,6 +278,14 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if s.wake_pending.is_some_and(|d| d <= clock) {
         s.wake_pending = None;
     }
+    // The pointer moved since the last poll: that is activity (Perf 317d), so the ambient
+    // pause's idle clock restarts — suspending the bob while somebody is moving the mouse
+    // over the window would freeze the ghost under their hand. `pointer_at` itself is stamped
+    // by the view's pointer-move handler; only a genuine change counts, once per poll.
+    if s.pointer_at.is_some() && s.pointer_at != s.pointer_seen {
+        s.pointer_seen = s.pointer_at;
+        s.note_activity();
+    }
     let now = Instant::now();
     let events: Vec<ble::Event> = s.events.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
     let messages: Vec<ipc::IpcMsg> = s.ipc.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
@@ -293,6 +310,12 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         schedule(s, clock, tx, again);
     }
     changed |= s.printing.is_busy() != was_busy || s.link != was_link;
+    // Perf 317d: re-derive the ambient pause from where things stand now — focus, the time
+    // since the last activity, a print in flight, a drag — before the tick is read, so a
+    // just-lost focus stops the bob tick at once and a waking print or drag starts it again.
+    // (The pointer stamp above and `note_activity` clear it eagerly; this pass is what puts
+    // it back on in a background window, where nobody is looking at the effects.)
+    s.refresh_ambient_pause();
     // Flames fading, an error shaking: the view moves with the clock for now. While the window
     // itself is being dragged the tick keeps its wake-up timer but stops committing frames
     // (Perf 317c, see tick_commits); real events and dirty above still commit during the drag.
@@ -679,8 +702,10 @@ fn main() {
         on_key: Some(on_key),
         ..AppSpec::new(TITLE, (1180.0, 940.0), App::default, ui::view)
     };
-    // The compositor draws the frame, adding GPU effects at the view's effect slots.
-    rune::App::new(spec).compositor(fx::Gfx::default()).run();
+    // The compositor draws the frame, adding GPU effects at the view's effect slots. On focus
+    // loss the ambient effects pause at once (Perf 317d); nobody is looking at a background
+    // window, and its effects clock resumes where it stopped when focus returns.
+    rune::App::new(spec).on_focus(on_focus).compositor(fx::Gfx::default()).run();
 }
 
 #[cfg(test)]

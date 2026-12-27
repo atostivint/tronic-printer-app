@@ -78,6 +78,55 @@ fn moves(kind: u32, d: [f32; 4]) -> bool {
     }
 }
 
+/// Whether `kind` is a fast effect (Perf 317d): flames, lightning, a shockwave, sparkles, a
+/// pulse or heat haze. While one is on screen the compositor keeps Rune's continuous redraw
+/// loop; with only the aurora (and the ghost's bob, in the view) left, the window drops to the
+/// app's slow ambient tick instead of repainting at display rate for a curtain.
+fn is_fast(kind: u32) -> bool {
+    matches!(kind, FIRE | ELECTRIC | ARC | SHOCK | SPARKLES | PULSE | HAZE)
+}
+
+/// Whether the compositor should report itself animating (Perf 317d): a fast effect is up and
+/// the ambient pause is not on. A flowing chrome lip or a breathing aura counts with the fast
+/// effects — they only move while a job runs — but the aurora alone never does: its motion is
+/// carried by the app's ambient tick, and while paused its clock is frozen anyway.
+fn live_when(fast: bool, paused: bool) -> bool {
+    fast && !paused
+}
+
+/// The effects' own clock (Perf 317d): Rune's clock accumulated only while not paused, so
+/// pausing freezes every layer in place — the aurora background stays drawn, frozen, with no
+/// black flash — and waking resumes from the frozen instant instead of jumping by the whole
+/// time spent asleep. The last Rune time is always noted, paused or not, so the paused span
+/// never leaks into the first step after waking.
+#[derive(Default)]
+struct FxClock {
+    t: f32,
+    last: Option<f32>,
+}
+
+impl FxClock {
+    fn advance(&mut self, rt_t: f32, paused: bool) -> f32 {
+        match self.last {
+            // First frame: adopt Rune's clock, unless already paused, in which case the
+            // effects simply start frozen at zero.
+            None => {
+                if !paused {
+                    self.t = rt_t;
+                }
+            }
+            Some(prev) => {
+                if !paused {
+                    // A clock that goes back (a snapshot, a reset) must not rewind the effects.
+                    self.t += (rt_t - prev).max(0.0);
+                }
+            }
+        }
+        self.last = Some(rt_t);
+        self.t
+    }
+}
+
 /// Builds the layer for one slot, or `None` for an unknown kind. `tint` recolours the aurora
 /// (0 is the palette); `shape` is the slot's rect in points; `t` is Rune's clock.
 fn layer(kind: u32, tint: u32, d: [f32; 4], shape: Shape, rect: [f32; 4], t: f32) -> Option<FxLayer> {
@@ -335,9 +384,12 @@ pub fn ambient(palette: PaletteId, family: Option<Family>) -> El {
 #[derive(Default)]
 pub struct Gfx {
     fx: Option<FxRenderer>,
-    /// A slot that moves on its own was drawn last frame, so the window must keep asking for
-    /// frames. Still slots (a held chrome bar, a static glow) let the window rest.
+    /// A fast slot (see `is_fast`) was drawn last frame, so the window must keep asking for
+    /// frames. Still slots (a held chrome bar, a static glow), the aurora alone, and a paused
+    /// frame let the window rest; the app's own ticks still commit slow ambient frames.
     live: bool,
+    /// The effects' accumulated clock, frozen while the ambient pause is on (Perf 317d).
+    clock: FxClock,
     bars_set: bool,
 }
 
@@ -365,25 +417,31 @@ impl Compositor<App> for Gfx {
             f.rt.state.over_stage = over;
         }
         let (device, queue, size) = (f.device, f.queue, f.size);
+        let paused = f.rt.state.fx_paused;
         if plain_frame(crate::chrome::window_moving()) {
             // Perf 317c: mid-drag, draw the committed UI plain — no slot layers prepared, no
             // backdrop blur, no fire simulation — and report not animating, so Rune stops its
             // continuous redraw loop and only presents when chrome's throttled move repaints
             // ask. The exit paint after WM_EXITSIZEMOVE lands here with the flag already
-            // cleared, so the landing frame below runs the full effect path again.
+            // cleared, so the landing frame below runs the full effect path again. The effects'
+            // clock is held frozen across the drag (paused), so the landing frame resumes the
+            // aurora where it stopped instead of jumping by the drag's length.
             self.live = false;
+            self.clock.advance(f.rt.t as f32, true);
             let clear = f.rt.clear_color();
             f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, size);
             f.ui.draw(f.encoder, f.target, clear);
             return;
         }
-        let t = f.rt.t as f32;
+        // Perf 317d: layers are timed by the accumulated effects clock, not Rune's raw clock,
+        // so a pause freezes the aurora (still drawn, frozen) and waking cannot jump.
+        let t = self.clock.advance(f.rt.t as f32, paused);
         let marks = &f.rt.marks;
         let mut at: Vec<u32> = Vec::new();
         let mut layers: Vec<FxLayer> = Vec::new();
         let mut placements: Vec<FxSlot> = Vec::new();
         let mut fire = false;
-        let mut animating = false;
+        let mut fast = false;
         for (n, i) in f.rt.instances.iter().enumerate() {
             if i.params[1] != KIND_EFFECT {
                 continue;
@@ -397,12 +455,15 @@ impl Compositor<App> for Gfx {
             let r = i.radii.iter().fold(0.0f32, |a, v| a.max(v.abs())) / k;
             let Some(l) = layer(kind, tint, i.uv, Shape::rounded(x, y, w, h, r), [x, y, w, h], t) else { continue };
             fire |= kind == FIRE;
-            animating |= moves(kind, i.uv);
+            // A moving slot that is not the aurora keeps the continuous loop (Perf 317d);
+            // the aurora alone is carried by the app's slow ambient tick, even though it
+            // moves by itself whenever it is drawn.
+            fast |= is_fast(kind) || (moves(kind, i.uv) && kind != AURORA);
             at.push(n as u32);
             layers.push(l);
             placements.push(FxSlot::default().scale(k).clip(i.clip, i.fade));
         }
-        self.live = animating;
+        self.live = live_when(fast, paused);
         let fx = self.fx.get_or_insert_with(|| {
             let mut fx = FxRenderer::new(device, f.format, FxOptions { dither: true });
             fx.set_fire_sim(device, true);
@@ -411,7 +472,8 @@ impl Compositor<App> for Gfx {
         fx.set_srgb_blend(f.srgb_blend());
         fx.add_format(device, wgpu::TextureFormat::Rgba16Float);
         fx.prepare_with_slots(device, queue, &FxFrame { viewport: [size.0, size.1], scale: 1.0, layers: &layers, backdrop: None, sources: &[] }, &placements);
-        if fire {
+        if fire && !paused {
+            // Paused, the fire layer is drawn frozen at the effects clock and not simulated.
             fx.simulate(queue, f.encoder, None);
         }
         let clear = f.rt.clear_color();
@@ -450,6 +512,42 @@ mod tests {
     fn a_drag_draws_plain_and_the_frame_after_it_paints_effects_again() {
         assert!(plain_frame(true));
         assert!(!plain_frame(false));
+    }
+
+    /// Perf 317d: the effects clock freezes while paused and resumes without a jump — a long
+    /// pause contributes nothing, and the first step after waking is only the step since the
+    /// frame before it.
+    #[test]
+    fn the_effects_clock_freezes_while_paused_and_resumes_without_a_jump() {
+        let mut clock = FxClock::default();
+        assert_eq!(clock.advance(10.0, false), 10.0, "the first frame adopts Rune's clock");
+        assert_eq!(clock.advance(10.5, false), 10.5);
+        let frozen = clock.advance(11.0, true);
+        assert_eq!(frozen, 10.5, "pausing holds the instant");
+        assert_eq!(clock.advance(600.0, true), 10.5, "a long pause changes nothing");
+        assert_eq!(clock.advance(600.25, false), 10.75, "waking steps by the last frame only, not by the pause");
+        assert_eq!(clock.advance(600.25, false), 10.75, "a repeated time adds nothing");
+        assert_eq!(clock.advance(500.0, false), 10.75, "a backwards clock never rewinds the effects");
+        let mut still = FxClock::default();
+        assert_eq!(still.advance(3.0, true), 0.0, "paused on the first frame starts frozen at zero");
+        assert_eq!(still.advance(3.5, false), 0.5, "and steps from there");
+    }
+
+    /// Perf 317d: only a fast effect (or a moving non-aurora slot) keeps the continuous loop,
+    /// and never while paused — so an aurora-only or idle window rests between the app's
+    /// slow ambient ticks instead of repainting at display rate.
+    #[test]
+    fn only_a_fast_effect_keeps_the_window_animating_and_never_while_paused() {
+        for kind in [FIRE, ELECTRIC, ARC, SHOCK, SPARKLES, PULSE, HAZE] {
+            assert!(is_fast(kind), "{kind} is fast");
+        }
+        for kind in [AURORA, CHROME, GLOW] {
+            assert!(!is_fast(kind), "{kind} is not in the fast list");
+        }
+        assert!(live_when(true, false));
+        assert!(!live_when(true, true), "paused: live is off, whatever is on screen");
+        assert!(!live_when(false, false), "aurora alone: the slow tick carries it");
+        assert!(!live_when(false, true));
     }
 
     #[test]

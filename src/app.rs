@@ -205,6 +205,17 @@ pub struct App {
     pub palette: crate::style::PaletteId,
     /// Rune's clock, in seconds, as of the last frame.
     pub clock: f64,
+    /// Whether the window currently holds keyboard focus (see `main::on_focus`). A window that
+    /// loses it pauses its ambient effects at once: nobody is looking at them.
+    pub window_focused: bool,
+    /// Rune's clock when the user last did anything the app can see (a `touch`, a key, the
+    /// pointer moving, a print starting or ending): the foreground-idle pause is measured from
+    /// here. Ambient ticks themselves never stamp it, or the pause could never arrive.
+    pub last_activity_at: f64,
+    /// Ambient effects are paused at rest (Perf 317d): the ghost stops bobbing and the aurora
+    /// clock freezes. Refreshed by `refresh_ambient_pause` from focus, idleness, printing and
+    /// dragging, and cleared the moment any of those says the user is back.
+    pub fx_paused: bool,
     /// When the Print button was last pressed (the shockwave starts there).
     pub press_at: Option<f64>,
     pub error_at: Option<f64>,
@@ -243,6 +254,9 @@ pub struct App {
     pub tagline_turn: u64,
     /// The pointer in window points, so the ghost's eyes can look at it.
     pub pointer_at: Option<(f32, f32)>,
+    /// The pointer position `poll` last stamped as activity, so a genuine move counts as input
+    /// (and keeps the ambient pause away) without the pointer handler needing to know.
+    pub pointer_seen: Option<(f32, f32)>,
     /// When the timer already asked for is due (see `main::schedule`): one timer at a time.
     pub wake_pending: Option<f64>,
     /// The bitmap the preview picture was last made from, so an unchanged ticket keeps its picture.
@@ -421,6 +435,9 @@ impl Default for App {
             fx_on: false,
             palette: crate::style::PaletteId::default(),
             clock: 0.0,
+            window_focused: true,
+            last_activity_at: 0.0,
+            fx_paused: false,
             press_at: None,
             error_at: None,
             fire_until: None,
@@ -440,6 +457,7 @@ impl Default for App {
             ghost_swing_at: 0.0,
             tagline_turn: 0,
             pointer_at: None,
+            pointer_seen: None,
             wake_pending: None,
             shown: None,
             seed: 0x5EED,
@@ -557,9 +575,19 @@ pub const TYPE_CPS: f64 = 28.0;
 /// pulled toward the printer, the ghost's face, or the lean a drag left that is still falling back.
 /// 120 frames a second, so the thing stays glued to the pointer instead of lagging in steps.
 const FRAME_DRAG: Duration = Duration::from_millis(8);
-/// The gap for everything else that moves: 60 frames a second. The ghost's bob is 4 points over
-/// three seconds, so at 30 its own steps still read as jumps; at 60 it reads as floating.
+/// The gap for everything that moves quickly: 60 frames a second — the tagline rising, a line
+/// typing out, flames, smoke, a shake. The ghost's bob alone no longer pays this rate (Perf
+/// 317d, see `FRAME_FLOAT`); these are short gestures, not a constant look.
 const FRAME_MOVE: Duration = Duration::from_millis(16);
+/// The gap for purely ambient motion (Perf 317d): the ghost's sinusoidal bob and the aurora,
+/// when no fast effect (flames, lightning, a shockwave, sparkles, a pulse, heat haze) is on
+/// screen. 20 frames a second keeps the bob reading as floating — its largest step is well
+/// under half a point — while asking for a third of the view rebuilds the 60 Hz tier did.
+const FRAME_FLOAT: Duration = Duration::from_millis(50);
+/// Seconds without input, printing or dragging after which the ambient effects pause even in
+/// the foreground window (Perf 317d). Long enough that reading the ticket never freezes the
+/// ghost mid-glance, short enough that a window left open stops costing a core.
+pub const FX_IDLE_PAUSE: f64 = 45.0;
 
 // ---- named ticket presets: the saved labels back to the types the renderer uses ---------------
 
@@ -601,9 +629,45 @@ fn preset_mode(label: &str) -> Mode {
 }
 
 impl App {
-    /// Ask for the preview to be rebuilt before the next frame.
+    /// Ask for the preview to be rebuilt before the next frame. Nearly every handler that
+    /// changes something on screen calls this, so it also stamps the moment as user activity:
+    /// the ambient pause (Perf 317d) measures its foreground idle time from here.
     pub fn touch(&mut self) {
         self.dirty = true;
+        self.note_activity();
+    }
+
+    /// Note that the user (or a print) just did something, so the ambient effects are awake:
+    /// the idle clock restarts and any pause lifts at once. `poll` re-derives the pause from
+    /// focus and printing on its next pass, so stamping activity in a background window does
+    /// not wake its effects for more than that pass.
+    pub fn note_activity(&mut self) {
+        self.last_activity_at = self.clock;
+        self.fx_paused = false;
+    }
+
+    /// The window gained or lost focus (`main::on_focus` forwards Rune's transition here).
+    /// Gaining it is activity; losing it pauses the ambient effects on the next refresh.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+        if focused {
+            self.note_activity();
+        } else {
+            self.refresh_ambient_pause();
+        }
+    }
+
+    /// Re-derive `fx_paused` from where things stand now: focus, time since the last activity,
+    /// a print in flight, a drag (the window's own frame drag included). Called from `poll`
+    /// before the tick is read, and from `set_window_focused` on focus loss.
+    pub fn refresh_ambient_pause(&mut self) {
+        let dragging = crate::chrome::window_moving() || self.drag.is_some() || self.ghost_drag.is_some();
+        self.fx_paused = ambient_pause_due(
+            self.window_focused,
+            self.clock - self.last_activity_at,
+            self.printing.is_busy(),
+            dragging,
+        );
     }
 
     /// Open the drawer, or close it. The `touch` is the whole point: `poll` only rebuilds the view
@@ -1645,6 +1709,10 @@ impl App {
     }
 
     pub fn print(&mut self) {
+        // Pressing Print is activity even when the job is refused: the ambient pause must not
+        // freeze the very frame that shows the refusal (and making sure not to pause while a
+        // job runs is `refresh_ambient_pause`'s busy guard).
+        self.note_activity();
         if self.review_mode {
             // Before `press_at` and before the bitmap is composed: a review click must leave no
             // trace of a job, not even the button's shockwave.
@@ -2461,7 +2529,7 @@ impl App {
         let dragging = self.drag.is_some() || self.ghost_drag.is_some() || swinging;
         if !self.fx_on {
             // Off, only the line and the hand move: the ghost does not bob, the flames are out.
-            return frame_step(rising, false, false, dragging, false);
+            return frame_step(rising, false, false, dragging, false, self.fx_paused);
         }
         // Flames fading, smoke clearing, an error shaking, "Boo!": they all follow the clock.
         let quick = self.flame() > 0.0
@@ -2471,11 +2539,13 @@ impl App {
         // A line being typed out needs smooth frames; once it is done, the window can rest.
         let typing = self.composed.is_err() && self.ghost_line_shown().1;
         let floating = ghost_bobs(self.fx_on, self.preview.is_some());
-        frame_step(rising, quick, typing, dragging, floating)
+        frame_step(rising, quick, typing, dragging, floating, self.fx_paused)
     }
 
     /// The Konami code was completed: flames, a shockwave and a ghost.
     pub fn egg_fire(&mut self) {
+        // Found by typing: that is activity, so the ambient pause must not freeze the flames.
+        self.note_activity();
         self.fire_until = Some(self.clock + 4.0);
         self.press_at = Some(self.clock);
         self.boo_until = Some(self.clock + 4.0);
@@ -2566,7 +2636,9 @@ impl App {
     /// stays where it is and the clock is kept up to date, so turning effects on does not make it
     /// jump elsewhere at once. True when the spot just changed.
     pub fn tick_ghost(&mut self, clock: f64) -> bool {
-        if !self.fx_on {
+        if !self.fx_on || self.fx_paused {
+            // Paused (Perf 317d): keep the drift clock noted like effects-off, so waking does
+            // not make the ghost jump to another spot for the time it was frozen.
             self.ghost_moved_at = clock;
             return false;
         }
@@ -2678,17 +2750,40 @@ fn ghost_bobs(fx_on: bool, ticket: bool) -> bool {
     fx_on && ticket
 }
 
+/// Whether the ambient effects (the ghost's bob, the aurora) should pause (Perf 317d): at once
+/// when the window has lost focus, or after `FX_IDLE_PAUSE` seconds with no input in the
+/// foreground — but never while a print is in flight or a hand is dragging something, because
+/// those must wake at once and a print must never have its feedback frozen. Pure, so every arm
+/// can be tested without a window; `refresh_ambient_pause` feeds it the live inputs.
+pub fn ambient_pause_due(focused: bool, idle_secs: f64, printing_busy: bool, dragging: bool) -> bool {
+    if printing_busy || dragging {
+        return false;
+    }
+    if !focused {
+        return true;
+    }
+    idle_secs >= FX_IDLE_PAUSE
+}
+
 /// The gap the app asks for between two frames of its own clock, from what is moving. Pure, so
 /// every tier can be read and tested without a window. `None` when nothing moves: the window is
-/// then woken only by real events, which is what keeps the laptop quiet.
-pub fn frame_step(rising: bool, quick: bool, typing: bool, dragging: bool, floating: bool) -> Option<Duration> {
+/// then woken only by real events, which is what keeps the laptop quiet (Perf 317d): a drag
+/// keeps the hand's own rate, the tagline rising, a line typing out, flames, smoke, a shake and
+/// a "Boo!" keep 60 a second, the ghost merely bobbing beside its ticket (and the aurora with
+/// no fast effect over it) drops to the ambient tier, and a paused window asks for nothing.
+pub fn frame_step(rising: bool, quick: bool, typing: bool, dragging: bool, floating: bool, paused: bool) -> Option<Duration> {
     if dragging {
-        // The hand is on it: nothing may lag behind the pointer.
+        // The hand is on it: nothing may lag behind the pointer. A drag is also a wake, so it
+        // outranks a pause the caller has not refreshed away yet.
         Some(FRAME_DRAG)
-    } else if rising || quick || typing || floating {
-        // The tagline coming up, a line typed out, flames, smoke, an error shaking, a "Boo!", and
-        // the ghost bobbing beside its ticket.
+    } else if paused {
+        // At rest, unfocused or idle: no bob tick at all. The window is woken by the focus,
+        // input, print and drag events that lift the pause, never by its own timer.
+        None
+    } else if rising || quick || typing {
         Some(FRAME_MOVE)
+    } else if floating {
+        Some(FRAME_FLOAT)
     } else {
         None
     }
