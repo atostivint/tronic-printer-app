@@ -428,7 +428,7 @@ pub struct App {
     pub active_popover: Option<Popover>,
     /// Atelier: what is typed in the gallery's theme search box.
     #[allow(dead_code)]
-    pub theme_search: String,
+    pub theme_search: TextEdit,
     /// Atelier: theme families the gallery has folded shut.
     #[allow(dead_code)]
     pub collapsed_families: BTreeSet<Family>,
@@ -562,7 +562,7 @@ impl Default for App {
             preview_cropped: false,
             preview_crop: 0,
             active_popover: None,
-            theme_search: String::new(),
+            theme_search: TextEdit::new(""),
             collapsed_families: BTreeSet::new(),
             zoom_actual: false,
         }
@@ -798,6 +798,21 @@ impl App {
             self.collapsed_families.insert(f);
         }
         self.touch();
+    }
+
+    /// The gallery theme search as plain text: the native `TextInput` edits the `TextEdit`,
+    /// the theme filter reads this.
+    pub fn theme_search_text(&self) -> String {
+        self.theme_search.display().0
+    }
+
+    /// Empty the gallery theme search and ask for the redraw that restores every theme. An
+    /// already-empty search changes nothing, so it asks for no redraw either.
+    pub fn clear_theme_search(&mut self) {
+        if !self.theme_search_text().is_empty() {
+            self.theme_search.clear();
+            self.touch();
+        }
     }
 
     /// Atelier+: show the preview at its actual size (one paper dot per point), or back to fit.
