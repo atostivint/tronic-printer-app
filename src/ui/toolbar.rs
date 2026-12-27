@@ -2,13 +2,13 @@
 
 use rune::tok::{motion, type_};
 use rune::{Color, Drag, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ScrollBar, SegmentedControl, TextInput, glyphs};
+use rune_kit::{Button, ButtonVariant, ScrollBar, SegmentedControl, TextInput, glyphs};
 use crate::app::{App, Mode, Popover};
 use crate::jobs::clamp_copies;
 use crate::render::{self, Align, Dither, FontChoice, FrameId, Theme};
 use crate::style::{self, coral, dim, ink, panel, pink};
 
-use super::{ROW_GAP, kit, caption, hit_area, row_label, choice_fit, strip_item, print_key};
+use super::{ROW_GAP, kit, caption, hit_area, row_label, choice_fit, strip_item, strip_switch, print_key};
 
 // One "Aa" raster per face. The bytes are cached here so rebuilding the view does not rasterize
 // fifteen samples each frame; ImageCache::rgba deduplicates the handle by content, so asking for
@@ -77,6 +77,19 @@ pub(crate) fn slider_inline(key: &'static str, title: &str, value: f32, set: fn(
             .child(text(format!("{:+.0}%", value * 100.0)).font(type_::LABEL).color(dim()).w(32.0).truncate()),
         true,
     )
+}
+
+/// A compact slider for the editor toolbar: its name, a short track and the value it holds, all
+/// on one content-sized line. Unlike [`slider_inline`] it never stacks its label above the track
+/// or stretches to the row width, so several of them can share the toolbar's single row.
+pub(crate) fn toolbar_slider(key: &'static str, title: &str, value: f32, set: fn(&mut App, f32)) -> El {
+    const W: f32 = 64.0;
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(text(title.to_string()).font(type_::LABEL).color(dim()))
+        .child(slider_track(key, title, value, set, W))
+        .child(text(format!("{:+.0}%", value * 100.0)).font(type_::LABEL).color(dim()).w(32.0).truncate())
 }
 
 /// The three looks most pictures want, so the dithering names stay out of the way.
@@ -399,18 +412,18 @@ fn toolbar_look_selector(selected: usize) -> El {
 fn image_toolbar_controls(s: &App) -> El {
     let o = s.pic_opts;
     let look_ix = LOOKS.iter().position(|(_, d)| *d == o.dither).unwrap_or(0);
-    let more_on = s.image_more_open;
+    let more_on = s.active_popover == Some(Popover::ImageMore);
     row()
         .key("toolbar-image-controls")
         .gap(8.0)
         .center_y()
         .flex_wrap()
         .child(toolbar_look_selector(look_ix))
-        .child(slider_inline("brightness", "Brightness", o.brightness, |s, v| {
+        .child(toolbar_slider("brightness", "Brightness", o.brightness, |s, v| {
             s.pic_opts.brightness = v;
             s.touch();
         }))
-        .child(slider_inline("contrast", "Contrast", o.contrast, |s, v| {
+        .child(toolbar_slider("contrast", "Contrast", o.contrast, |s, v| {
             s.pic_opts.contrast = v;
             s.touch();
         }))
@@ -420,7 +433,7 @@ fn image_toolbar_controls(s: &App) -> El {
         }))
         .child(
             toolbar_pill("toolbar-image-more", "More".to_string(), more_on)
-                .on_press(|s: &mut App| s.toggle_image_more())
+                .on_press(|s: &mut App| s.toggle_popover(Popover::ImageMore))
                 .child(text("More".to_string()).key("toolbar-image-more-label").font(type_::LABEL).color(if more_on { coral() } else { ink() }))
                 .child(
                     icon(&glyphs::CHEVRON_DOWN, 12.0)
@@ -473,20 +486,23 @@ fn toolbar_popover_close() -> El {
         .child(icon(&glyphs::CLOSE, 14.0).color(dim()).a11y_hidden())
 }
 
-/// The shared shell of every compact picker popover: a click-outside backdrop plus a panel
-/// anchored below the editor toolbar, with a title and a close cross.
-fn toolbar_popover_shell(width: f32, title: &str, body: El) -> El {
+/// The shared shell of every compact picker popover: the anchored panel alone, with a title and
+/// a close cross. The panel hangs below its own trigger (`anchor_key`), aligned to the trigger's
+/// start edge — or to its end edge for the right-hand Print options pill. There is deliberately
+/// no scrim here: the caller mounts the panel inside the one shared `popover_backdrop` (see
+/// `active_popover_layer` in mod.rs), so every popover gets exactly one click-outside backdrop.
+fn toolbar_popover_shell(width: f32, title: &str, anchor_key: &str, align: rune::Align, body: El) -> El {
     let head = row()
         .w_full()
         .gap(8.0)
         .center_y()
         .child(caption(title).grow(1.0).min_w(0.0))
         .child(toolbar_popover_close());
-    let panel = col()
+    col()
         .key("toolbar-popover")
         .role("dialog")
         .label(title.to_string())
-        .anchored("editor-toolbar", rune::Side::Bottom, rune::Align::Start, 8.0)
+        .anchored(anchor_key, rune::Side::Bottom, align, 8.0)
         .w(width)
         .padding(16.0)
         .gap(10.0)
@@ -496,14 +512,7 @@ fn toolbar_popover_shell(width: f32, title: &str, body: El) -> El {
         .shadow(16.0, 40.0, Color::BLACK.alpha(0.45))
         .on_press(|_: &mut App| {})
         .child(head)
-        .child(body);
-    el()
-        .key("toolbar-popover-layer")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .child(rune_kit::scrim("toolbar-popover-backdrop", |s: &mut App| s.close_popover()))
-        .child(panel)
+        .child(body)
 }
 
 /// The Fonts popover: all fifteen faces in a two-column scrollable grid with real "Aa" swatches,
@@ -747,6 +756,145 @@ fn presets_popover_body(s: &App) -> El {
     body
 }
 
+/// Blank paper above the pocket picture, 0 to [`render::MAX_SPACE_MM`] mm: a 1 mm stepper beside
+/// the millimetre presets the legacy image settings offered. Hidden on a label printer, whose
+/// label is cut at its edge and has no paper to leave above the picture.
+fn image_space_before_control(s: &App) -> El {
+    let presets = [0u8, 5, 10, 20];
+    let picked = presets.iter().position(|v| *v == s.pic_opts.space_before);
+    row()
+        .key("toolbar-image-space-before")
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            Button::new("−")
+                .on_press(|s: &mut App| {
+                    s.pic_opts.space_before = s.pic_opts.space_before.saturating_sub(1);
+                    s.touch();
+                })
+                .build(kit())
+                .key("toolbar-image-space-before-minus"),
+        )
+        .child(text(format!("{} mm", s.pic_opts.space_before)).key("toolbar-image-space-before-value").font(type_::LABEL).color(ink()).w(50.0).truncate())
+        .child(
+            Button::new("+")
+                .on_press(|s: &mut App| {
+                    s.pic_opts.space_before = (s.pic_opts.space_before + 1).min(render::MAX_SPACE_MM);
+                    s.touch();
+                })
+                .build(kit())
+                .key("toolbar-image-space-before-plus"),
+        )
+        .child(
+            choice_fit(&["0", "5", "10", "20"], picked, |s, i| {
+                s.pic_opts.space_before = [0u8, 5, 10, 20][i];
+                s.touch();
+            })
+            .key("toolbar-image-space-before-presets"),
+        )
+}
+
+/// The Image "More" popover: everything about the picture that does not earn a place on the
+/// toolbar row itself — the blank paper above it, turning and flipping it, starting over, and
+/// (on the pocket printer) the 30×14 label-crop window with its position sliders. On a label
+/// printer the space and the crop switch stay hidden (the label render always applies its own
+/// 14:30 window) and the popover instead says how the picture is placed: by dragging it.
+fn image_more_popover_body(s: &App) -> El {
+    let o = s.pic_opts;
+    let on_label = s.on_a_label_printer();
+    let crop_on = o.crop.is_some();
+    let (cx, cy) = o.crop.map(|c| (c.x, c.y)).unwrap_or((0.5, 0.5));
+    let mut body = col().w_full().gap(10.0);
+    if !on_label {
+        body = body.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(caption("Space before"))
+                .child(image_space_before_control(s)),
+        );
+    }
+    body = body
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    Button::new("Rotate")
+                        .on_press(|s: &mut App| {
+                            s.pic_opts.rotate = (s.pic_opts.rotate + 1) % 4;
+                            s.touch();
+                        })
+                        .build(kit())
+                        .key("toolbar-image-rotate"),
+                )
+                .child(
+                    Button::new("Flip")
+                        .on_press(|s: &mut App| {
+                            s.pic_opts.flip_h = !s.pic_opts.flip_h;
+                            s.touch();
+                        })
+                        .build(kit())
+                        .key("toolbar-image-flip"),
+                )
+                .child(
+                    Button::new("Reset")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut App| {
+                            s.pic_opts = Default::default();
+                            s.touch();
+                        })
+                        .build(kit())
+                        .key("toolbar-image-reset"),
+                ),
+        );
+    if !on_label {
+        body = body.child(strip_switch("Label 30×14", crop_on, |s: &mut App| {
+            if s.pic_opts.crop.is_some() {
+                s.pic_opts.crop = None;
+            } else {
+                s.pic_opts.crop = Some(render::Crop::centered(30.0 / 14.0));
+            }
+            s.touch();
+        }));
+    }
+    if crop_on {
+        body = body
+            .child(slider_inline("crop_x", "Crop X", cx * 2.0 - 1.0, |s, v| {
+                let prev = s.pic_opts.crop.unwrap_or_else(|| render::Crop::centered(30.0 / 14.0));
+                s.pic_opts.crop = Some(render::Crop {
+                    aspect: prev.aspect,
+                    x: ((v + 1.0) / 2.0).clamp(0.0, 1.0),
+                    y: prev.y,
+                });
+                s.touch();
+            }))
+            .child(slider_inline("crop_y", "Crop Y", cy * 2.0 - 1.0, |s, v| {
+                let prev = s.pic_opts.crop.unwrap_or_else(|| render::Crop::centered(30.0 / 14.0));
+                s.pic_opts.crop = Some(render::Crop {
+                    aspect: prev.aspect,
+                    x: prev.x,
+                    y: ((v + 1.0) / 2.0).clamp(0.0, 1.0),
+                });
+                s.touch();
+            }));
+    }
+    if on_label {
+        body = body.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(caption("Place"))
+                .child(text("Drag the picture on the paper to place it".to_string()).font(type_::LABEL).color(dim()).wrap()),
+        );
+    }
+    body
+}
+
 /// The Print options popover: Density (Light / Normal / Dark), Copies on the pocket printer,
 /// Space after on the pocket printer, and compact hardware info.
 fn print_opts_popover_body(s: &App) -> El {
@@ -833,27 +981,32 @@ fn print_opts_popover_body(s: &App) -> El {
 }
 
 /// The compact picker popover for the active Atelier popover, or None when no toolbar popover
-/// is open (the Printers and App popovers belong to the top bar). Mount the returned element in
-/// the root overlay layer.
+/// is open (the Printers and App popovers belong to the top bar). The returned element is the
+/// anchored panel alone: the caller mounts it inside the one shared backdrop, so a toolbar
+/// popover never carries a scrim of its own. Each popover anchors below its own trigger — the
+/// Print options pill, at the right-hand end of the toolbar, aligns by its end edge so the panel
+/// stays under the pill instead of running off the window.
 #[allow(dead_code)]
 pub(super) fn toolbar_popover(s: &App) -> Option<El> {
     let which = s.active_popover?;
-    let (width, title, body) = match which {
-        Popover::Fonts => (348.0, "Fonts", fonts_popover_body(s)),
-        Popover::Frames => (340.0, "Frames", frames_popover_body(s)),
-        Popover::Pictograms => (340.0, "Pictograms", pictograms_popover_body(s)),
-        Popover::Presets => (300.0, "Presets", presets_popover_body(s)),
-        Popover::PrintOpts => (300.0, "Print options", print_opts_popover_body(s)),
+    let (width, title, anchor_key, align, body) = match which {
+        Popover::Fonts => (348.0, "Fonts", "toolbar-font-trigger", rune::Align::Start, fonts_popover_body(s)),
+        Popover::Frames => (340.0, "Frames", "toolbar-frame-trigger", rune::Align::Start, frames_popover_body(s)),
+        Popover::Pictograms => (340.0, "Pictograms", "toolbar-pictograms-trigger", rune::Align::Start, pictograms_popover_body(s)),
+        Popover::Presets => (300.0, "Presets", "toolbar-presets-trigger", rune::Align::Start, presets_popover_body(s)),
+        Popover::ImageMore => (320.0, "More", "toolbar-image-more", rune::Align::Start, image_more_popover_body(s)),
+        Popover::PrintOpts => (300.0, "Print options", "toolbar-print-options-trigger", rune::Align::End, print_opts_popover_body(s)),
         _ => return None,
     };
-    Some(toolbar_popover_shell(width, title, body))
+    Some(toolbar_popover_shell(width, title, anchor_key, align, body))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{CodeKind, EcLevel, FrameId};
+    use crate::render::{CodeKind, Crop, EcLevel, FrameId, PictureOpts};
     use crate::style;
+    use crate::ui::popovers::popover_backdrop;
     use rune::{El, col, row};
 
     fn toolbar_view(s: &App, _cx: &mut rune::Cx<App>) -> El {
@@ -866,7 +1019,9 @@ mod tests {
             .gradient(style::bg_top(), style::bg_bottom())
             .child(row().key("top-bar").w_full().h(56.0))
             .child(editor_toolbar(s));
-        let overlays: Vec<El> = toolbar_popover(s).into_iter().collect();
+        // Mirror mod.rs::active_popover_layer: the anchored toolbar panel rides inside the one
+        // shared backdrop, which carries the only scrim.
+        let overlays: Vec<El> = toolbar_popover(s).map(popover_backdrop).into_iter().collect();
         rune_kit::root(body, overlays)
     }
 
@@ -1013,7 +1168,164 @@ mod tests {
         assert!(has_key(&rt, "toolbar-ink-white"), "the Ink white option is missing");
         assert!(has_key(&rt, "toolbar-image-more"), "the More toggle is missing");
         click_key(&mut rt, "toolbar-image-more");
-        assert!(rt.state.image_more_open, "More did not toggle the image fold open");
+        assert_eq!(rt.state.active_popover, Some(Popover::ImageMore), "More did not open Popover::ImageMore");
+        assert!(has_key(&rt, "toolbar-popover"), "the Image More popover is not mounted");
+    }
+
+    #[test]
+    fn image_more_popover_actions_mutate_pic_opts() {
+        let mut rt = scene(|s| {
+            s.mode = Mode::Image;
+            s.pic_opts.brightness = 0.25;
+        });
+        click_key(&mut rt, "toolbar-image-more");
+        assert_eq!(rt.state.active_popover, Some(Popover::ImageMore), "More did not open Popover::ImageMore");
+        assert!(has_key(&rt, "toolbar-popover"), "the Image More popover is not mounted");
+        assert!(has_text(&rt, "SPACE BEFORE"), "the Space before section is missing");
+        assert!(has_key(&rt, "toolbar-image-rotate"), "Rotate is missing");
+        assert!(has_key(&rt, "toolbar-image-flip"), "Flip is missing");
+        assert!(has_key(&rt, "toolbar-image-reset"), "Reset is missing");
+        assert!(!has_key(&rt, "crop_x"), "the Crop X slider showed before any crop was chosen");
+        // The panel hangs below its own More trigger, not below the whole toolbar.
+        let trigger = rect_of(&rt, "toolbar-image-more");
+        let panel = rect_of(&rt, "toolbar-popover");
+        assert!(
+            panel[1] >= trigger[1] + trigger[3] - 0.5,
+            "the Image More panel {:?} does not sit below its trigger {:?}",
+            panel,
+            trigger
+        );
+
+        click_key(&mut rt, "toolbar-image-rotate");
+        assert_eq!(rt.state.pic_opts.rotate, 1, "Rotate did not turn the picture a quarter turn");
+        click_key(&mut rt, "toolbar-image-rotate");
+        assert_eq!(rt.state.pic_opts.rotate, 2, "Rotate did not turn the picture again");
+
+        click_key(&mut rt, "toolbar-image-flip");
+        assert!(rt.state.pic_opts.flip_h, "Flip did not mirror the picture");
+
+        click_key(&mut rt, "toolbar-image-space-before-plus");
+        assert_eq!(rt.state.pic_opts.space_before, 1, "the + stepper did not add 1 mm of space before");
+        assert!(has_text(&rt, "1 mm"), "the space-before value did not follow the stepper");
+        click_key(&mut rt, "toolbar-image-space-before-minus");
+        assert_eq!(rt.state.pic_opts.space_before, 0, "the − stepper did not take the space back off");
+        // The 10 mm preset, picked through the segmented control's own segment.
+        let group = element_with(&rt, "toolbar-image-space-before-presets");
+        let prefix = format!("{}/", group.path);
+        let seg = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.path.starts_with(&prefix) && e.key.as_deref() == Some("segment2"))
+            .expect("no 10 mm preset segment in the Space before control");
+        assert_eq!(seg.label.as_deref(), Some("10"));
+        click_at(&mut rt, (seg.rect[0] + seg.rect[2] * 0.5, seg.rect[1] + seg.rect[3] * 0.5));
+        assert_eq!(rt.state.pic_opts.space_before, 10, "the 10 mm preset did not set the space before");
+        assert!(has_text(&rt, "10 mm"), "the space-before value did not follow the preset");
+
+        // The label-crop switch brings its window and the Crop X/Y sliders with it.
+        click_role_label(&mut rt, "switch", "Label 30×14");
+        let crop = rt.state.pic_opts.crop.expect("the Label 30×14 switch did not set a crop window");
+        assert!((crop.aspect - 30.0 / 14.0).abs() < 0.001, "the crop window is {}:1, not 30:14", crop.aspect);
+        assert_eq!((crop.x, crop.y), (0.5, 0.5), "the crop window does not start centred");
+        assert!(has_key(&rt, "crop_x"), "the Crop X slider is missing once a crop is set");
+        assert!(has_key(&rt, "crop_y"), "the Crop Y slider is missing once a crop is set");
+
+        // Pressing near the right-hand end of a crop track moves that axis near its far edge.
+        let track = rect_of(&rt, "crop_x");
+        click_at(&mut rt, (track[0] + track[2] - 4.0, track[1] + track[3] * 0.5));
+        let crop = rt.state.pic_opts.crop.expect("the Crop X slider lost the crop window");
+        assert!(crop.x > 0.8, "the Crop X slider did not move the window right: x = {}", crop.x);
+        let track = rect_of(&rt, "crop_y");
+        click_at(&mut rt, (track[0] + track[2] - 4.0, track[1] + track[3] * 0.5));
+        let crop = rt.state.pic_opts.crop.expect("the Crop Y slider lost the crop window");
+        assert!(crop.y > 0.8, "the Crop Y slider did not move the window down: y = {}", crop.y);
+
+        // Reset starts the picture options over, crop sliders included.
+        click_key(&mut rt, "toolbar-image-reset");
+        assert_eq!(rt.state.pic_opts, PictureOpts::default(), "Reset did not restore the default picture options");
+        assert!(!has_key(&rt, "crop_x"), "the Crop X slider stayed after Reset cleared the crop");
+        assert_eq!(rt.state.active_popover, Some(Popover::ImageMore), "Reset closed the popover it lives in");
+    }
+
+    #[test]
+    fn image_more_popover_on_a_label_printer_hides_space_and_crop_switch_and_shows_the_hint() {
+        let rt = scene(|s| {
+            s.mode = Mode::Image;
+            s.preferred_kind = Some(crate::protocol::Kind::Label);
+            s.pic_opts.crop = Some(Crop::centered(30.0 / 14.0));
+            s.active_popover = Some(Popover::ImageMore);
+        });
+        assert!(has_key(&rt, "toolbar-popover"), "the Image More popover is not mounted on a label printer");
+        assert!(has_key(&rt, "toolbar-image-rotate"), "Rotate is missing on a label printer");
+        assert!(has_key(&rt, "toolbar-image-flip"), "Flip is missing on a label printer");
+        assert!(has_key(&rt, "toolbar-image-reset"), "Reset is missing on a label printer");
+        for key in ["toolbar-image-space-before", "toolbar-image-space-before-minus", "toolbar-image-space-before-value", "toolbar-image-space-before-plus", "toolbar-image-space-before-presets"] {
+            assert!(!has_key(&rt, key), "{key} must stay hidden on a label printer");
+        }
+        assert!(!has_text(&rt, "SPACE BEFORE"), "Space before is offered on a label printer");
+        assert!(
+            !rt.elements().into_iter().any(|e| !e.exiting && e.role == "switch" && e.label.as_deref() == Some("Label 30×14")),
+            "the Label 30×14 crop switch is offered on a label printer"
+        );
+        // A crop that is already set keeps its position sliders; the placement is by dragging.
+        assert!(has_key(&rt, "crop_x"), "the Crop X slider vanished with a crop set on a label printer");
+        assert!(has_key(&rt, "crop_y"), "the Crop Y slider vanished with a crop set on a label printer");
+        assert!(has_text(&rt, "Drag the picture on the paper to place it"), "the label placement hint is missing");
+    }
+
+    #[test]
+    fn image_toolbar_controls_share_one_row_at_1280() {
+        let rt = scene(|s| {
+            s.mode = Mode::Image;
+            s.drawer_open = false;
+        });
+        let mut centers: Vec<(f32, f32, f32)> = Vec::new();
+        for key in ["toolbar-look", "brightness", "contrast", "toolbar-ink-black", "toolbar-image-more"] {
+            let r = rect_of(&rt, key);
+            centers.push((r[1] + r[3] * 0.5, r[0], r[2]));
+        }
+        let lo = centers.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+        let hi = centers.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            hi - lo <= 12.0,
+            "the Image toolbar controls are not on one row at 1280 px (centre Ys {centers:?}, spread {:.1} pt)",
+            hi - lo
+        );
+        let bar = rect_of(&rt, "editor-toolbar");
+        assert!(bar[3] <= 64.0, "the Image toolbar stacks vertically at 1280 px ({} pt tall: {bar:?})", bar[3]);
+    }
+
+    #[test]
+    fn print_opts_popover_anchors_right_under_its_trigger_with_one_scrim() {
+        let mut rt = scene(|s| {
+            s.density = 1;
+            s.copies = 1;
+        });
+        click_key(&mut rt, "toolbar-print-options-trigger");
+        assert_eq!(rt.state.active_popover, Some(Popover::PrintOpts), "the pill did not open PrintOpts");
+        let trigger = rect_of(&rt, "toolbar-print-options-trigger");
+        let panel = rect_of(&rt, "toolbar-popover");
+        let trigger_right = trigger[0] + trigger[2];
+        let panel_right = panel[0] + panel[2];
+        assert!(
+            (panel_right - trigger_right).abs() <= 2.0,
+            "the Print options panel {panel:?} is not right-aligned under its trigger {trigger:?}"
+        );
+        let gap = panel[1] - (trigger[1] + trigger[3]);
+        assert!(
+            (gap - 8.0).abs() <= 2.0,
+            "the Print options panel {panel:?} does not hang 8 pt below its trigger {trigger:?} (gap {gap:.1})"
+        );
+        // Exactly one backdrop scrim is mounted, and the panel rides inside its layer.
+        let layers = rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref() == Some("popover-layer")).count();
+        assert_eq!(layers, 1, "expected one popover layer, got {layers}");
+        let scrims = rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref() == Some("popover-backdrop")).count();
+        assert_eq!(scrims, 1, "expected one popover-backdrop scrim, got {scrims}");
+        let stale = rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref() == Some("toolbar-popover-backdrop")).count();
+        assert_eq!(stale, 0, "the toolbar shell still mounts its own scrim ({stale})");
+        let layer_path = element_with(&rt, "popover-layer").path;
+        let panel_path = element_with(&rt, "toolbar-popover").path;
+        assert!(panel_path.starts_with(&layer_path), "the panel {panel_path:?} is not inside its layer {layer_path:?}");
     }
 
     #[test]
