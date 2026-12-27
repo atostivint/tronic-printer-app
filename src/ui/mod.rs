@@ -13,13 +13,11 @@ mod toolbar;
 mod top_bar;
 mod write;
 
-pub(crate) use codes::*;
 pub(crate) use common::*;
 pub(crate) use ghost::*;
 pub(crate) use library::*;
 pub(crate) use popovers::*;
 pub(crate) use stage::*;
-pub(crate) use terminal::*;
 pub(crate) use toolbar::*;
 pub(crate) use top_bar::*;
 pub(crate) use write::*;
