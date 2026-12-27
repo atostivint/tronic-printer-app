@@ -225,8 +225,10 @@ fn on_focus(s: &mut App, focused: bool, _: &mut Tx) {
 
 /// The Konami code, typed anywhere a text field does not have the keys.
 fn on_key(s: &mut App, e: &KeyEvent, _: &mut Tx) -> bool {
-    // A key reached the focused window: that is activity, so the ambient pause lifts. (Keys a
-    // text field takes instead still pass through here first in Rune's delivery.)
+    // A key reached this handler: that is activity, so the ambient pause lifts. Keys a focused
+    // text editor takes do NOT pass through here — the editor consumes them first — so typing
+    // is stamped separately: `on_input_change` handlers where an editor has one, and otherwise
+    // `poll`'s `note_text_input_activity` comparison for `mcp_port` / `preset_name` / `code_text`.
     s.note_activity();
     if s.key_shortcut(e) {
         return true;
@@ -286,6 +288,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         s.pointer_seen = s.pointer_at;
         s.note_activity();
     }
+    // Typing in a small editor (`mcp_port`, `preset_name`, `code_text`) is activity too, even
+    // though the focused editor takes those keys before `on_key` (see `note_text_input_activity`).
+    s.note_text_input_activity();
     let now = Instant::now();
     let events: Vec<ble::Event> = s.events.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
     let messages: Vec<ipc::IpcMsg> = s.ipc.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();

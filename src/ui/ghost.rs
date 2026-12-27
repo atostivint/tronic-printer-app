@@ -355,6 +355,16 @@ impl Room {
     }
 }
 
+/// The bob and tilt at ghost-clock time `t` (points, radians): the face lifts a few points and
+/// leans a hair so it reads as flying. Pure, so the phase can be tested without a window. `t` is
+/// `App::ghost_clock_t` — the app clock accumulated only while effects are on and unpaused
+/// (stamped by `App::tick_ghost`) — never the raw clock: after an ambient pause the raw clock
+/// has run on by the whole slept span, and bobbing from it would teleport the ghost by up to
+/// the bob's full 8-point swing on the wake frame (Perf 317d review).
+pub(crate) fn bob_offset(t: f32) -> (f32, f32) {
+    ((t * std::f32::consts::TAU / 3.2).sin() * 4.0, (t * std::f32::consts::TAU / 5.3).sin() * 0.02)
+}
+
 /// The ghost when a ticket takes the stage: the comic bubble and, under it, the paper face, bobbing
 /// a few points and leaning a hair so it reads as flying. Off, the effects switch leaves it still;
 /// the eyes keep following the pointer either way. A press on the bubble asks for another line and
@@ -368,12 +378,7 @@ pub(crate) fn ghost_flying(
     room: Room,
     stack: (f32, f32),
 ) -> El {
-    let (bob, tilt) = if s.fx_on {
-        let t = s.clock as f32;
-        ((t * std::f32::consts::TAU / 3.2).sin() * 4.0, (t * std::f32::consts::TAU / 5.3).sin() * 0.02)
-    } else {
-        (0.0, 0.0)
-    };
+    let (bob, tilt) = if s.fx_on { bob_offset(s.ghost_clock_t as f32) } else { (0.0, 0.0) };
     // The lean a drag gives the column: it trails the hand, and `tick_ghost_swing` fades it once
     // the hand lets go. The eyes look the way the drag goes, which is the lean's other way round.
     let swing = s.ghost_swing;
@@ -513,7 +518,7 @@ pub(crate) fn dragged_to(from: (f32, f32), travel: (f32, f32), room: Room, ghost
 
 #[cfg(test)]
 mod tests {
-    use super::{GHOST_EDGE, Room, Talk, bubble_line, bubble_press, covers, dragged_to, error_card, granted_w, GHOST_PAD_X, GHOST_TEXT_MIN_W, GHOST_TEXT_W};
+    use super::{GHOST_EDGE, Room, Talk, bob_offset, bubble_line, bubble_press, covers, dragged_to, error_card, granted_w, GHOST_PAD_X, GHOST_TEXT_MIN_W, GHOST_TEXT_W};
 
     use crate::app::App;
     use crate::voice;
@@ -547,6 +552,29 @@ mod tests {
         assert_eq!(app.ghost_at, Some((632.0, 292.0)), "the given room's edge holds it");
         app.ghost_release();
         assert_eq!((app.ghost_drag, app.ghost_at), (None, Some((632.0, 292.0))), "letting go keeps the place");
+    }
+
+    #[test]
+    fn the_bob_resumes_its_phase_after_a_pause_instead_of_teleporting() {
+        // Perf 317d review: the bob reads `ghost_clock_t`, stamped by `tick_ghost` only while
+        // effects are on and unpaused. Ninety slept seconds must not leak into the phase.
+        let mut app = App::default();
+        app.fx_on = true;
+        app.tick_ghost(10.0);
+        app.tick_ghost(12.0);
+        assert_eq!(app.ghost_clock_t, 2.0, "two unpaused seconds stamped");
+        let before = bob_offset(app.ghost_clock_t as f32);
+        app.fx_paused = true;
+        app.tick_ghost(100.0);
+        assert_eq!(app.ghost_clock_t, 2.0, "paused: the ghost clock is frozen");
+        assert_eq!(bob_offset(app.ghost_clock_t as f32), before, "and the bob with it");
+        app.clock = 100.0;
+        app.note_activity();
+        app.tick_ghost(101.0);
+        assert_eq!(bob_offset(app.ghost_clock_t as f32), before, "the wake frame resumes the phase: no teleport");
+        assert_ne!(bob_offset(101.0), before, "the raw clock would have jumped (this is what the guard prevents)");
+        app.tick_ghost(103.0);
+        assert_eq!(app.ghost_clock_t, 4.0, "then it flies on from where it stopped");
     }
 
     #[test]

@@ -365,6 +365,9 @@ pub struct App {
     pub closing_line: bool,
     /// The port box of the MCP section.
     pub mcp_port: TextEdit,
+    /// What `mcp_port` held at the last poll, so typing in it counts as activity even though
+    /// the focused editor takes those keys before `main::on_key` (see `note_text_input_activity`).
+    pub mcp_port_seen: String,
     /// QA/dev: print one label automatically once connected (armed by `--print-label`).
     pub print_label_once: bool,
     /// Small pictures of every theme, for the Text tab's gallery.
@@ -385,6 +388,8 @@ pub struct App {
     pub presets: Vec<settings::TicketPreset>,
     /// The name typed in the Presets box of the right column, passed to `save_preset` on Save.
     pub preset_name: TextEdit,
+    /// What `preset_name` held at the last poll (see `mcp_port_seen`).
+    pub preset_name_seen: String,
     /// Test seam: write presets here instead of the config folder. `None` in the running app.
     pub preset_file: Option<PathBuf>,
     pub source: Option<Source>,
@@ -395,6 +400,8 @@ pub struct App {
     pub label_prepared: Option<(u64, u8, bool, u16, u16, render::Prepared)>,
     pub pic_opts: PictureOpts,
     pub code_text: TextEdit,
+    /// What `code_text` held at the last poll (see `mcp_port_seen`).
+    pub code_text_seen: String,
     pub code_opts: CodeOpts,
     pub term: Term,
     pub gallery: Gallery,
@@ -522,6 +529,7 @@ impl Default for App {
             form_shuffle: 0,
             closing_line: true,
             mcp_port: TextEdit::new(&crate::mcp_setup::http_port().to_string()),
+            mcp_port_seen: crate::mcp_setup::http_port().to_string(),
             print_label_once: false,
             theme_thumbs: Default::default(),
             icon_thumbs: Default::default(),
@@ -532,12 +540,14 @@ impl Default for App {
             fav_themes: Vec::new(),
             presets: settings::load_presets(),
             preset_name: TextEdit::new(""),
+            preset_name_seen: String::new(),
             preset_file: None,
             source: None,
             prepared: None,
             label_prepared: None,
             pic_opts: PictureOpts::default(),
             code_text: TextEdit::new(""),
+            code_text_seen: String::new(),
             code_opts: CodeOpts::default(),
             term: Term::default(),
             gallery: Gallery { limit: gallery_limit, group_by_date, ..Gallery::default() },
@@ -682,6 +692,34 @@ impl App {
         if self.fx_paused {
             self.fx_paused = false;
             self.fx_wake_epoch += 1;
+        }
+    }
+
+    /// Typing in the small editors counts as activity (Perf 317d review), even though the
+    /// focused editor takes those keys before `main::on_key` ever sees them: `mcp_port` and
+    /// `preset_name` have no `on_input_change` handler, so `poll` compares what they hold
+    /// against the `*_seen` notes here, once per poll, and stamps any change. `code_text`
+    /// already stamps through its `on_input_change` in the stage; covering it here too keeps
+    /// one rule for every editor a keystroke can land in without an app handler.
+    pub fn note_text_input_activity(&mut self) {
+        let mut typed = false;
+        let mcp = self.mcp_port.display().0.to_string();
+        if mcp != self.mcp_port_seen {
+            self.mcp_port_seen = mcp;
+            typed = true;
+        }
+        let preset = self.preset_name.display().0.to_string();
+        if preset != self.preset_name_seen {
+            self.preset_name_seen = preset;
+            typed = true;
+        }
+        let code = self.code_text.display().0.to_string();
+        if code != self.code_text_seen {
+            self.code_text_seen = code;
+            typed = true;
+        }
+        if typed {
+            self.note_activity();
         }
     }
 
@@ -1583,6 +1621,9 @@ impl App {
             return;
         };
         self.send_connect(Some(preferred));
+        // Pressing Connect (or picking the printer, which ends here) is user activity, even
+        // when the theme picks above had nothing to change and so stamped nothing themselves.
+        self.touch();
     }
 
     pub fn disconnect(&mut self) {
@@ -1595,13 +1636,24 @@ impl App {
         self.send(Cmd::Refresh);
     }
 
-    /// Scan for printers without touching the current link.
+    /// Scan for printers without touching the current link. The Scan button is user activity;
+    /// the startup chooser's automatic first scan is not (see `scan_printers_stamped`).
     pub fn scan_printers(&mut self) {
+        self.scan_printers_stamped(true);
+    }
+
+    /// `scan_printers`, stamped as activity only when `user` says so: automatic scans (the
+    /// startup chooser) must redraw without restarting the idle clock — see [`App::touch_auto`].
+    fn scan_printers_stamped(&mut self, user: bool) {
         self.status = "Looking for printers…".into();
         // The scan flag is ours, but only a worker can clear it (on Discovered/Error). If the send
         // is refused there is no worker to do that, so don't leave "Scanning…" up forever.
         self.scanning = self.send(Cmd::Scan);
-        self.touch();
+        if user {
+            self.touch();
+        } else {
+            self.touch_auto();
+        }
     }
 
     /// Remember the printers found by the last discovery. Nothing reads this yet.
@@ -1661,7 +1713,8 @@ impl App {
     pub fn startup_chooser(&mut self) {
         self.drawer_open = true;
         self.drawer_space = DrawerSpace::Printer;
-        self.scan_printers();
+        // Automatic first scan: redraw without stamping user activity.
+        self.scan_printers_stamped(false);
     }
 
     /// The only path from an App setter to `settings.txt`. In review mode the click still changes
@@ -1948,7 +2001,9 @@ impl App {
             }
             IpcMsg::Line(line) => {
                 self.term.push(&line, now);
-                self.touch();
+                // A streamed line is automatic (see `touch_auto`): a continuously printing live
+                // terminal must not hold the foreground idle pause off forever.
+                self.touch_auto();
             }
             IpcMsg::Live(on) => {
                 self.term.live = on;
@@ -2116,9 +2171,13 @@ impl App {
                 self.battery = None;
                 self.info = DeviceInfo::default();
                 self.rssi = None;
-                // A job in flight dies with the link; a finished one keeps its effects.
+                // A job in flight dies with the link; a finished one keeps its effects. A loss
+                // that ends a running job stamps like a print press (see the doc above), so the
+                // failed feedback plays out instead of freezing with the idle pause that the
+                // long job outlasted; a disconnect at idle stamps nothing.
                 if self.printing.is_busy() {
                     self.printing = Printing::Failed { at: self.clock };
+                    self.note_activity();
                 }
                 self.status = voice::offline().into();
                 // Start the retry clock now, so a lost link is picked up again soon.
@@ -2134,17 +2193,27 @@ impl App {
             Event::Progress(p) => {
                 self.printing = Printing::Running { progress: p };
                 self.status = voice::printing(p).into();
+                // The job's own steps stamp like a print press (see the doc above): the busy
+                // guard holds the pause off while it runs, and stamping here keeps the idle
+                // grace measured from the job's steps — above all from its end below.
+                self.note_activity();
             }
             Event::PrintDone => {
                 self.printing = Printing::Done { at: self.clock };
                 self.status = voice::done(self.next_seed()).into();
+                // Stamp the completion, so a job longer than `FX_IDLE_PAUSE` does not freeze
+                // its own done feedback (flames, smoke, sparkles) in the very poll that lands it.
+                self.note_activity();
             }
             Event::Error(e) => {
                 self.scanning = false;
                 // Only a print that was running ends here: an error while idle belongs to the link
-                // (a scan that found nothing) and must not leave the Print button locked.
+                // (a scan that found nothing) and must not leave the Print button locked. An error
+                // that ends a running job stamps like a print press, so its failed feedback (the
+                // shake) plays out; an idle link error stamps nothing.
                 if self.printing.is_busy() {
                     self.printing = Printing::Failed { at: self.clock };
+                    self.note_activity();
                 }
                 if self.link == Link::Connecting {
                     self.link = Link::Offline;
@@ -2210,6 +2279,9 @@ impl App {
             }
             _ => self.status = "Pick a port between 1024 and 65535".into(),
         }
+        // Pressing Apply is user activity, on the refused side too. (Typing in the box is
+        // stamped by `note_text_input_activity`; this covers the press itself.)
+        self.touch();
     }
 
     // ---- favorites
@@ -2461,11 +2533,15 @@ impl App {
             let back = Theme::from_id(picked).unwrap_or(Theme::Plain);
             self.theme = back;
             if back == Theme::Plain {
-                self.set_theme(Theme::Plain);
+                // Automatic (this runs from the folder watcher): redraw without stamping user
+                // activity, like the automatic label-theme picks on connect.
+                self.set_theme_stamped(Theme::Plain, false);
             }
         }
-        self.dirty = true;
-        self.touch();
+        // The folder watcher (and startup) drive this: automatic, so redraw without stamping
+        // activity. The manual Reload button goes through here too and likewise redraws
+        // without restarting the idle clock.
+        self.touch_auto();
     }
 
     /// Show the themes folder in the file manager.
@@ -2525,7 +2601,9 @@ impl App {
                 self.gallery.auto_printed += 1;
                 self.mode = Mode::Image;
                 self.error = None;
-                self.touch();
+                // Automatic (the watched folder queued this print; see `tick_gallery`): redraw
+                // without stamping user activity. The job's own progress/completion stamps.
+                self.touch_auto();
                 self.send_bitmap(&bitmap, clamp_copies(self.copies), protocol::TEAR_OFF_DOTS, self.space_after);
             }
             Err(e) => self.error = Some(e),
@@ -2541,7 +2619,9 @@ impl App {
         let (changed, arrived) = self.gallery.rescan(now);
         if changed {
             self.make_thumbs();
-            self.touch();
+            // A folder change is automatic (see `touch_auto`): redraw, never restart the
+            // foreground idle clock behind a window nobody is touching.
+            self.touch_auto();
         }
         if self.gallery.auto && !arrived.is_empty() {
             if let Some(name) = arrived.last().and_then(|p| p.file_name()) {
@@ -2615,7 +2695,11 @@ impl App {
             || self.boo_until.is_some_and(|t| self.clock < t);
         // A line being typed out needs smooth frames; once it is done, the window can rest.
         let typing = self.composed.is_err() && self.ghost_line_shown().1;
-        let floating = ghost_bobs(self.fx_on, self.preview.is_some());
+        // The aurora is drawn whenever effects are on (`fx::ambient` in the window), ticket or
+        // not, preview or composed error — and the compositor excludes it from `live`, so this
+        // slow ambient tick carries it (and the ghost's bob beside a ticket) at `FRAME_FLOAT`
+        // even with no preview picture. Gating on `preview` froze that state instead.
+        let floating = self.fx_on;
         frame_step(rising, quick, typing, dragging, floating, self.fx_paused)
     }
 
@@ -2709,10 +2793,34 @@ impl App {
         self.ghost_at = None;
     }
 
+    /// Stamp the ghost bob's own clock (`ghost_clock_t`, Perf 317d review): the app-clock span
+    /// since the last stamp, accumulated only while effects are on and unpaused. A frozen stamp
+    /// (effects off or paused), or the first live stamp after a wake — the epoch moved, or the
+    /// last stamp was frozen — steps zero and rebases, so the span slept through never leaks in
+    /// and the bob resumes its phase instead of teleporting to wherever the raw clock has got
+    /// to. The bob in `ui::ghost` reads `ghost_clock_t`, never the raw clock.
+    fn stamp_ghost_clock(&mut self, clock: f64) {
+        let frozen = !self.fx_on || self.fx_paused;
+        let woke = self.ghost_clock_epoch != self.fx_wake_epoch;
+        match self.ghost_clock_seen {
+            Some(seen) => {
+                if !frozen && !woke && !self.ghost_clock_frozen {
+                    self.ghost_clock_t += (clock - seen).max(0.0);
+                }
+                // Only ever move the note forward: a clock that goes back steps nothing.
+                self.ghost_clock_seen = Some(seen.max(clock));
+            }
+            None => self.ghost_clock_seen = Some(clock),
+        }
+        self.ghost_clock_frozen = frozen;
+        self.ghost_clock_epoch = self.fx_wake_epoch;
+    }
+
     /// The ghost drifts to another spot every `GHOST_MOVE` seconds, while effects are on. Off, it
     /// stays where it is and the clock is kept up to date, so turning effects on does not make it
     /// jump elsewhere at once. True when the spot just changed.
     pub fn tick_ghost(&mut self, clock: f64) -> bool {
+        self.stamp_ghost_clock(clock);
         if !self.fx_on || self.fx_paused {
             // Paused (Perf 317d): keep the drift clock noted like effects-off, so waking does
             // not make the ghost jump to another spot for the time it was frozen.
@@ -2820,13 +2928,6 @@ pub fn swing_for(travel_x: f32) -> f32 {
     (-travel_x * GHOST_SWING_PER_POINT).clamp(-GHOST_SWING_MAX, GHOST_SWING_MAX)
 }
 
-/// Whether the ghost bobs beside its ticket. That bob is an effect, so it needs the switch on as
-/// well as a ticket to bob beside: with the effects off the ghost hangs still there, and the
-/// window has nothing to draw for it.
-fn ghost_bobs(fx_on: bool, ticket: bool) -> bool {
-    fx_on && ticket
-}
-
 /// Whether the ambient effects (the ghost's bob, the aurora) should pause (Perf 317d): at once
 /// when the window has lost focus, or after `FX_IDLE_PAUSE` seconds with no input in the
 /// foreground — but never while a print is in flight or a hand is dragging something, because
@@ -2846,8 +2947,8 @@ pub fn ambient_pause_due(focused: bool, idle_secs: f64, printing_busy: bool, dra
 /// every tier can be read and tested without a window. `None` when nothing moves: the window is
 /// then woken only by real events, which is what keeps the laptop quiet (Perf 317d): a drag
 /// keeps the hand's own rate, the tagline rising, a line typing out, flames, smoke, a shake and
-/// a "Boo!" keep 60 a second, the ghost merely bobbing beside its ticket (and the aurora with
-/// no fast effect over it) drops to the ambient tier, and a paused window asks for nothing.
+/// a "Boo!" keep 60 a second, the aurora alone (and the ghost merely bobbing beside its
+/// ticket) drops to the ambient tier, and a paused window asks for nothing.
 pub fn frame_step(rising: bool, quick: bool, typing: bool, dragging: bool, floating: bool, paused: bool) -> Option<Duration> {
     if dragging {
         // The hand is on it: nothing may lag behind the pointer. A drag is also a wake, so it
