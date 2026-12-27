@@ -557,7 +557,12 @@ impl Default for App {
             code_text_seen: String::new(),
             code_opts: CodeOpts::default(),
             term: Term::default(),
-            gallery: Gallery { limit: gallery_limit, group_by_date, ..Gallery::default() },
+            gallery: {
+                let mut gallery = Gallery::default();
+                gallery.limit = gallery_limit;
+                gallery.group_by_date = group_by_date;
+                gallery
+            },
             gallery_limit,
             group_by_date,
             window_active: true,
@@ -2604,16 +2609,68 @@ impl App {
         Some(EVERY)
     }
 
+    /// Queue thumbnails for every shown picture that has none yet, and move any
+    /// already-finished decodes into place. Raster decoding itself happens on the
+    /// gallery's background workers (Gallery::queue_thumbnail): opening a gallery of
+    /// 240 large pictures must not freeze this thread for the sum of every decode.
+    /// Until a result lands the tile simply has no picture, like a still-decoding
+    /// Rune image before - never a full-size cache.file decode for a raster.
     fn make_thumbs(&mut self) {
-        let Some(cache) = &self.images else { return };
+        if self.images.is_none() {
+            return;
+        }
         let paths: Vec<PathBuf> = self.gallery.shown().map(|e| e.path.clone()).collect();
         for path in paths {
-            let image = self.gallery.thumbs.entry(path.clone()).or_insert_with(|| cache.file(&path, 108.0, 2.0));
-            if rune::is_headless() {
-                // A snapshot draws one frame: let the thumbnails finish decoding first.
-                let _ = image.wait();
+            if !self.gallery.thumbs.contains_key(&path) {
+                // False only if the workers could not spawn: the picture stays
+                // thumb-less and the next call retries queueing it.
+                let _ = self.gallery.queue_thumbnail(path);
             }
         }
+        self.drain_gallery_thumbs();
+        if rune::is_headless() {
+            // A snapshot draws one frame: give the workers a bounded chance to finish
+            // (a snapshot process may wait; a real window never does).
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while self.gallery.has_pending_thumbs() && Instant::now() < deadline {
+                self.drain_gallery_thumbs();
+                if self.gallery.has_pending_thumbs() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            self.drain_gallery_thumbs();
+        }
+    }
+
+    /// Move every finished background thumbnail into gallery.thumbs, building the
+    /// retained Rune image from the small RGBA (cache.rgba dedupes by content, so
+    /// identical pictures share one image and a changed file gets a new thumb once
+    /// its old entry is gone). A None result - SVG content, corrupt, unsupported -
+    /// keeps the old Rune file path, placeholder behavior included; that path is
+    /// only ever taken for pictures the raster helper already refused. Returns how
+    /// many thumbnails landed. Without an image cache nothing is drained, so
+    /// results stay buffered (and pending) until one exists.
+    fn drain_gallery_thumbs(&mut self) -> usize {
+        if self.images.is_none() {
+            return 0;
+        }
+        let results = self.gallery.drain_thumbs();
+        let mut inserted = 0;
+        for (path, thumb) in results {
+            let image = {
+                let Some(cache) = &self.images else { break };
+                match thumb {
+                    Some((w, h, rgba)) => cache.rgba(w, h, rgba),
+                    None => cache.file(&path, 108.0, 2.0),
+                }
+            };
+            if rune::is_headless() {
+                let _ = image.wait();
+            }
+            self.gallery.thumbs.entry(path).or_insert(image);
+            inserted += 1;
+        }
+        inserted
     }
 
     /// Print the next waiting picture when the printer is free.
@@ -2658,9 +2715,15 @@ impl App {
     /// tile or drawer caret, direct flag writes included) or the folder path changes
     /// (`set_gallery_dir` forces its own first look). Rescans are metadata only — thumbnails
     /// are built for missing pictures only (`make_thumbs`), never redone for unchanged ones.
+    /// Thumbnail decodes run on the gallery workers, never on this tick: finished
+    /// results are drained at the top, and while any decode is pending the tick asks
+    /// for a short 50 ms wake so results land promptly even when nothing else moves.
     pub fn tick_gallery(&mut self, now: Instant) -> Option<std::time::Duration> {
         if self.gallery.dir.is_none() && self.gallery.queue.is_empty() {
             return None;
+        }
+        if self.drain_gallery_thumbs() > 0 {
+            self.touch_auto();
         }
         let watching = self.gallery.auto;
         let visible = self.window_active && self.mode == Mode::Image && self.drawer_open;
@@ -2684,7 +2747,10 @@ impl App {
             }
         }
         self.drain_gallery_queue();
-        if watching || visible || !self.gallery.queue.is_empty() {
+        if self.gallery.has_pending_thumbs() {
+            // Workers are still decoding: wake soon to drain their results.
+            Some(Duration::from_millis(50))
+        } else if watching || visible || !self.gallery.queue.is_empty() {
             Some(gallery::SCAN_EVERY)
         } else {
             None

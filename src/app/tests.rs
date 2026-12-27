@@ -2582,6 +2582,31 @@ and another one"));
     }
 
     #[test]
+    fn a_gallery_thumbnail_lands_at_thumbnail_size_through_the_tick() {
+        // The tick only queues and drains: the decode runs on the gallery workers,
+        // and what lands in gallery.thumbs is the 256 px thumbnail, never the full-size
+        // picture Rune's file path would have retained.
+        let (mut app, _rx, dir) = gallery_app("thumb-async", false, false);
+        let path = dir.join("big.png");
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1024, 768, image::Rgba([200, 30, 30, 255]))).save(&path).unwrap();
+        app.images = Some(rune::ImageCache::new(std::sync::Arc::new(|| {})));
+        app.mode = Mode::Image;
+        app.drawer_open = true;
+        app.tick_gallery(Instant::now());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.gallery.thumbs.contains_key(&path) && Instant::now() < deadline {
+            app.tick_gallery(Instant::now());
+            if !app.gallery.thumbs.contains_key(&path) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let image = app.gallery.thumbs.get(&path).expect("the background thumbnail landed");
+        assert_eq!(image.wait().ok(), Some([256, 192]), "the retained image is thumbnail-sized");
+        assert!(!app.gallery.has_pending_thumbs());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
     fn a_picture_dropped_in_the_watched_folder_prints_by_itself_once_it_has_settled() {
         let (mut app, mut rx, dir) = gallery_app("auto", true, true);
         write_png(&dir.join("old.png"));
