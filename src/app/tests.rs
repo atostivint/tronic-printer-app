@@ -2464,6 +2464,126 @@ and another one"));
     }
 
     #[test]
+    fn escape_closes_layers_one_at_a_time_in_priority_order() {
+        // Every layer open at once: editing, a popover, a search query and the drawer.
+        // Each Escape press puts exactly one away, in that order, and nothing else moves.
+        let mut app = App::default();
+        app.editing = Some("body");
+        app.toggle_popover(Popover::Presets);
+        app.theme_search = TextEdit::new("receipt");
+        app.drawer_open = true;
+        let esc = KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
+
+        assert!(app.key_shortcut(&esc), "the first Escape is the app's");
+        assert_eq!(app.editing, None, "first press stops editing");
+        assert_eq!(app.active_popover, Some(Popover::Presets), "the popover survives the first press");
+        assert_eq!(app.theme_search_text(), "receipt", "the search survives the first press");
+        assert!(app.drawer_open, "the drawer survives the first press");
+
+        assert!(app.key_shortcut(&esc), "the second Escape is the app's");
+        assert_eq!(app.active_popover, None, "second press closes the popover");
+        assert_eq!(app.theme_search_text(), "receipt", "the search survives the second press");
+        assert!(app.drawer_open, "the drawer survives the second press");
+
+        assert!(app.key_shortcut(&esc), "the third Escape is the app's");
+        assert_eq!(app.theme_search_text(), "", "third press clears the search");
+        assert!(app.drawer_open, "the drawer survives the third press");
+
+        assert!(app.key_shortcut(&esc), "the fourth Escape is the app's");
+        assert!(!app.drawer_open, "fourth press closes the drawer");
+
+        assert!(!app.key_shortcut(&esc), "with nothing open, Escape is not the app's");
+        assert_eq!(app.mode, Mode::Text, "Escape never changed the tab");
+    }
+
+    #[test]
+    fn ctrl_or_cmd_b_toggles_the_drawer_but_typing_b_does_not() {
+        use rune::{Key, Mods};
+        let chord = |c: char, mods: Mods| KeyEvent { key: Key::Command(c), mods };
+        let cmd = Mods { cmd: true, ..Mods::default() };
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        assert!(App::is_drawer_shortcut(&chord('b', cmd)));
+        assert!(App::is_drawer_shortcut(&chord('B', ctrl)), "either case, Ctrl or Cmd");
+        assert!(!App::is_drawer_shortcut(&chord('b', Mods { cmd: true, shift: true, ..Mods::default() })), "Shift+Ctrl+B is not the drawer chord");
+        assert!(!App::is_drawer_shortcut(&chord('b', Mods { cmd: true, alt: true, ..Mods::default() })), "Alt+Ctrl+B is not the drawer chord");
+
+        let mut app = App::default();
+        assert!(app.key_shortcut(&chord('b', cmd)));
+        assert!(app.drawer_open, "the chord opened the drawer");
+        assert!(app.key_shortcut(&chord('B', ctrl)));
+        assert!(!app.drawer_open, "the chord again shut it");
+        let plain = KeyEvent { key: Key::Text("b".into()), mods: Mods::default() };
+        assert!(!app.key_shortcut(&plain), "typing b is typing, not a chord");
+        assert!(!app.drawer_open);
+    }
+
+    #[test]
+    fn ctrl_or_cmd_k_and_f_open_the_theme_search_from_anywhere() {
+        use rune::{Key, Mods};
+        let chord = |c: char, mods: Mods| KeyEvent { key: Key::Command(c), mods };
+        let cmd = Mods { cmd: true, ..Mods::default() };
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+
+        // From another tab, popover up, drawer shut: Ctrl+K lands on the Text search.
+        // The select-all the Tx-aware path then asks Rune for is recorded inside Rune's Tx
+        // (its request field is crate-private there), so only the state is observable here.
+        let mut app = App::default();
+        app.mode = Mode::Codes;
+        app.toggle_popover(Popover::Presets);
+        app.drawer_open = false;
+        assert!(app.key_shortcut_tx(&chord('k', cmd), &mut rune::Tx::default()));
+        assert_eq!(app.active_popover, None, "the popover closes");
+        assert_eq!(app.mode, Mode::Text, "the Text tab comes up");
+        assert!(app.drawer_open, "the drawer opens on the search box");
+
+        // Ctrl+F does the same from the Image tab, Ctrl on Windows/Linux included.
+        app.mode = Mode::Image;
+        app.toggle_popover(Popover::App);
+        app.drawer_open = false;
+        assert!(app.key_shortcut_tx(&chord('f', ctrl), &mut rune::Tx::default()));
+        assert_eq!(app.active_popover, None, "the popover closes again");
+        assert_eq!(app.mode, Mode::Text);
+        assert!(app.drawer_open);
+
+        let plain = KeyEvent { key: Key::Text("k".into()), mods: Mods::default() };
+        assert!(!App::is_theme_search_shortcut(&plain), "typing k is typing, not a chord");
+    }
+
+    #[test]
+    fn ctrl_digit_shortcuts_switch_modes_for_qwerty_and_azerty() {
+        use rune::{Key, Mods, PhysicalKeyCode};
+        let chord = |c: char, mods: Mods| KeyEvent { key: Key::Command(c), mods };
+        let cmd = Mods { cmd: true, ..Mods::default() };
+        let ctrlshift = Mods { ctrl: true, shift: true, ..Mods::default() };
+
+        // QWERTY: Rune sends the digit itself as the command character.
+        assert_eq!(App::mode_shortcut(&chord('1', cmd), None), Some(Mode::Text));
+        assert_eq!(App::mode_shortcut(&chord('2', cmd), None), Some(Mode::Image));
+        assert_eq!(App::mode_shortcut(&chord('3', cmd), None), Some(Mode::Codes));
+        assert_eq!(App::mode_shortcut(&chord('4', cmd), None), Some(Mode::Terminal));
+
+        // AZERTY: the digit row types symbols until shifted, so the logical character is not
+        // the digit — where the key sits (Tx::physical_key) still is.
+        let azerty = |mods: Mods| KeyEvent { key: Key::Command('&'), mods };
+        assert_eq!(App::mode_shortcut(&azerty(ctrlshift), Some(PhysicalKeyCode::Digit1)), Some(Mode::Text), "the Digit1 key, whatever it types");
+        assert_eq!(App::mode_shortcut(&azerty(ctrlshift), Some(PhysicalKeyCode::Digit2)), Some(Mode::Image));
+        assert_eq!(App::mode_shortcut(&azerty(Mods { ctrl: true, ..Mods::default() }), Some(PhysicalKeyCode::Digit3)), Some(Mode::Codes));
+        assert_eq!(App::mode_shortcut(&azerty(Mods { ctrl: true, ..Mods::default() }), Some(PhysicalKeyCode::Digit4)), Some(Mode::Terminal));
+        assert_eq!(App::mode_shortcut(&azerty(ctrlshift), None), None, "without the physical key, AZERTY has no digit to match");
+
+        // Plain digits and Alt chords never switch (Alt is AltGr on Win/Linux: it types).
+        assert_eq!(App::mode_shortcut(&KeyEvent { key: Key::Text("1".into()), mods: Mods::default() }, None), None);
+        assert_eq!(App::mode_shortcut(&chord('1', Mods { cmd: true, alt: true, ..Mods::default() }), Some(PhysicalKeyCode::Digit1)), None, "Alt+1 is not a mode chord");
+
+        // State: the chord goes through switch_mode, so the popover drops like a tab click.
+        let mut app = App::default();
+        app.toggle_popover(Popover::Presets);
+        assert!(app.key_shortcut_tx(&chord('3', cmd), &mut rune::Tx::default()));
+        assert_eq!(app.mode, Mode::Codes);
+        assert_eq!(app.active_popover, None, "switching tabs closed the popover");
+    }
+
+    #[test]
     fn the_printers_fold_is_closed_by_default_and_toggles() {
         let mut app = App::default();
         assert!(!app.printers_open, "the printers fold starts closed");
