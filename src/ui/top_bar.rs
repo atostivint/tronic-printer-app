@@ -821,12 +821,12 @@ mod tests {
             .elements()
             .into_iter()
             .find(|e| !e.exiting && e.path.starts_with(&prefix) && e.key.as_deref() == Some("segment2"))
-            .expect("no 240 segment in the gallery limit control");
-        assert_eq!(seg.label.as_deref(), Some("240"));
+            .expect("no 120 segment in the gallery limit control");
+        assert_eq!(seg.label.as_deref(), Some("120"));
         let at = (seg.rect[0] + seg.rect[2] * 0.5, seg.rect[1] + seg.rect[3] * 0.5);
         click_at(&mut rt, at);
-        assert_eq!(rt.state.gallery.limit, 240, "clicking 240 did not set the gallery limit");
-        assert_eq!(rt.state.gallery_limit, 240);
+        assert_eq!(rt.state.gallery.limit, 120, "clicking 120 did not set the gallery limit");
+        assert_eq!(rt.state.gallery_limit, 120);
 
         let at = center_of_where(&rt, "Group by date switch", |e| e.role == "switch" && e.label.as_deref() == Some("Group by date"));
         click_at(&mut rt, at);
