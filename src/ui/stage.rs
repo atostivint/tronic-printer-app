@@ -508,6 +508,16 @@ pub(crate) fn stage_foot_gap() -> f32 {
     STAGE_FOOT_GAP
 }
 
+/// Whether the pocket ticket is shown at actual size (1:1): the one condition `stage_fit`, the
+/// measurement badge and the zoom pill's active styling all read, so the three can never
+/// disagree. A turned ticket keeps its group fit (its length runs across the frame, so a 1:1
+/// length would leave the turned layer's side), so actual size only applies unturned; the pill
+/// there stays clickable, it just never claims or shows 100%.
+pub(crate) fn zoomed_actual(s: &App) -> bool {
+    let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
+    s.zoom_actual && !(has_paper && s.preview_turned())
+}
+
 /// How a ticket is scaled to fit the stage whole, and (for a turned ticket) the scale and height of
 /// the printer-plus-ticket group. Shared by the stage and by the top bar's `fit NN%`, so the two
 /// never disagree.
@@ -552,7 +562,7 @@ pub(crate) fn stage_fit(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> (
             Some(wc) => height_fit.min(wc.max(0.25)).clamp(0.25, 1.0),
             None => height_fit,
         }
-    } else if s.zoom_actual {
+    } else if zoomed_actual(s) {
         // Actual size (1:1): the paper renders one dot per point and the sheet's scroll
         // window in `paper` takes the overflow, exactly as it already does while a part is
         // being typed on. A turned ticket keeps the fit above instead: its length runs
@@ -597,13 +607,13 @@ pub(crate) fn fav_label(fav: bool) -> &'static str {
 
 /// The measurement badge on the canvas header: a label is always its 30 × 14 mm tag; a pocket
 /// ticket gives its length in cm and how much it is scaled to fit the stage, or reads 100%
-/// while actual size (`zoom_actual`) is on.
+/// while actually at actual size (`zoomed_actual` — a turned ticket keeps its fit reading).
 pub(crate) fn measurement_badge(s: &App, fit: f32) -> String {
     if s.on_a_label_printer() {
         "30×14 mm · 100%".to_string()
     } else {
         let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
-        if s.zoom_actual {
+        if zoomed_actual(s) {
             format!("{cm} · 100%")
         } else {
             format!("{cm} · fit {:.0}%", fit * 100.0)
@@ -624,6 +634,10 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
     // between fitting the ticket to the stage and showing it at actual size. A label is
     // always its real 30 × 14 mm tag, so there its badge stays a plain, quiet text.
     let badge_text = measurement_badge(s, fit);
+    // Same condition as the badge's reading and `stage_fit`: on a turned ticket the pill
+    // stays clickable (same key/role) but never wears the active coral/ink, since the
+    // toggle cannot put a turned ticket at 1:1.
+    let zoomed = zoomed_actual(s);
     let badge = if s.on_a_label_printer() {
         text(badge_text).font(type_::LABEL).color(dim()).truncate()
     } else {
@@ -637,16 +651,16 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
             .px(8.0)
             .py(2.0)
             .center_y()
-            // Always a 1 pt border, coral while actual size is on and quiet otherwise, so
-            // toggling never changes the pill's height and the header does not jump.
-            .border(1.0, if s.zoom_actual { coral() } else { Color::WHITE.alpha(0.10) })
+            // Always a 1 pt border, coral while actually at actual size and quiet otherwise,
+            // so toggling never changes the pill's height and the header does not jump.
+            .border(1.0, if zoomed { coral() } else { Color::WHITE.alpha(0.10) })
             .hover(kit().c.hover)
             .press(segmented_press_over(kit().c.hover, kit().c.pressed))
             .on_press(|s: &mut App| s.toggle_zoom_actual())
             .child(
                 text(badge_text)
                     .font(type_::LABEL)
-                    .color(if s.zoom_actual { ink() } else { dim() })
+                    .color(if zoomed { ink() } else { dim() })
                     .truncate(),
             )
     };
@@ -1920,5 +1934,35 @@ mod tests {
             .find(|e| !e.exiting && e.text.as_deref() == Some("30×14 mm · 100%"))
             .expect("the label badge text is missing");
         assert_ne!(badge.role, "button", "the label badge became a button");
+    }
+
+    #[test]
+    fn turned_ticket_keeps_its_fit_reading_even_with_zoom_actual_on() {
+        // A turned theme (Flight) with paper on the stage: `preview_turned` is what makes
+        // `stage_fit` keep the group fit, so actual size must claim neither 1:1 nor 100%
+        // there — the badge, the pill's active styling and `stage_fit` share `zoomed_actual`.
+        let mut turned = App::default();
+        turned.set_theme(render::Theme::Flight);
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        turned.images = Some(rune::ImageCache::new(waker));
+        turned.preview = Some(turned.images.as_ref().unwrap().rgba(1, 1, vec![0, 0, 0, 255]));
+        turned.composed = Ok(protocol::Bitmap::blank_at(protocol::WIDTH_DOTS, 1200));
+        assert!(turned.preview_turned(), "the fixture is a turned ticket");
+
+        let fit_off = stage_fit(&turned, Some(600.0), Some(700.0)).0;
+        turned.zoom_actual = true;
+        assert!(!zoomed_actual(&turned), "a turned ticket is never at actual size");
+        let fit_on = stage_fit(&turned, Some(600.0), Some(700.0)).0;
+        assert_eq!(fit_on, fit_off, "zoom must not change a turned ticket's fit: {fit_on} vs {fit_off}");
+        let badge = measurement_badge(&turned, fit_on);
+        assert!(badge.contains("· fit "), "a turned ticket must keep its fit reading: {badge:?}");
+        assert!(!badge.contains("100%"), "a turned ticket must not claim actual size: {badge:?}");
+
+        // The same flag on the unturned pocket ticket next to it still reads 100%.
+        turned.set_theme(render::Theme::Plain);
+        assert!(!turned.preview_turned(), "the fixture is unturned again");
+        assert!(zoomed_actual(&turned), "an unturned ticket at actual size is zoomed");
+        let badge = measurement_badge(&turned, stage_fit(&turned, Some(600.0), Some(700.0)).0);
+        assert!(badge.ends_with("· 100%"), "an unturned ticket at actual size must read 100%: {badge:?}");
     }
 }
