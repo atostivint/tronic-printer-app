@@ -190,10 +190,10 @@ pub(crate) const MACHINE_MIN: f32 = 0.5;
 /// The stage's padding round the preview (`stage-frame`), which the machine shares with a ghost.
 pub(crate) const STAGE_PAD: f32 = 18.0;
 
-/// The room between the stage frame and the footer row. The frame keeps its side and top padding
-/// but none at the bottom, so this gap is the whole space between the printer's foot and its pill
-/// and key. It stays within `STAGE_PAD`: what the stage has left over belongs above the ticket,
-/// where a longer ticket would grow, not between the case and its own controls.
+/// The gap between the stage frame and the progress or error row that may follow it (see
+/// `stage_foot_gap`). The Print Action Dock is a child of the stage frame itself (12 pt column
+/// gap under the drop zone), and the drop zone's spare height is split round the centred column,
+/// so this gap no longer measures anything about the machine's foot.
 pub(crate) const STAGE_FOOT_GAP: f32 = 10.0;
 
 /// The fixed gap between the canvas header's foot and the top of the scene under it (the
@@ -201,20 +201,29 @@ pub(crate) const STAGE_FOOT_GAP: f32 = 10.0;
 /// the top of the stage, so a short ticket never leaves a hole of bare stage between them.
 pub(crate) const HEADER_SCENE_GAP: f32 = 14.0;
 
-/// The canvas header's height with no tagline line: its 6 pt top and bottom padding round the
-/// 28 pt head row (the star tile and Reset). A tagline adds its own line plus the 2 pt column
-/// gap. `canvas_header_h` only has to reserve this much room for the header inside the drop
-/// zone; a headless test pins the numbers against the laid-out header, so a padding change in
-/// `title_card` fails loudly instead of silently eating the ticket's room.
+/// The canvas header's height in Text mode with no tagline line: its 6 pt top and bottom padding
+/// round the 28 pt head row (the favourite star tile and Reset). In the other modes `title_card`
+/// draws no star, so the 24 pt Reset button sets the row and the header is 4 pt shorter
+/// (`CANVAS_HEADER_NO_STAR_H`). A tagline adds its own line plus the 2 pt column gap
+/// (`CANVAS_TAGLINE_H`). `canvas_header_h` reserves that much room for the header inside the drop
+/// zone; the headless `canvas_header_height_matches_canvas_header_h_in_every_mode` test pins these
+/// numbers against the laid-out `canvas-header` rect, so a padding or row change in `title_card`
+/// fails loudly instead of silently eating the ticket's room.
 pub(crate) const CANVAS_HEADER_H: f32 = 40.0;
+
+/// The canvas header's height outside Text mode, where there is no star tile: the same 6 pt top
+/// and bottom padding round the 24 pt Reset button.
+pub(crate) const CANVAS_HEADER_NO_STAR_H: f32 = 36.0;
 
 pub(crate) const CANVAS_TAGLINE_H: f32 = 17.0;
 
-/// How tall the canvas header is on this ticket: the tagline line appears exactly when
-/// `title_card` draws one (a themed Text ticket with words to say).
+/// How tall the canvas header is on this ticket: the favourite star exists only in Text mode
+/// (`title_card`), so the head row is 28 pt there and 24 pt elsewhere; the tagline line appears
+/// exactly when `title_card` draws one (a themed Text ticket with words to say).
 pub(crate) fn canvas_header_h(s: &App) -> f32 {
+    let base = if s.mode == Mode::Text { CANVAS_HEADER_H } else { CANVAS_HEADER_NO_STAR_H };
     let tagline = s.mode == Mode::Text && s.theme != render::Theme::Plain && !s.theme.tagline().is_empty();
-    CANVAS_HEADER_H + if tagline { CANVAS_TAGLINE_H } else { 0.0 }
+    base + if tagline { CANVAS_TAGLINE_H } else { 0.0 }
 }
 
 /// The height left for the printer-and-paper scene inside the drop zone (`stage`), once the
@@ -237,8 +246,9 @@ const GHOST_SCENE_ALLOWANCE: f32 = 200.0;
 /// or the ghost bubble's headroom when there is no paper at all. A wide stage's ghost stands
 /// beside the case instead, so it needs no headroom (`beside`). The scene is capped at the
 /// room left for it (`scene_room` less the 8 pt frame clearance): while a part is being typed
-/// on, the sheet's window keeps all of that room and the sheet scrolls inside it, exactly as
-/// it did when the group filled the drop zone, so a growing line never loses its caret.
+/// on, the sheet's window takes all of that room and the sheet scrolls inside it, so a growing
+/// line never loses its caret. That window is roughly 10 pt shorter than the old `h_full` one
+/// (the header and its 14 pt gap now sit above it in the drop zone), not byte-for-byte the same.
 pub(crate) fn pocket_scene_h(has_paper: bool, beside: bool, editing: bool, shown_ticket_h: f32, ticket_floor: f32, machine_h: f32, room: Option<f32>) -> f32 {
     let desired = if has_paper && editing {
         // The window, not the ticket, sets the height: cap below gives it the whole room.
@@ -574,8 +584,10 @@ pub(crate) fn machine_scale(room: f32, shown_ticket_h: f32, stage_w: f32) -> f32
     by_height.min(by_width)
 }
 
-/// The room between the machine's foot and the footer row. The stage frame ends at the drop zone
-/// (no bottom padding) and the column gap is all that is left, so the pair reads as one group.
+/// The gap between the stage frame and the progress or error row under it. The stage frame ends
+/// at its action dock (no bottom padding); the dock itself sits 12 pt below the drop zone, and
+/// the drop zone's spare height is split round its centred column, so the machine's foot no
+/// longer rests on the frame's bottom edge. This gap only separates the frame from those rows.
 pub(crate) fn stage_foot_gap() -> f32 {
     STAGE_FOOT_GAP
 }
@@ -1105,12 +1117,19 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
     // splits whatever height the column does not fill above and below the whole group. The
     // column is full width so the pocket group's `ml` pad above still measures from the stage's
     // inner edge, and the header centres in it as it did in the stage frame.
-    let centred = col()
+    let mut centred = col()
         .w_full()
         .items_center()
         .gap(HEADER_SCENE_GAP)
         .child(title_card(s, fit))
         .child(group);
+    // The empty state's beside ghost is pinned to this column's own box, not to the drop zone's:
+    // the column's bottom edge is the scene's bottom (the machine's foot), which `justify_center`
+    // raises off the zone's bottom by half the spare height. Pinned children are out of flow, so
+    // it adds no row and no gap; its `GHOST_SIDE_LIFT` stays measured from the foot it talks to.
+    if beside {
+        centred = centred.child(ghost_beside(s, gaze).key("ghost-beside"));
+    }
     let mut drop_zone = col()
         .key("stage")
         .w_full()
@@ -1119,9 +1138,6 @@ pub(crate) fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f
         .items_center()
         .justify_center()
         .child(centred);
-    if beside {
-        drop_zone = drop_zone.child(ghost_beside(s, gaze));
-    }
     // With a ticket on the paper the ghost floats round it: above the printer and the ticket in z,
     // but always outside the ticket's rectangle, so no ink is covered. A turned ticket lies across
     // the stage and leaves it no room; a label's sheet is not centred on its case, so the round of
@@ -1327,11 +1343,17 @@ mod tests {
 
     /// Build the real headless view at one window size and settle it for a few frames.
     fn scene(width: f32, setup: impl FnOnce(&mut App)) -> Runtime<App> {
+        scene_sized(width, 940.0, setup)
+    }
+
+    /// The same headless view at an explicit window height, for tests that compare a short and a
+    /// tall window.
+    fn scene_sized(width: f32, height: f32, setup: impl FnOnce(&mut App)) -> Runtime<App> {
         let mut app = App::default();
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         app.images = Some(rune::ImageCache::new(waker));
         setup(&mut app);
-        let mut rt = Runtime::new(app, crate::ui::view, (width, 940.0), rune::Env::new(false, 1.0));
+        let mut rt = Runtime::new(app, crate::ui::view, (width, height), rune::Env::new(false, 1.0));
         for _ in 0..3 {
             rt.invalidate();
             rt.frame(1.0 / 60.0);
@@ -1704,6 +1726,104 @@ mod tests {
             assert!(gap >= -0.75, "@{width}: the paper {:?} climbs into the header {:?}", paper, header);
             assert!(gap <= 24.0, "@{width}: {gap:.1} pt of bare stage separates the header {:?} from the paper {:?}", header, paper);
         }
+    }
+
+    #[test]
+    fn canvas_header_height_matches_canvas_header_h_in_every_mode() {
+        // `canvas_header_h` reserves the header's room inside the drop zone and shifts TK's rect,
+        // so it must match what `title_card` really lays out: Text has the 28 pt star tile beside
+        // Reset (40 pt with its padding), the other modes only the 24 pt Reset button (36 pt),
+        // and only a themed Text ticket adds the tagline line. A padding or row change in
+        // `title_card` must fail here instead of silently moving the ticket's room.
+        let cases: [(&str, fn(&mut App), bool); 5] = [
+            ("Text Plain", |s| {
+                s.text = rune::TextEdit::new("Hello");
+                s.refresh();
+            }, false),
+            ("Text themed with tagline", |s| {
+                s.set_theme(render::Theme::Receipt);
+            }, true),
+            ("Image", |s| {
+                s.mode = Mode::Image;
+                s.refresh();
+            }, false),
+            ("Codes", |s| {
+                s.mode = Mode::Codes;
+                s.refresh();
+            }, false),
+            ("Terminal", |s| {
+                s.mode = Mode::Terminal;
+                s.refresh();
+            }, false),
+        ];
+        for (name, setup, tagline) in cases {
+            let mut app = App::default();
+            let waker: rune::Waker = std::sync::Arc::new(|| {});
+            app.images = Some(rune::ImageCache::new(waker));
+            app.drawer_open = false;
+            setup(&mut app);
+            let want = canvas_header_h(&app);
+            let mut rt = Runtime::new(app, crate::ui::view, (1140.0, 940.0), rune::Env::new(false, 1.0));
+            for _ in 0..3 {
+                rt.invalidate();
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(has_key(&rt, "canvas-tagline"), tagline, "{name}: tagline presence");
+            let header = rect(&rt, "canvas-header");
+            assert!((header[3] - want).abs() <= 1.0, "{name}: the laid-out header is {} pt tall, canvas_header_h says {want}", header[3]);
+        }
+        // The named bases behind the helper: Text 40, other modes 36, tagline line 17.
+        let mut plain = App::default();
+        assert_eq!(canvas_header_h(&plain), CANVAS_HEADER_H);
+        plain.set_theme(render::Theme::Receipt);
+        assert_eq!(canvas_header_h(&plain), CANVAS_HEADER_H + CANVAS_TAGLINE_H);
+        for mode in [Mode::Image, Mode::Codes, Mode::Terminal] {
+            plain.mode = mode;
+            assert_eq!(canvas_header_h(&plain), CANVAS_HEADER_NO_STAR_H, "{mode:?}: no star tile outside Text");
+        }
+    }
+
+    #[test]
+    fn beside_ghost_hangs_from_the_centred_scene_foot_not_the_drop_zone_bottom() {
+        // A wide empty stage stands the ghost bubble beside the case. The machine's foot is the
+        // bottom of the centred scene, lifted off the drop zone's bottom by half the zone's spare
+        // height, so the bubble's lift must be measured from that foot: it stays clear of the
+        // foot and beside the case on a short window and a tall one alike, and the foot-to-bubble
+        // distance is the same at both heights while the zone-bottom distance is not.
+        let mut lifts = Vec::new();
+        let mut zone_gaps = Vec::new();
+        for height in [700.0, 940.0] {
+            let rt = scene_sized(1600.0, height, |s| {
+                s.drawer_open = false;
+            });
+            assert!(rt.state.preview.is_none(), "@{height}: the empty stage has no ticket");
+            assert!(has_key(&rt, "ghost-beside"), "@{height}: a wide empty stage must stand the ghost beside the case");
+            let stage = rect(&rt, "stage");
+            let header = rect(&rt, "canvas-header");
+            let group = rect(&rt, "stage-group");
+            let case = rect(&rt, "printer-silhouette");
+            let bubble = rect(&rt, "ghost-beside");
+            assert!(bubble[2] > 0.0 && bubble[3] > 0.0, "@{height}: the beside bubble has no box: {bubble:?}");
+            // The pinned ghost is out of flow: it adds no gap or row to the centred column.
+            let col_gap = group[1] - (header[1] + header[3]);
+            assert!((col_gap - HEADER_SCENE_GAP).abs() <= 1.0, "@{height}: the centred column gap is {col_gap}, expected {HEADER_SCENE_GAP}");
+            let foot = case[1] + case[3];
+            let bottom = bubble[1] + bubble[3];
+            let lift = foot - bottom;
+            assert!(lift >= 24.0 && lift <= 90.0, "@{height}: the bubble's bottom {bottom} is not just above the machine foot {foot} (lift {lift})");
+            assert!(bottom <= foot + 0.75, "@{height}: the bubble's bottom {bottom} hangs below the machine foot {foot}");
+            // Vertically it sits on the case (its middle near the case's middle), not under it.
+            let bubble_mid = bubble[1] + bubble[3] / 2.0;
+            let case_mid = case[1] + case[3] / 2.0;
+            assert!((bubble_mid - case_mid).abs() <= 60.0, "@{height}: the bubble's middle {bubble_mid} is far from the case's middle {case_mid}");
+            lifts.push(lift);
+            zone_gaps.push((stage[1] + stage[3]) - bottom);
+        }
+        // The foot-to-bubble lift is the same on a tall and a short window (absolute pin against
+        // the centred column), whereas the old drop-zone-bottom pin would have moved it with the
+        // zone's spare height, which differs by over a hundred points between these two windows.
+        assert!((lifts[0] - lifts[1]).abs() <= 1.0, "the bubble does not track the machine foot: lifts {lifts:?}");
+        assert!((zone_gaps[0] - zone_gaps[1]).abs() >= 40.0, "the two windows should differ in spare height: zone gaps {zone_gaps:?}");
     }
 
     #[test]
