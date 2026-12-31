@@ -41,7 +41,7 @@ pub fn label_pictures_only() -> &'static str {
 }
 
 /// Why the Print key is greyed out, and where the fix lives: press the connection pill in the
-/// footer, which opens the printer panel and scans.
+/// top bar, which opens the printer picker and scans.
 pub fn no_printer() -> &'static str {
     "No printer connected — press the pill to find one."
 }
@@ -155,7 +155,7 @@ pub fn ghost(mode: Mode, mood: Mood, seed: u64) -> &'static str {
 pub fn mode_hint(mode: Mode) -> &'static str {
     match mode {
         Mode::Text => "Pick a theme, then write straight on the paper.",
-        Mode::Image => "Drop a picture on the paper, or pick one under Options.",
+        Mode::Image => "Drop a picture on the paper, or pick one under Images.",
         Mode::Codes => "Type a link or a number, the code draws itself.",
         // There is no command box: the lines arrive from `tronic-print`, piped in once or with --live.
         Mode::Terminal => "Pipe output in: tronic-print --live",
@@ -298,6 +298,17 @@ mod tests {
         }
         let all: std::collections::HashSet<&str> = Mode::ALL.iter().map(|m| mode_hint(*m)).collect();
         assert_eq!(all.len(), Mode::ALL.len(), "each tab says something of its own");
+    }
+
+    #[test]
+    fn the_image_hint_points_at_images_not_the_old_options_panel() {
+        // The pictures live under Images now; no hint may send anyone to a panel that is gone.
+        assert_eq!(mode_hint(Mode::Image), "Drop a picture on the paper, or pick one under Images.");
+        for m in Mode::ALL {
+            let hint = mode_hint(m);
+            assert!(!hint.contains("Options"), "{m:?}: stale panel name in {hint:?}");
+            assert!(!hint.to_lowercase().contains("right drawer"), "{m:?}: stale panel name in {hint:?}");
+        }
     }
 
     #[test]

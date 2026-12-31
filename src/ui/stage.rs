@@ -384,18 +384,65 @@ pub(crate) fn printer_body(s: &App, armed: bool) -> El {
     m.child(lamp)
 }
 
+/// Opacity of the offline silhouette (#348). At the old 0.30 the white case melted into the
+/// dark palettes as a flat grey-blue block with no readable edge; at 0.55 its seam, side shading
+/// and ground shadow read again, while it stays plainly dimmer than the online case (full
+/// opacity, lit lamp) — and under the 0.6 ceiling the TP-159 stage test pins for "dimmed".
+pub(crate) const SILHOUETTE_OPACITY: f32 = 0.55;
+
+/// The grounding edge under the offline case: the palette's dim ink at partial alpha, so the
+/// line that separates the case's foot from the stage floor follows the palette instead of a
+/// fixed grey (it is decoration, not text — the palette test asserts its token still contrasts).
+fn silhouette_edge() -> Color {
+    dim().alpha(0.65)
+}
+
 /// A dimmed pocket-printer silhouette kept under the ticket while nothing is connected: the
 /// ticket stays anchored to a machine-shaped shadow instead of floating in empty space. It has
-/// its own key (`printer-silhouette`, not `printer-case`): only a live link draws the full case.
+/// its own key (`printer-silhouette`, not `printer-case`): only a live link draws the full case
+/// (`printer_body`). Offline it stays recessed and lamp-less-looking — the lamp socket carries a
+/// dull red lens with no glow, where the online case lights the same spot blue — but the case
+/// keeps a readable edge: the grounding line under its foot and, before the picture decodes, a
+/// bordered block instead of a bare translucent rectangle.
 pub(crate) fn printer_silhouette(s: &App) -> El {
-    let mut m = col().key("printer-silhouette").w(MACHINE_W).h(MACHINE_H).opacity(0.30);
+    let mut m = col().key("printer-silhouette").w(MACHINE_W).h(MACHINE_H).opacity(SILHOUETTE_OPACITY);
     if let Some(art) = &s.printer_art {
         m = m.child(el().absolute(0.0, 0.0).size(MACHINE_W, MACHINE_H).pixels_fit(art.pixels(), SurfaceFit::Fit));
     } else {
-        // Before the picture is decoded (and in headless tests) a soft block still marks the spot.
-        m = m.child(el().absolute(0.0, 40.0).size(MACHINE_W, MACHINE_H - 40.0).radius(60.0).fill(Color::WHITE.alpha(0.12)));
+        // Before the picture is decoded (and in headless tests) a soft block still marks the spot;
+        // its border is what keeps that block reading as a case, not a smudge on the floor.
+        m = m.child(
+            el()
+                .absolute(0.0, 40.0)
+                .size(MACHINE_W, MACHINE_H - 40.0)
+                .radius(60.0)
+                .fill(Color::WHITE.alpha(0.14))
+                .border(1.0, style::control_border()),
+        );
     }
-    m
+    // The desk line under the foot (the shell's flat bottom ends at y 266 in the picture): a short
+    // token-coloured rule just below it, so the silhouette ends somewhere instead of dissolving
+    // into the floor colour — the edge that was invisible at 0.30 on the blue palettes.
+    m = m.child(
+        el()
+            .key("printer-silhouette-edge")
+            .absolute(36.0, 268.0)
+            .size(528.0, 3.0)
+            .radius(1.5)
+            .fill(silhouette_edge())
+            .a11y_hidden(),
+    );
+    // The unlit lamp: exactly the online lamp bar's spot, in the palette's dull red ("red when
+    // off", as `lamp_color` says) and with none of the online lamp's glow shadow.
+    m.child(
+        el()
+            .key("printer-silhouette-lamp-off")
+            .absolute(278.0, 200.0)
+            .size(44.0, 12.0)
+            .radius(6.0)
+            .fill(red().alpha(0.55))
+            .a11y_hidden(),
+    )
 }
 
 /// What happens on top of the printer and the ticket: the chrome lip of the slit, flames and heat
@@ -1811,5 +1858,70 @@ mod tests {
         });
         let hit = element_with(&rt, "stage-fav-hit");
         assert!(hit.rect[2] >= HIT && hit.rect[3] >= HIT, "the star hit box shrank: {:?}", hit.rect);
+    }
+
+    #[test]
+    fn the_offline_silhouette_is_dim_but_readable_with_an_unlit_lamp() {
+        // #348: offline keeps a recessed, lamp-less case (no `printer-case`, no blue lamp) but
+        // not the old 0.30 melt into the floor: the silhouette opacity sits in the readable
+        // band, and its grounding edge and unlit lamp ride inside its box.
+        assert!(
+            SILHOUETTE_OPACITY > 0.4 && SILHOUETTE_OPACITY < 0.6,
+            "the offline silhouette opacity {SILHOUETTE_OPACITY} is outside the readable-but-dimmed band"
+        );
+        let offline = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.text = rune::TextEdit::new("Write me");
+            s.refresh();
+        });
+        assert!(!has_key(&offline, "printer-case"), "the offline stage draws a full printer case");
+        let sil = element_with(&offline, "printer-silhouette");
+        assert!(
+            (sil.opacity - SILHOUETTE_OPACITY).abs() <= 0.01,
+            "the offline silhouette opacity {} is not the pinned {SILHOUETTE_OPACITY}",
+            sil.opacity
+        );
+        // The edge sits inside the silhouette, under its foot: horizontally within it and in
+        // its lowest band, wherever the machine scale put the group.
+        let edge = element_with(&offline, "printer-silhouette-edge");
+        assert!(
+            edge.rect[0] >= sil.rect[0] - 0.75 && edge.rect[0] + edge.rect[2] <= sil.rect[0] + sil.rect[2] + 0.75,
+            "the silhouette edge {:?} leaves the silhouette {:?}",
+            edge.rect,
+            sil.rect
+        );
+        let edge_rel_y = (edge.rect[1] - sil.rect[1]) / sil.rect[3].max(1.0);
+        assert!(edge_rel_y > 0.8, "the silhouette edge {:?} is not under the foot of {:?}", edge.rect, sil.rect);
+        // The unlit lamp rides at the online lamp's spot (278,200 of 600x290), centred in the case.
+        let lamp = element_with(&offline, "printer-silhouette-lamp-off");
+        let lamp_rel_x = (lamp.rect[0] + lamp.rect[2] * 0.5 - sil.rect[0]) / sil.rect[2].max(1.0);
+        let lamp_rel_y = (lamp.rect[1] + lamp.rect[3] * 0.5 - sil.rect[1]) / sil.rect[3].max(1.0);
+        assert!((lamp_rel_x - 0.5).abs() <= 0.06, "the unlit lamp {:?} is not centred in the silhouette {:?}", lamp.rect, sil.rect);
+        assert!((lamp_rel_y - 0.71).abs() <= 0.06, "the unlit lamp {:?} is not at lamp height in the silhouette {:?}", lamp.rect, sil.rect);
+
+        // Online swaps the whole representation: full case, no silhouette (and no unlit lamp).
+        let online = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.link = Link::Online("Mini Pocket Printer_BLE".into());
+            s.text = rune::TextEdit::new("Write me");
+            s.refresh();
+        });
+        assert!(has_key(&online, "printer-case"), "the online stage lost its printer case");
+        assert!(!has_key(&online, "printer-silhouette"), "the online stage still draws the offline silhouette");
+        assert!(!has_key(&online, "printer-silhouette-lamp-off"), "the online stage still draws the unlit lamp");
+    }
+
+    #[test]
+    fn the_silhouette_edge_token_contrasts_on_the_dark_palettes() {
+        // The grounding edge is the palette's dim ink (`silhouette_edge`): on each dark palette
+        // the brief calls out, that token must stand off the stage floor it sits on. Pure token
+        // arithmetic over the palette table — no palette switch, so parallel scenes keep theirs.
+        for id in [style::PaletteId::Discount, style::PaletteId::Night, style::PaletteId::Professional] {
+            let p = id.palette();
+            for (what, bg) in [("bg_top", p.bg_top), ("bg_bottom", p.bg_bottom)] {
+                let c = style::contrast(p.text_dim, bg);
+                assert!(c >= 3.0, "{}: the silhouette edge token is only {c:.1}:1 on {what}, it would vanish", p.name);
+            }
+        }
     }
 }
