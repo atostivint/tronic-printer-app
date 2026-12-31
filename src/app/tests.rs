@@ -3199,6 +3199,67 @@ and another one"));
     }
 
     #[test]
+    fn preview_raster_capped_leaves_a_short_raster_untouched() {
+        // Below the cap the raster is handed over as made: normal tickets preview
+        // dot-for-dot exactly as before.
+        let rgba: Vec<u8> = (0..4 * 3 * 4).map(|i| (i * 7 % 256) as u8).collect();
+        let (w, h, out) = preview_raster_capped(4, 3, rgba.clone());
+        assert_eq!((w, h), (4, 3));
+        assert_eq!(out, rgba);
+    }
+
+    #[test]
+    fn preview_raster_capped_bounds_a_tall_raster_by_block_averaging() {
+        // 6 x 9000 at a 4096-row cap: factor 3 by height, so 2 x 3000 out. Channel 0
+        // counts down the rows and channel 1 across, so the first block (rows and
+        // columns 0, 1, 2) averages to 1 in both.
+        let (w, h) = (6usize, 9000usize);
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(&[(y % 256) as u8, x as u8, 7, 255]);
+            }
+        }
+        let (out_w, out_h, out) = preview_raster_capped(w as u32, h as u32, rgba);
+        assert_eq!((out_w, out_h), (2, 3000));
+        assert!(out_h <= MAX_PREVIEW_RASTER_ROWS);
+        assert_eq!(out.len(), 2 * 3000 * 4);
+        assert_eq!(&out[..4], &[1, 1, 7, 255], "the first 3x3 block is averaged, not sampled");
+    }
+
+    #[test]
+    fn a_very_tall_ticket_previews_at_a_bounded_raster_size() {
+        // The 400-line ticket crops to the 8000-row tail, whose 464 x 8012 raster used
+        // to retain about 19.8 MB of mip chain. Capped at 4096 rows (factor 2 here) the
+        // retained top level is 232 x 4006 x 4 bytes; the stage element restores the
+        // displayed size from the aspect ratio, and the print still reads `composed`.
+        let mut app = App { images: Some(ImageCache::new(std::sync::Arc::new(|| {}))), ..App::default() };
+        app.text = TextEdit::new("line\n".repeat(400));
+        app.refresh();
+        let composed_top = render::preview_height(app.composed.as_ref().unwrap());
+        assert!(composed_top > MAX_PREVIEW_ROWS, "the fixture ticket really is extreme");
+        let image = app.preview.as_ref().expect("a preview picture");
+        let size = image.wait().expect("the preview decodes");
+        assert_eq!(size, [232, 4006], "8012 rows capped by a factor of 2, width halved to match");
+        let top_bytes = size[0] as usize * size[1] as usize * 4;
+        assert!(top_bytes <= 4_000_000, "retained top level {top_bytes} bytes was 14.9 MB uncapped");
+    }
+
+    #[test]
+    fn a_short_ticket_previews_at_full_raster_width() {
+        let mut app = App { images: Some(ImageCache::new(std::sync::Arc::new(|| {}))), ..App::default() };
+        app.text = TextEdit::new("hi");
+        app.refresh();
+        let expected_h = render::preview_height(app.composed.as_ref().unwrap()) as u32;
+        let image = app.preview.as_ref().expect("a preview picture");
+        assert_eq!(
+            image.wait().ok(),
+            Some([render::PREVIEW_WIDTH as u32, expected_h]),
+            "a normal ticket keeps its dot-for-dot raster"
+        );
+    }
+
+    #[test]
     fn scan_printers_sends_a_scan_without_dropping_the_link() {
         let (mut app, mut rx) = online_app();
         app.scan_printers();
