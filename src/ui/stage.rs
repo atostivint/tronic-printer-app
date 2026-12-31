@@ -390,11 +390,21 @@ pub(crate) fn printer_body(s: &App, armed: bool) -> El {
 /// opacity, lit lamp) — and under the 0.6 ceiling the TP-159 stage test pins for "dimmed".
 pub(crate) const SILHOUETTE_OPACITY: f32 = 0.55;
 
-/// The grounding edge under the offline case: the palette's dim ink at partial alpha, so the
-/// line that separates the case's foot from the stage floor follows the palette instead of a
-/// fixed grey (it is decoration, not text — the palette test asserts its token still contrasts).
+/// Alpha of the grounding-edge colour inside the silhouette group, before the group's own
+/// opacity multiplies it. It is full strength on purpose: the group already dims it to an
+/// effective 0.55, and `dim()` ink even at full alpha composites under 3:1 (sRGB space, as
+/// rendered) on Night's and Professional's top floor, while the palette's main ink (`ink()`)
+/// at this alpha clears 4.8:1 on both floor ends of every dark palette the ticket names (the
+/// stage contrast test composites honestly instead of measuring the opaque token). It stays
+/// recessed against the online case: same 0.55 group opacity, no lit lamp, no full-opacity art.
+pub(crate) const SILHOUETTE_EDGE_ALPHA: f32 = 1.0;
+
+/// The grounding edge under the offline case: the palette's main ink at `SILHOUETTE_EDGE_ALPHA`
+/// inside the dimmed group, so the line that separates the case's foot from the stage floor
+/// follows the palette instead of a fixed grey. The pre-decode fallback block's border reuses
+/// this same token, and the contrast test asserts the composited result for both.
 fn silhouette_edge() -> Color {
-    dim().alpha(0.65)
+    ink().alpha(SILHOUETTE_EDGE_ALPHA)
 }
 
 /// A dimmed pocket-printer silhouette kept under the ticket while nothing is connected: the
@@ -410,14 +420,18 @@ pub(crate) fn printer_silhouette(s: &App) -> El {
         m = m.child(el().absolute(0.0, 0.0).size(MACHINE_W, MACHINE_H).pixels_fit(art.pixels(), SurfaceFit::Fit));
     } else {
         // Before the picture is decoded (and in headless tests) a soft block still marks the spot;
-        // its border is what keeps that block reading as a case, not a smudge on the floor.
+        // its border is the grounding token (`silhouette_edge`), so at the group's 0.55 it still
+        // composites at the 3:1-plus the contrast test pins, and the block reads as a case-shaped
+        // placeholder instead of a smudge. In a real run `setup` sets `printer_art` before the
+        // first frame, so this is only the pre-decode / headless path, never the drawn case.
         m = m.child(
             el()
+                .key("printer-silhouette-fallback")
                 .absolute(0.0, 40.0)
                 .size(MACHINE_W, MACHINE_H - 40.0)
                 .radius(60.0)
                 .fill(Color::WHITE.alpha(0.14))
-                .border(1.0, style::control_border()),
+                .border(1.0, silhouette_edge()),
         );
     }
     // The desk line under the foot (the shell's flat bottom ends at y 266 in the picture): a short
@@ -1881,6 +1895,10 @@ mod tests {
             "the offline silhouette opacity {} is not the pinned {SILHOUETTE_OPACITY}",
             sil.opacity
         );
+        // This test app never decodes the printer picture, so the pre-decode fallback block
+        // (not the art) is the branch drawn here — the same branch a real run would show only
+        // before `setup` has set `printer_art`.
+        assert!(has_key(&offline, "printer-silhouette-fallback"), "the offline silhouette lost its pre-decode fallback block");
         // The edge sits inside the silhouette, under its foot: horizontally within it and in
         // its lowest band, wherever the machine scale put the group.
         let edge = element_with(&offline, "printer-silhouette-edge");
@@ -1911,16 +1929,44 @@ mod tests {
         assert!(!has_key(&online, "printer-silhouette-lamp-off"), "the online stage still draws the unlit lamp");
     }
 
+    /// Contrast of `fg` as actually rendered: `fg` at `fg_alpha`, inside a group at
+    /// `group_opacity`, over opaque `bg`. Rune multiplies a child's alpha by its group's
+    /// opacity, and the window blends in sRGB space by default (`srgb_blend`), so the effective
+    /// alpha is `fg_alpha * group_opacity` and channels blend as authored bytes; the composited
+    /// colour is then measured with `style::contrast`, which decodes to linear light the way
+    /// WCAG luminance does. For a light token on a dark floor sRGB-space blending is also the
+    /// stricter model, so passing here passes linear-light blending too. Measuring the opaque
+    /// token instead (the old test) proved nothing about the rendered line.
+    fn composited_contrast(fg: u32, fg_alpha: f32, group_opacity: f32, bg: u32) -> f32 {
+        let a = fg_alpha * group_opacity;
+        let chan = |shift: u32| {
+            let f = ((fg >> shift) & 255) as f32;
+            let b = ((bg >> shift) & 255) as f32;
+            (a * f + (1.0 - a) * b).round() as u32
+        };
+        let composited = (chan(16) << 16) | (chan(8) << 8) | chan(0);
+        style::contrast(composited, bg)
+    }
+
     #[test]
-    fn the_silhouette_edge_token_contrasts_on_the_dark_palettes() {
-        // The grounding edge is the palette's dim ink (`silhouette_edge`): on each dark palette
-        // the brief calls out, that token must stand off the stage floor it sits on. Pure token
-        // arithmetic over the palette table — no palette switch, so parallel scenes keep theirs.
+    fn the_silhouette_edge_contrasts_as_rendered_on_the_dark_palettes() {
+        // `silhouette_edge()` is the palette's main ink at `SILHOUETTE_EDGE_ALPHA`, drawn inside
+        // the silhouette group at `SILHOUETTE_OPACITY`; the pre-decode fallback block's border is
+        // the same token, so this one arithmetic covers both. The stage frame has no fill of its
+        // own (unless a drag arms it), so the backdrop behind the silhouette is the window
+        // gradient `bg_top` to `bg_bottom`: assert both ends, so the edge reads wherever on that
+        // gradient the machine's foot lands. The foot is pinned low in the stage, nearer
+        // `bg_bottom`, but no position between the ends may fail. Pure token arithmetic over the
+        // palette table — no palette switch, so parallel scenes keep theirs.
         for id in [style::PaletteId::Discount, style::PaletteId::Night, style::PaletteId::Professional] {
             let p = id.palette();
             for (what, bg) in [("bg_top", p.bg_top), ("bg_bottom", p.bg_bottom)] {
-                let c = style::contrast(p.text_dim, bg);
-                assert!(c >= 3.0, "{}: the silhouette edge token is only {c:.1}:1 on {what}, it would vanish", p.name);
+                // Helper sanity: at full effective alpha it must reproduce the opaque token.
+                let full = composited_contrast(p.text, 1.0, 1.0, bg);
+                let opaque = style::contrast(p.text, bg);
+                assert!((full - opaque).abs() < 0.01, "{}: the compositing helper disagrees with the opaque token on {what}: {full:.2} vs {opaque:.2}", p.name);
+                let c = composited_contrast(p.text, SILHOUETTE_EDGE_ALPHA, SILHOUETTE_OPACITY, bg);
+                assert!(c >= 3.0, "{}: the silhouette edge/border as rendered is only {c:.1}:1 on {what}, it would vanish", p.name);
             }
         }
     }
