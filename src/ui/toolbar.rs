@@ -5,7 +5,7 @@ use rune::{Color, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx
 use rune_kit::{Button, ButtonVariant, ScrollBar, TextInput, glyphs};
 use crate::app::{App, Mode, Popover};
 use crate::jobs::clamp_copies;
-use crate::render::{self, Align, Dither, FontChoice, FrameId, Theme};
+use crate::render::{self, Align, Dither, FontChoice, FrameId, Target, Theme};
 use crate::style::{self, coral, dim, ink, panel, pink};
 
 use super::{kit, caption, hit_area, choice_fit, strip_item, strip_switch, print_key, segmented_press_over};
@@ -191,7 +191,10 @@ fn font_trigger(s: &App) -> El {
 }
 
 /// The Frame trigger: hidden on Plain (a plain sheet has nothing for a frame to draw around),
-/// otherwise it names the chosen frame or says "Frame".
+/// otherwise it names the chosen frame or says "Frame". It stays on a label ticket: the
+/// post-render frame in `render::frame::apply` is composited by `render::theme::render` for
+/// every theme with no `Target` check, so a chosen frame really does print on a Label tag —
+/// hiding the trigger there would only strand a frame the user already picked.
 fn frame_trigger(s: &App) -> Option<El> {
     if s.theme == Theme::Plain {
         return None;
@@ -212,8 +215,19 @@ fn frame_trigger(s: &App) -> Option<El> {
     )
 }
 
+/// Whether the Pictograms trigger is offered: never on a label ticket. A label printer takes a
+/// 30 × 14 mm tag with no room for a pinned pictogram to read, whether the label side comes
+/// from the connected (or chosen) printer or from the theme on the Text tab.
+pub(crate) fn pictograms_shown(s: &App) -> bool {
+    !(s.on_a_label_printer() || s.theme.target() == Target::Label)
+}
+
 /// The Pictograms trigger, with a small accent badge carrying the number of placed pictograms.
-fn pictograms_trigger(s: &App) -> El {
+/// Absent on a label ticket (`pictograms_shown`).
+fn pictograms_trigger(s: &App) -> Option<El> {
+    if !pictograms_shown(s) {
+        return None;
+    }
     let active = s.active_popover == Some(Popover::Pictograms);
     let mut pill = toolbar_pill("toolbar-pictograms-trigger", "Pictograms".to_string(), active)
         .on_press(|s: &mut App| s.toggle_popover(Popover::Pictograms))
@@ -231,7 +245,7 @@ fn pictograms_trigger(s: &App) -> El {
                 .child(text(s.placements.len().to_string()).font(type_::LABEL).color(style::on_accent())),
         );
     }
-    pill.child(icon(&glyphs::CHEVRON_DOWN, 12.0).color(dim()).a11y_hidden())
+    Some(pill.child(icon(&glyphs::CHEVRON_DOWN, 12.0).color(dim()).a11y_hidden()))
 }
 
 /// The Presets trigger.
@@ -411,7 +425,10 @@ fn text_toolbar_controls(s: &App) -> El {
     if grouped {
         controls = controls.child(toolbar_divider("toolbar-divider-text-groups"));
     }
-    controls.child(pictograms_trigger(s)).child(presets_trigger(s))
+    if let Some(pictograms) = pictograms_trigger(s) {
+        controls = controls.child(pictograms);
+    }
+    controls.child(presets_trigger(s))
 }
 
 /// The inline Look selector for the Image mode: four content-sized pills, never truncating
@@ -1262,6 +1279,57 @@ mod tests {
              {trigger:?}: top edge {:.1}, expected {want_y:.1}",
             panel[1]
         );
+    }
+
+    #[test]
+    fn pictograms_trigger_is_hidden_on_a_label_ticket_and_shown_on_pocket() {
+        // Pocket ticket: the Pictograms trigger is offered (and Plain hides Frame as before).
+        let pocket = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+        });
+        assert!(has_key(&pocket, "toolbar-pictograms-trigger"), "the pocket ticket lost its Pictograms trigger");
+        assert!(!has_key(&pocket, "toolbar-frame-trigger"), "Frame must stay hidden on Theme::Plain");
+
+        // Pocket printer online (or offline) carrying a Label theme: the theme alone hides
+        // Pictograms; Frame is not Plain, so it stays (frames apply to every Target after render).
+        let label_ticket = scene(|s| {
+            s.mode = Mode::Text;
+            s.set_theme(Theme::LabelName);
+        });
+        assert!(!label_ticket.state.on_a_label_printer(), "no Label printer is picked: the ticket alone is a label");
+        assert_eq!(label_ticket.state.theme.target(), Target::Label);
+        assert!(!has_key(&label_ticket, "toolbar-pictograms-trigger"), "a Label theme must hide the Pictograms trigger");
+        assert!(has_key(&label_ticket, "toolbar-frame-trigger"), "a Label ticket lost its Frame trigger");
+        assert!(has_key(&label_ticket, "toolbar-presets-trigger"), "the Presets trigger is missing beside the hidden Pictograms");
+
+        // A Label printer picked: Pictograms is hidden on any theme, including Plain.
+        let label_printer_plain = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+            s.preferred_kind = Some(crate::protocol::Kind::Label);
+        });
+        assert!(label_printer_plain.state.on_a_label_printer(), "the picked Label printer must count as a label printer");
+        assert!(!has_key(&label_printer_plain, "toolbar-pictograms-trigger"), "a Label printer must hide the Pictograms trigger");
+        assert!(!has_key(&label_printer_plain, "toolbar-frame-trigger"), "Frame stays hidden on Theme::Plain");
+
+        let label_printer = scene(|s| {
+            s.mode = Mode::Text;
+            s.set_theme(Theme::LabelName);
+            s.preferred_kind = Some(crate::protocol::Kind::Label);
+        });
+        assert!(label_printer.state.on_a_label_printer());
+        assert!(!has_key(&label_printer, "toolbar-pictograms-trigger"), "a Label printer with a Label theme shows Pictograms");
+        assert!(has_key(&label_printer, "toolbar-frame-trigger"), "a Label ticket on a Label printer lost its Frame trigger");
+
+        // And the decision itself, without building the toolbar.
+        let mut app = App::default();
+        assert!(pictograms_shown(&app), "a Pocket printer with Plain shows Pictograms");
+        app.preferred_kind = Some(crate::protocol::Kind::Label);
+        assert!(!pictograms_shown(&app), "a Label printer never shows Pictograms");
+        app.preferred_kind = Some(crate::protocol::Kind::Pocket);
+        app.theme = Theme::LabelName;
+        assert!(!pictograms_shown(&app), "a Label theme never shows Pictograms");
     }
 
     #[test]
