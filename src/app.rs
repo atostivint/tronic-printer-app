@@ -2514,6 +2514,50 @@ impl App {
         }
     }
 
+    /// Shrink a theme thumbnail to fit the gallery tile at twice its drawn size, never
+    /// upscaling: the tile box is 92×118 pt (`ui/library.rs`), so 192×236 px covers it at
+    /// hidpi and on the 80 pt drag ghost. `thumb_rgba` halves the 384-wide ticket to 192 px
+    /// across but keeps the ticket's full height, so a long sample kept hundreds of surplus
+    /// rows — rows its tile could never show, since `pixels_fit(Fit)` height-limits a tall
+    /// ticket to a sliver. Fitting the box (aspect preserved) cuts those to exactly the
+    /// resolution the tile samples, and everything downstream shrinks with it: the RGBA
+    /// buffer handed to Rune, the mip chain it builds from it, and its atlas page. A
+    /// thumbnail already inside the box is returned untouched.
+    fn fit_thumb_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
+        const MAX_W: u32 = 192;
+        const MAX_H: u32 = 236;
+        if w <= MAX_W && h <= MAX_H {
+            return (w, h, rgba);
+        }
+        let scale = (MAX_W as f32 / w as f32).min(MAX_H as f32 / h as f32);
+        let (nw, nh) = (
+            ((w as f32 * scale).round() as u32).clamp(1, MAX_W),
+            ((h as f32 * scale).round() as u32).clamp(1, MAX_H),
+        );
+        let (sw, sh) = (w as usize, h as usize);
+        let mut out = Vec::with_capacity(nw as usize * nh as usize * 4);
+        for dy in 0..nh as usize {
+            let y0 = dy * sh / nh as usize;
+            let y1 = (((dy + 1) * sh / nh as usize).max(y0 + 1)).min(sh);
+            for dx in 0..nw as usize {
+                let x0 = dx * sw / nw as usize;
+                let x1 = (((dx + 1) * sw / nw as usize).max(x0 + 1)).min(sw);
+                let mut sum = [0u32; 4];
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let i = (y * sw + x) * 4;
+                        for c in 0..4 {
+                            sum[c] += rgba[i + c] as u32;
+                        }
+                    }
+                }
+                let n = ((x1 - x0) * (y1 - y0)) as u32;
+                out.extend(sum.iter().map(|s| (s / n) as u8));
+            }
+        }
+        (nw, nh, out)
+    }
+
     /// Draw the next theme that has no small picture yet (all of them when `all`). True while
     /// some are still missing.
     pub fn make_theme_thumbs(&mut self, all: bool) -> bool {
@@ -2529,6 +2573,7 @@ impl App {
                 continue;
             };
             let (w, h, rgba) = render::thumb_rgba(&bitmap);
+            let (w, h, rgba) = Self::fit_thumb_rgba(w, h, rgba);
             let image = cache.rgba(w, h, rgba);
             if rune::is_headless() {
                 let _ = image.wait();

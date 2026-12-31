@@ -2160,6 +2160,58 @@ use crate::voice;
     }
 
     #[test]
+    fn theme_thumbnails_fit_the_gallery_tile_box_without_upscaling() {
+        // Inside the 192x236 box already: returned byte for byte.
+        let small = vec![200u8; 100 * 80 * 4];
+        let (w, h, px) = App::fit_thumb_rgba(100, 80, small.clone());
+        assert_eq!((w, h), (100, 80), "a small thumbnail changed size");
+        assert_eq!(px, small, "a small thumbnail changed pixels");
+
+        // A tall ticket (192x1000) shrinks by height, keeping its aspect: the width the
+        // tile can ever draw of it at 236 px tall is 45 px, and that is all it keeps.
+        let tall = vec![128u8; 192 * 1000 * 4];
+        let (w, h, px) = App::fit_thumb_rgba(192, 1000, tall);
+        assert_eq!((w, h), (45, 236), "a tall thumbnail did not fit the tile box");
+        assert_eq!(px.len(), 45 * 236 * 4, "the fitted buffer is not tightly sized");
+        assert!(px.iter().all(|&b| b == 128), "a uniform thumbnail did not stay uniform");
+
+        // The shrink averages each destination pixel's source block (no stride sampling):
+        // black left half, white right half, at exactly half size in both axes.
+        let mut halves = Vec::with_capacity(384 * 472 * 4);
+        for _y in 0..472 {
+            for x in 0..384 {
+                let v = if x < 192 { 0 } else { 255 };
+                halves.extend([v, v, v, 255]);
+            }
+        }
+        let (w, h, px) = App::fit_thumb_rgba(384, 472, halves);
+        assert_eq!((w, h), (192, 236));
+        assert_eq!(px[95 * 4], 0, "the last black destination column picked up white");
+        assert_eq!(px[96 * 4], 255, "the first white destination column picked up black");
+    }
+
+    #[test]
+    fn theme_thumbnails_stay_inside_their_memory_bound() {
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let mut app = App { images: Some(ImageCache::new(waker)), ..App::default() };
+        app.make_theme_thumbs(true);
+        assert!(!app.theme_thumbs.is_empty(), "no theme thumbnails were made");
+        let mut total = 0usize;
+        for (theme, image) in &app.theme_thumbs {
+            // Outside a headless Runtime the cache decodes on its worker: wait for it here
+            // (`make_theme_thumbs` only waits itself under `rune::is_headless()`).
+            let _ = image.wait();
+            let [w, h] = image.size().unwrap_or_else(|| panic!("{theme:?} thumbnail never decoded"));
+            assert!(w <= 192 && h <= 236, "{theme:?} thumbnail {w}x{h} is over the 192x236 tile box");
+            total += w as usize * h as usize * 4;
+        }
+        // Retained top-level RGBA for the whole gallery (before its mip chain and atlas
+        // copies, which scale with it) stays in single-digit megabytes: before the fit,
+        // tall samples alone kept 192-wide buffers hundreds of rows past the tile's need.
+        assert!(total < 12_000_000, "retained theme thumbnail RGBA is {total} bytes");
+    }
+
+    #[test]
     fn every_vendored_pictogram_gets_a_thumbnail() {
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         let mut app = App { images: Some(ImageCache::new(waker)), ..App::default() };
