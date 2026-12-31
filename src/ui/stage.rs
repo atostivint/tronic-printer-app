@@ -552,6 +552,12 @@ pub(crate) fn stage_fit(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> (
             Some(wc) => height_fit.min(wc.max(0.25)).clamp(0.25, 1.0),
             None => height_fit,
         }
+    } else if s.zoom_actual {
+        // Actual size (1:1): the paper renders one dot per point and the sheet's scroll
+        // window in `paper` takes the overflow, exactly as it already does while a part is
+        // being typed on. A turned ticket keeps the fit above instead: its length runs
+        // across the frame, so a 1:1 length would leave the turned layer's side.
+        1.0
     } else if has_paper && room.is_finite() && s.editing.is_none() {
         let height_fit = ((room - printer_min).max(160.0) / ticket_h.max(1.0)).clamp(0.45, 1.0);
         match width_cap {
@@ -590,13 +596,18 @@ pub(crate) fn fav_label(fav: bool) -> &'static str {
 }
 
 /// The measurement badge on the canvas header: a label is always its 30 × 14 mm tag; a pocket
-/// ticket gives its length in cm and how much it is scaled to fit the stage.
+/// ticket gives its length in cm and how much it is scaled to fit the stage, or reads 100%
+/// while actual size (`zoom_actual`) is on.
 pub(crate) fn measurement_badge(s: &App, fit: f32) -> String {
     if s.on_a_label_printer() {
         "30×14 mm · 100%".to_string()
     } else {
         let cm = s.composed.as_ref().map(|b| format!("{:.1} cm", render::length_cm(b))).unwrap_or_else(|_| "— cm".to_string());
-        format!("{cm} · fit {:.0}%", fit * 100.0)
+        if s.zoom_actual {
+            format!("{cm} · 100%")
+        } else {
+            format!("{cm} · fit {:.0}%", fit * 100.0)
+        }
     }
 }
 
@@ -609,6 +620,36 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
     let theme = s.theme;
     let fav = s.is_fav_theme(theme);
     let name = if s.mode == Mode::Text { s.theme.name() } else { s.mode.label() };
+    // The measurement badge is the zoom toggle on a pocket printer: clicking it switches
+    // between fitting the ticket to the stage and showing it at actual size. A label is
+    // always its real 30 × 14 mm tag, so there its badge stays a plain, quiet text.
+    let badge_text = measurement_badge(s, fit);
+    let badge = if s.on_a_label_printer() {
+        text(badge_text).font(type_::LABEL).color(dim()).truncate()
+    } else {
+        row()
+            .key("stage-zoom-toggle")
+            .role("button")
+            .label(badge_text.clone())
+            .help("Toggle actual size (100%) / fit to window")
+            .focusable(true)
+            .radius(8.0)
+            .px(8.0)
+            .py(2.0)
+            .center_y()
+            // Always a 1 pt border, coral while actual size is on and quiet otherwise, so
+            // toggling never changes the pill's height and the header does not jump.
+            .border(1.0, if s.zoom_actual { coral() } else { Color::WHITE.alpha(0.10) })
+            .hover(kit().c.hover)
+            .press(segmented_press_over(kit().c.hover, kit().c.pressed))
+            .on_press(|s: &mut App| s.toggle_zoom_actual())
+            .child(
+                text(badge_text)
+                    .font(type_::LABEL)
+                    .color(if s.zoom_actual { ink() } else { dim() })
+                    .truncate(),
+            )
+    };
     // The header row: name and measurement on the left, star and Reset on the right. It sits
     // inside the card column assembled below, which carries the padding, fill and border.
     let mut head = row()
@@ -616,7 +657,7 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
         .gap(8.0)
         .center_y()
         .child(text(name.to_string()).font(type_::TITLE).color(ink()).grow(1.0).min_w(0.0).truncate())
-        .child(text(measurement_badge(s, fit)).font(type_::LABEL).color(dim()).truncate());
+        .child(badge);
     // The favourite star only makes sense in Text mode: other modes print a ready-made ticket,
     // there is no theme to favourite there.
     if s.mode == Mode::Text {
@@ -1811,5 +1852,73 @@ mod tests {
         });
         let hit = element_with(&rt, "stage-fav-hit");
         assert!(hit.rect[2] >= HIT && hit.rect[3] >= HIT, "the star hit box shrank: {:?}", hit.rect);
+    }
+
+    #[test]
+    fn stage_zoom_toggle_clicks_between_fit_and_actual_size() {
+        let mut rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.text = rune::TextEdit::new("Write me");
+            s.refresh();
+        });
+        assert!(!rt.state.on_a_label_printer(), "the scene is a pocket printer");
+        assert!(!rt.state.zoom_actual, "actual size is off at startup");
+        assert!(has_key(&rt, "stage-zoom-toggle"), "the pocket header lost its zoom toggle");
+        let toggle = element_with(&rt, "stage-zoom-toggle");
+        assert_eq!(toggle.role, "button");
+        assert_eq!(toggle.help.as_deref(), Some("Toggle actual size (100%) / fit to window"));
+
+        let at = center_of(&rt, "stage-zoom-toggle");
+        click_at(&mut rt, at);
+        assert!(rt.state.zoom_actual, "clicking the badge did not turn actual size on");
+        let badge = measurement_badge(&rt.state, 0.5);
+        assert!(badge.ends_with("· 100%"), "the badge does not read actual size: {badge:?}");
+        assert!(has_text(&rt, &badge), "the header did not redraw to {badge:?} after the click");
+
+        let at = center_of(&rt, "stage-zoom-toggle");
+        click_at(&mut rt, at);
+        assert!(!rt.state.zoom_actual, "clicking again did not go back to fit");
+    }
+
+    #[test]
+    fn stage_fit_is_actual_size_when_zoom_actual_is_on_a_long_pocket_ticket() {
+        // A long pocket ticket (1200 dots) standing in a short drop zone with no paper on
+        // the preview image itself: only its size matters to `stage_fit`.
+        let mut app = App::default();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        app.images = Some(rune::ImageCache::new(waker));
+        app.preview = Some(app.images.as_ref().unwrap().rgba(1, 1, vec![0, 0, 0, 255]));
+        app.composed = Ok(protocol::Bitmap::blank_at(protocol::WIDTH_DOTS, 1200));
+        assert!(!app.on_a_label_printer() && !app.preview_turned(), "the fixture is an unturned pocket ticket");
+
+        let (fit_off, group_k, frame_h) = stage_fit(&app, Some(600.0), Some(700.0));
+        assert!(fit_off < 1.0, "a 1200 pt ticket in a 600 pt drop must fit down first: {fit_off}");
+
+        app.zoom_actual = true;
+        let (fit_on, group_k_on, frame_h_on) = stage_fit(&app, Some(600.0), Some(700.0));
+        assert_eq!(fit_on, 1.0, "actual size must render the pocket ticket 1:1");
+        assert_eq!((group_k_on, frame_h_on), (group_k, frame_h), "actual size must not move the group geometry");
+        let cm = render::length_cm(app.composed.as_ref().unwrap());
+        assert_eq!(measurement_badge(&app, fit_on), format!("{cm:.1} cm · 100%"));
+    }
+
+    #[test]
+    fn label_header_badge_is_plain_text_without_a_zoom_toggle() {
+        let rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.preferred_kind = Some(protocol::Kind::Label);
+            s.set_theme(render::Theme::LabelName);
+            s.text = rune::TextEdit::new("Label");
+            s.refresh();
+        });
+        assert!(rt.state.on_a_label_printer(), "the scene is a label printer");
+        assert!(!has_key(&rt, "stage-zoom-toggle"), "a label badge must not offer the zoom toggle");
+        assert!(has_text(&rt, "30×14 mm · 100%"), "the label header lost its millimetre badge");
+        let badge = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some("30×14 mm · 100%"))
+            .expect("the label badge text is missing");
+        assert_ne!(badge.role, "button", "the label badge became a button");
     }
 }
