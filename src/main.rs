@@ -232,9 +232,8 @@ fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     // is stamped separately: `on_input_change` handlers where an editor has one, and otherwise
     // `poll`'s `note_text_input_activity` comparison for `mcp_port` / `preset_name` / `code_text`.
     s.note_activity();
-    // The Tx-aware entry: only here can a chord see the physical key (AZERTY digits) and
-    // select the theme search text. A chord this claims never reaches the Konami feed below;
-    // plain keys still do, as typing them always has.
+    // The Tx-aware entry: only here can a chord see the physical key (AZERTY digits). A chord
+    // this claims never reaches the Konami feed below; plain keys still do, as always.
     if s.key_shortcut_tx(e, tx) {
         return true;
     }

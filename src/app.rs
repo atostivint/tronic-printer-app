@@ -1870,10 +1870,13 @@ impl App {
 
     /// One Escape press puts one layer away, in strict priority: the ticket box being written
     /// on, then the open popover, then a non-blank gallery search, then the drawer. True when
-    /// a layer closed. `key_shortcut` and the popover layer's own Escape handler in `ui/mod.rs`
-    /// (which runs before the window handler) both go through here, so the order holds
-    /// whatever has the focus — the field handlers (`print_key`, the search box) agree with
-    /// the first two layers on their own paths.
+    /// a layer closed. `key_shortcut`, the popover layer's own Escape handler in `ui/mod.rs`
+    /// (which runs before the window handler) and the search box's key handler in
+    /// `ui/library.rs` (which delegates its Escape straight here) all go through this, so the
+    /// order holds whatever has the focus. `print_key` keeps its own editing check ahead of
+    /// delegating — layer 1 again, by its own path. The search layer is trim-based, like the
+    /// gallery filter that trims the query: a whitespace-only query filters nothing, so it is
+    /// not a layer at all.
     pub fn escape_layer(&mut self) -> bool {
         if self.editing.is_some() {
             self.stop_editing();
@@ -1889,27 +1892,39 @@ impl App {
         true
     }
 
-    /// Ctrl/Cmd+K/F: the popover goes, the Text tab comes up through `switch_mode` (the same
-    /// recomposition a tab click does), and the drawer opens on the search box. Selecting
-    /// the search text itself needs the handler's `Tx` — see `key_shortcut_tx`.
+    /// Ctrl/Cmd+K/F: the popover goes, any ticket box being written on stops, the Text tab
+    /// comes up through `switch_mode` (the same recomposition a tab click does), and the
+    /// drawer opens with the search box focused and its whole query selected. The focus and
+    /// selection are set on the model, the way Rune's own focus tests do it: a `TextEdit`
+    /// with `focused = true` is a focus request the runtime honours at the next commit (and
+    /// syncs back to `false` when focus moves on or the field unmounts with the drawer), and
+    /// `anchor`/`focus` are the byte offsets of the selection it renders and edits against.
+    /// `Tx::select_all_text` cannot do this job: it drives Rune's read-only selectable-text
+    /// selection, from which editable inputs are excluded, so it selects nothing here.
     pub fn open_theme_search(&mut self) {
         self.close_popover();
+        self.stop_editing();
         if self.mode != Mode::Text {
             self.switch_mode(Mode::Text);
         }
         self.drawer_open = true;
+        let len = self.theme_search.text.len();
+        self.theme_search.anchor = 0;
+        self.theme_search.focus = len;
+        self.theme_search.focused = true;
         self.touch();
     }
 
     /// A key the app owns whatever has the focus: true when it was one (and has been dealt with).
     /// This is the text fields' path (`print_key`, which has no `Tx` to give): the physical
-    /// half of Ctrl+1..4 and the search select-all simply cannot happen here.
+    /// half of Ctrl+1..4 simply cannot happen here.
     pub fn key_shortcut(&mut self, e: &KeyEvent) -> bool {
         self.key_shortcut_inner(e, None)
     }
 
     /// `key_shortcut` with the handler's `Tx`: the window's own `on_key` (main.rs), the one
-    /// place that can see the physical key (AZERTY digits) and select the search text.
+    /// place that can see the physical key (AZERTY digits). The Tx stays for that alone now
+    /// that the theme-search focus/selection is model-side (`open_theme_search`).
     pub fn key_shortcut_tx(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         self.key_shortcut_inner(e, Some(tx))
     }
@@ -1932,9 +1947,6 @@ impl App {
         }
         if App::is_theme_search_shortcut(e) {
             self.open_theme_search();
-            if let Some(tx) = tx {
-                tx.select_all_text("theme-search");
-            }
             return true;
         }
         if let Some(mode) = App::mode_shortcut(e, physical) {

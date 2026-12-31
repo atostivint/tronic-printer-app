@@ -2497,6 +2497,20 @@ and another one"));
     }
 
     #[test]
+    fn escape_skips_a_whitespace_only_search() {
+        // The gallery filter trims the query, so a spaces-only search filters nothing and
+        // is not an Escape layer: the press goes straight to the drawer. One predicate
+        // (trim-based) in `escape_layer`, which every Escape path now goes through.
+        let mut app = App::default();
+        app.theme_search = TextEdit::new("   ");
+        app.drawer_open = true;
+        let esc = KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
+        assert!(app.key_shortcut(&esc), "Escape is the app's");
+        assert!(!app.drawer_open, "the whitespace search was skipped, the drawer closed");
+        assert_eq!(app.theme_search_text(), "   ", "the spaces stay (they filter nothing)");
+    }
+
+    #[test]
     fn ctrl_or_cmd_b_toggles_the_drawer_but_typing_b_does_not() {
         use rune::{Key, Mods};
         let chord = |c: char, mods: Mods| KeyEvent { key: Key::Command(c), mods };
@@ -2524,17 +2538,26 @@ and another one"));
         let cmd = Mods { cmd: true, ..Mods::default() };
         let ctrl = Mods { ctrl: true, ..Mods::default() };
 
-        // From another tab, popover up, drawer shut: Ctrl+K lands on the Text search.
-        // The select-all the Tx-aware path then asks Rune for is recorded inside Rune's Tx
-        // (its request field is crate-private there), so only the state is observable here.
+        // From another tab, popover up, drawer shut, a ticket box being written on:
+        // Ctrl+K lands on the Text search box, focused with its whole query selected on
+        // the model (the Runtime-level truth of that is in ui/library.rs's tests).
         let mut app = App::default();
         app.mode = Mode::Codes;
+        app.editing = Some("body");
         app.toggle_popover(Popover::Presets);
+        app.theme_search = TextEdit::new("receipt");
         app.drawer_open = false;
         assert!(app.key_shortcut_tx(&chord('k', cmd), &mut rune::Tx::default()));
         assert_eq!(app.active_popover, None, "the popover closes");
+        assert_eq!(app.editing, None, "the ticket box stops so typing goes to the search");
         assert_eq!(app.mode, Mode::Text, "the Text tab comes up");
         assert!(app.drawer_open, "the drawer opens on the search box");
+        assert!(app.theme_search.focused, "the search field takes focus");
+        assert_eq!(
+            (app.theme_search.anchor, app.theme_search.focus),
+            (0, app.theme_search.text.len()),
+            "the whole query is selected"
+        );
 
         // Ctrl+F does the same from the Image tab, Ctrl on Windows/Linux included.
         app.mode = Mode::Image;
@@ -2544,6 +2567,7 @@ and another one"));
         assert_eq!(app.active_popover, None, "the popover closes again");
         assert_eq!(app.mode, Mode::Text);
         assert!(app.drawer_open);
+        assert!(app.theme_search.focused, "the search field takes focus again");
 
         let plain = KeyEvent { key: Key::Text("k".into()), mods: Mods::default() };
         assert!(!App::is_theme_search_shortcut(&plain), "typing k is typing, not a chord");

@@ -357,14 +357,14 @@ fn family_slug(family: Family) -> &'static str {
 }
 
 /// Key handler of the Atelier search box, run before the editor (Rune `on_input_key`):
-/// Escape clears a non-empty query and is consumed; anything else is delegated to
-/// `print_key`, so Ctrl+P still prints and an Escape on an empty search still closes
-/// the drawer through `key_shortcut`. Typing and Backspace are the editor's own work
-/// on the `TextEdit`.
+/// Escape delegates straight to `App::escape_layer`, so the layered order (editing, then
+/// popover, then this search, then the drawer) holds even with this field focused —
+/// clearing the query here first would jump the queue ahead of a ticket box being written
+/// on that a click into this search left open. Anything else is delegated to `print_key`,
+/// so Ctrl+P still prints. Typing and Backspace are the editor's own work on the `TextEdit`.
 fn theme_search_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if matches!(e.key, Key::Escape) && !s.theme_search_text().is_empty() {
-        s.clear_theme_search();
-        return true;
+    if matches!(e.key, Key::Escape) {
+        return s.escape_layer();
     }
     print_key(s, e, tx)
 }
@@ -932,6 +932,81 @@ mod tests {
         rt.frame(1.0 / 60.0);
         settle(&mut rt);
         assert!(!rt.state.drawer_open, "Escape on an empty search did not delegate to print_key");
+    }
+
+    #[test]
+    fn ctrl_k_focuses_the_search_selects_its_query_and_typing_replaces_it() {
+        // No PaletteGuard: nothing here reads a colour, and pinning the global palette
+        // would race the palette-reading tests that run beside this one.
+        let mut rt = scene(|s| {
+            s.mode = Mode::Codes;
+            s.active_popover = Some(crate::app::Popover::Presets);
+            s.theme_search = rune::TextEdit::new("receipt");
+            s.drawer_open = false;
+        });
+        // This harness's view is the library alone, so wire the window's real key handler
+        // (main.rs) the way the app does: Ctrl+K reaches `key_shortcut` through it.
+        rt.on_key = Some(crate::on_key);
+        settle(&mut rt);
+        rt.key(rune::KeyEvent { key: rune::Key::Command('k'), mods: rune::Mods { cmd: true, ..rune::Mods::default() } });
+        settle(&mut rt);
+        assert_eq!(rt.state.active_popover, None, "Ctrl+K closed the popover");
+        assert_eq!(rt.state.mode, Mode::Text, "Ctrl+K came up on the Text tab");
+        assert!(rt.state.drawer_open, "Ctrl+K opened the drawer");
+        assert!(rt.state.theme_search.focused, "the search field took focus");
+        assert_eq!(
+            (rt.state.theme_search.anchor, rt.state.theme_search.focus),
+            (0, "receipt".len()),
+            "the whole query is selected"
+        );
+        // The kit field's outer element carries the "theme-search" key; the runtime focus
+        // sits on the text input inside it, so match the focused element by path.
+        let focused_paths: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.focused)
+            .map(|e| e.path)
+            .collect();
+        assert!(
+            focused_paths.iter().any(|p| p.contains("theme-search")),
+            "the runtime focused the search field, not just the model flag: {focused_paths:?}"
+        );
+        // Typing next replaces the selection instead of appending to the old query.
+        rt.key(rune::KeyEvent { key: rune::Key::Text("x".to_string()), mods: rune::Mods::default() });
+        settle(&mut rt);
+        assert_eq!(rt.state.theme_search_text(), "x", "typing replaced the selected query");
+    }
+
+    #[test]
+    fn escape_with_the_search_focused_stops_editing_before_clearing_the_search() {
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.editing = Some("body");
+            s.theme_search = rune::TextEdit::new("receipt");
+        });
+        settle(&mut rt);
+        // The layered-Escape trap: a ticket box is open, then the user clicks into the
+        // drawer search. Escape must stop editing first, not clear the search.
+        click_key(&mut rt, "theme-search");
+        settle(&mut rt);
+        assert!(rt.state.theme_search.focused, "the click focused the search field");
+        assert_eq!(rt.state.editing, Some("body"), "the ticket box is still open");
+
+        let escape = || rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
+        rt.key(escape());
+        settle(&mut rt);
+        assert_eq!(rt.state.editing, None, "first Escape stopped editing");
+        assert_eq!(rt.state.theme_search_text(), "receipt", "the search survives the first Escape");
+        assert!(rt.state.drawer_open, "the drawer survives the first Escape");
+
+        rt.key(escape());
+        settle(&mut rt);
+        assert_eq!(rt.state.theme_search_text(), "", "second Escape cleared the search");
+        assert!(rt.state.drawer_open, "the drawer survives the second Escape");
+
+        rt.key(escape());
+        settle(&mut rt);
+        assert!(!rt.state.drawer_open, "third Escape closed the drawer");
     }
 
     #[test]
