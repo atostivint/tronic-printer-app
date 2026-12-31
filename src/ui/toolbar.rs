@@ -546,11 +546,32 @@ fn toolbar_popover_close() -> El {
         .child(icon(&glyphs::CLOSE, 14.0).color(dim()).a11y_hidden())
 }
 
+/// The tallest a toolbar popover's scrolling body may grow before its own viewport scrolls:
+/// one cap for the Fonts grid, the Pictograms block and the Print options body, so no picker
+/// body outgrows the others (the Presets list caps lower, at `PRESET_LIST_MAX_H`).
+const POPOVER_BODY_MAX_H: f32 = 300.0;
+
+/// The tallest a whole toolbar popover panel may grow: shell padding (32 pt) + the head row
+/// (32 pt) + the gap under it, plus the tallest body above — rounded up. Rune's anchored
+/// placement already clamps the panel inside the window; this cap is what stops a long body
+/// from making the panel taller than a short window's room in the first place.
+const POPOVER_PANEL_MAX_H: f32 = 440.0;
+
+/// The tallest the Presets list grows before it scrolls: the name row and any inline error
+/// stay put above it, the saved rows scroll underneath.
+const PRESET_LIST_MAX_H: f32 = 180.0;
+
 /// The shared shell of every compact picker popover: the anchored panel alone, with a title and
 /// a close cross. The panel hangs below its own trigger (`anchor_key`), aligned to the trigger's
 /// start edge — or to its end edge for the right-hand Print options pill. There is deliberately
 /// no scrim here: the caller mounts the panel inside the one shared `popover_backdrop` (see
 /// `active_popover_layer` in mod.rs), so every popover gets exactly one click-outside backdrop.
+///
+/// Close-on-pick rule, the same for every compact picker popover: **picking never closes the
+/// popover.** A second pick inside one open popover is a normal gesture here — re-clicking the
+/// chosen frame clears it, pictograms pin one by one, presets apply and delete in a session,
+/// print options adjust repeatedly — so closing on pick would force a reopen per item. A
+/// popover closes only through its cross, the backdrop, Escape, or its own trigger.
 fn toolbar_popover_shell(width: f32, title: &str, anchor_key: &str, align: rune::Align, body: El) -> El {
     let head = row()
         .w_full()
@@ -564,6 +585,7 @@ fn toolbar_popover_shell(width: f32, title: &str, anchor_key: &str, align: rune:
         .label(title.to_string())
         .anchored(anchor_key, rune::Side::Bottom, align, 8.0)
         .w(width)
+        .max_h(POPOVER_PANEL_MAX_H)
         .padding(16.0)
         .gap(10.0)
         .radius(12.0)
@@ -620,7 +642,7 @@ fn fonts_popover_body(s: &App) -> El {
             line = line.child(chip.on_press(move |s: &mut App| {
                 s.text_opts.font = choice;
                 s.touch();
-                s.close_popover();
+                // No close_popover: picking never closes a toolbar popover (see the shell).
             }));
         }
         if pair.len() == 1 {
@@ -631,7 +653,7 @@ fn fonts_popover_body(s: &App) -> El {
     let scroll = col()
         .key("toolbar-font-scroll")
         .w_full()
-        .h(300.0)
+        .max_h(POPOVER_BODY_MAX_H)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(grid)
         .scroll_bar(kit());
@@ -737,19 +759,19 @@ fn pictograms_popover_body(s: &App) -> El {
         tiles = tiles.child(chip);
     }
     // The placed chips and Clear are pinned above the grid's own scroll viewport inside one
-    // fixed 150 pt block: the grid viewport shrinks by exactly what they take (30 pt for the
+    // 150 pt-capped block: the grid viewport shrinks by exactly what they take (30 pt for the
     // placed strip, 32 pt for Clear, 8 pt gaps), so pinning a pictogram never grows the
-    // popover. The block keeps the `toolbar-icons-scroll` key and its 150 pt height.
+    // popover. The block keeps the `toolbar-icons-scroll` key and its 150 pt cap.
     let placed_h = if s.placements.is_empty() { 0.0 } else { 30.0 };
     let gaps_h = if placed_h > 0.0 { 16.0 } else { 8.0 };
     let grid = col()
         .key("toolbar-icons-grid-scroll")
         .w_full()
-        .h(150.0 - placed_h - 32.0 - gaps_h)
+        .max_h(150.0 - placed_h - 32.0 - gaps_h)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(tiles)
         .scroll_bar(kit());
-    let mut block = col().key("toolbar-icons-scroll").w_full().h(150.0).gap(8.0);
+    let mut block = col().key("toolbar-icons-scroll").w_full().max_h(150.0).gap(8.0);
     if !s.placements.is_empty() {
         // The pictograms on the ticket, one compact cream paper chip each, rebuilt every frame
         // so the index captured by each cross always matches the placement it removes, even
@@ -818,6 +840,19 @@ fn presets_popover_body(s: &App) -> El {
         .key("toolbar-preset-save");
     let name_row = row().w_full().gap(8.0).center_y().child(input).child(save);
     let mut body = col().w_full().gap(8.0).child(name_row);
+    // A failed save (or apply/delete of an unknown name) reports in `s.error`, but the stage
+    // banner that shows it sits behind this popover's scrim. Repeat the message inline,
+    // above the list where the eye already is, until the next successful save/apply/delete
+    // clears `s.error` and with it this line. `s.error` itself is left set for the banner.
+    if let Some(error) = &s.error {
+        body = body.child(
+            text(error.clone())
+                .key("toolbar-presets-error")
+                .font(type_::LABEL)
+                .color(style::red())
+                .wrap(),
+        );
+    }
     if s.presets().is_empty() {
         return body.child(text("Save a ticket to pin it here.".to_string()).font(type_::LABEL).color(dim()).wrap());
     }
@@ -871,7 +906,7 @@ fn presets_popover_body(s: &App) -> El {
         col()
             .key("toolbar-preset-scroll")
             .w_full()
-            .max_h(180.0)
+            .max_h(PRESET_LIST_MAX_H)
             .scroll(ScrollSpec { stick_bottom: false })
             .child(list)
             .scroll_bar(kit()),
@@ -1100,7 +1135,16 @@ fn print_opts_popover_body(s: &App) -> El {
         .child(text(format!("Model: {model}")).key("toolbar-hw-model").font(type_::LABEL).color(dim()).wrap())
         .child(text(format!("Firmware: {firmware}")).key("toolbar-hw-firmware").font(type_::LABEL).color(dim()).wrap())
         .child(text(format!("Battery: {battery}")).key("toolbar-hw-battery").font(type_::LABEL).color(dim()).wrap());
-    body.child(row().w_full().h(1.0).fill(Color::WHITE.alpha(0.08))).child(hardware)
+    let body = body.child(row().w_full().h(1.0).fill(Color::WHITE.alpha(0.08))).child(hardware);
+    // The same bounded, internally scrolling body shape as the other pickers: short today,
+    // capped at the shared body max so a future row cannot push the panel off a short window.
+    col()
+        .key("toolbar-print-scroll")
+        .w_full()
+        .max_h(POPOVER_BODY_MAX_H)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(body)
+        .scroll_bar(kit())
 }
 
 /// The compact picker popover for the active Atelier popover, or None when no toolbar popover
@@ -1149,12 +1193,16 @@ mod tests {
     }
 
     fn scene(setup: impl FnOnce(&mut App)) -> rune::Runtime<App> {
+        scene_at(1280.0, 940.0, setup)
+    }
+
+    fn scene_at(width: f32, height: f32, setup: impl FnOnce(&mut App)) -> rune::Runtime<App> {
         let mut app = App::default();
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         app.images = Some(rune::ImageCache::new(waker));
         app.drawer_open = false;
         setup(&mut app);
-        let mut rt = rune::Runtime::new(app, toolbar_view, (1280.0, 940.0), rune::Env::new(false, 1.0));
+        let mut rt = rune::Runtime::new(app, toolbar_view, (width, height), rune::Env::new(false, 1.0));
         for _ in 0..4 {
             rt.invalidate();
             rt.frame(1.0 / 60.0);
@@ -1316,7 +1364,7 @@ mod tests {
         assert!(rt.contains("toolbar-font-option-mono", at.0, at.1), "the Mono option is not pickable");
         click_at(&mut rt, at);
         assert_eq!(rt.state.text_opts.font, FontChoice::Mono, "clicking a font did not select it");
-        assert_eq!(rt.state.active_popover, None, "choosing a font closes the compact popover");
+        assert_eq!(rt.state.active_popover, Some(Popover::Fonts), "choosing a font keeps the popover open (stay-open-on-pick rule)");
     }
 
     #[test]
@@ -1778,6 +1826,140 @@ mod tests {
         let _ = std::fs::remove_file(&file);
     }
 
+    #[test]
+    fn toolbar_popovers_stay_inside_the_window_at_two_sizes() {
+        // A dozen saved presets, so the Presets list really overflows its cap and scrolls.
+        let seed = |s: &mut App| {
+            let n = PRESET_UI_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let file = std::env::temp_dir().join(format!("tronic-toolbar-preset-h-{}-{}.txt", std::process::id(), n));
+            s.preset_file = Some(file);
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+            s.text = rune::TextEdit::new("hello");
+            for i in 0..12 {
+                s.save_preset(&format!("p{i}"));
+            }
+        };
+        for (w, h) in [(1280.0, 940.0), (960.0, 720.0)] {
+            let mut rt = scene_at(w, h, seed);
+            let inside = |rt: &rune::Runtime<App>, what: &str| {
+                let p = rect_of(rt, "toolbar-popover");
+                assert!(p[3] > 0.0 && p[3] <= POPOVER_PANEL_MAX_H + 0.5, "{w}x{h} {what}: panel {p:?} taller than the panel cap");
+                assert!(
+                    p[0] >= -0.5 && p[1] >= -0.5 && p[0] + p[2] <= w + 0.5 && p[1] + p[3] <= h + 0.5,
+                    "{w}x{h} {what}: panel {p:?} leaves the window"
+                );
+            };
+
+            click_key(&mut rt, "toolbar-font-trigger");
+            inside(&rt, "Fonts");
+            let fonts = rect_of(&rt, "toolbar-font-scroll");
+            assert!(fonts[3] > 0.0 && fonts[3] <= POPOVER_BODY_MAX_H + 0.5, "{w}x{h} Fonts body {} pt over the body cap", fonts[3]);
+            click_key(&mut rt, "toolbar-popover-close");
+            assert_eq!(rt.state.active_popover, None, "the close cross did not close Fonts");
+
+            click_key(&mut rt, "toolbar-pictograms-trigger");
+            inside(&rt, "Pictograms");
+            let icons = rect_of(&rt, "toolbar-icons-scroll");
+            assert!((icons[3] - 150.0).abs() <= 1.0, "{w}x{h} Pictograms block {} pt, expected its 150 pt cap", icons[3]);
+            click_key(&mut rt, "toolbar-popover-close");
+
+            click_key(&mut rt, "toolbar-presets-trigger");
+            inside(&rt, "Presets");
+            let list = rect_of(&rt, "toolbar-preset-scroll");
+            assert!(list[3] > 0.0 && list[3] <= PRESET_LIST_MAX_H + 0.5, "{w}x{h} Presets list {} pt over its cap", list[3]);
+            click_key(&mut rt, "toolbar-popover-close");
+
+            click_key(&mut rt, "toolbar-print-options-trigger");
+            inside(&rt, "Print options");
+            let print = rect_of(&rt, "toolbar-print-scroll");
+            assert!(print[3] > 0.0 && print[3] <= POPOVER_BODY_MAX_H + 0.5, "{w}x{h} Print options body {} pt over the body cap", print[3]);
+            click_key(&mut rt, "toolbar-popover-close");
+            assert_eq!(rt.state.active_popover, None, "the close cross did not close Print options");
+
+            if let Some(file) = &rt.state.preset_file {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    #[test]
+    fn picking_keeps_every_toolbar_popover_open() {
+        // The stay-open-on-pick rule (see `toolbar_popover_shell`): Fonts used to be the one
+        // popover that closed on pick; pictograms, frames, presets and print options already
+        // stayed open for their multi-pick flows, and Fonts now matches them.
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+        });
+        click_key(&mut rt, "toolbar-font-trigger");
+        click_key(&mut rt, "toolbar-font-option-mono");
+        assert_eq!(rt.state.text_opts.font, FontChoice::Mono, "the font pick did not land");
+        assert_eq!(rt.state.active_popover, Some(Popover::Fonts), "a font pick closed the popover");
+        click_key(&mut rt, "toolbar-popover-close");
+        assert_eq!(rt.state.active_popover, None, "the cross still closes Fonts");
+
+        let n = PRESET_UI_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!("tronic-toolbar-preset-d-{}-{}.txt", std::process::id(), n));
+        let mut rt = scene(|s| {
+            s.preset_file = Some(file.clone());
+            s.presets.clear();
+            s.mode = Mode::Text;
+            s.preset_name = rune::TextEdit::new("pin");
+            s.text = rune::TextEdit::new("hello");
+        });
+        click_key(&mut rt, "toolbar-presets-trigger");
+        click_key(&mut rt, "toolbar-preset-save");
+        assert_eq!(rt.state.presets().len(), 1, "Save did not store the preset");
+        rt.state.text = rune::TextEdit::new("changed");
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        click_key(&mut rt, "toolbar-preset-pin");
+        assert_eq!(rt.state.text.display().0, "hello", "applying the preset did not restore the body");
+        assert_eq!(rt.state.active_popover, Some(Popover::Presets), "applying a preset closed the popover");
+        click_key(&mut rt, "toolbar-popover-close");
+        assert_eq!(rt.state.active_popover, None, "the cross still closes Presets");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_failed_preset_save_shows_its_error_inside_the_popover() {
+        let n = PRESET_UI_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!("tronic-toolbar-preset-e-{}-{}.txt", std::process::id(), n));
+        let mut rt = scene(|s| {
+            s.preset_file = Some(file.clone());
+            s.presets.clear();
+            s.mode = Mode::Text;
+            s.preset_name = rune::TextEdit::new("");
+        });
+        click_key(&mut rt, "toolbar-presets-trigger");
+        assert!(!has_key(&rt, "toolbar-presets-error"), "an error line showed before any failed save");
+
+        click_key(&mut rt, "toolbar-preset-save");
+        assert!(rt.state.presets().is_empty(), "an unnamed save stored something");
+        assert_eq!(rt.state.error.as_deref(), Some("Give the preset a name first."), "the refusal is still reported on the app");
+        assert!(has_key(&rt, "toolbar-presets-error"), "the popover shows no inline error");
+        assert!(has_text(&rt, "Give the preset a name first."), "the inline error text is missing");
+        let err = rect_of(&rt, "toolbar-presets-error");
+        let panel = rect_of(&rt, "toolbar-popover");
+        assert!(
+            err[0] >= panel[0] && err[1] >= panel[1] && err[0] + err[2] <= panel[0] + panel[2] + 0.5 && err[1] + err[3] <= panel[1] + panel[3] + 0.5,
+            "inline error {err:?} leaves the popover {panel:?}"
+        );
+
+        // A good save clears both the inline line and the app error together.
+        rt.state.preset_name = rune::TextEdit::new("pin");
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        click_key(&mut rt, "toolbar-preset-save");
+        assert_eq!(rt.state.presets().len(), 1, "the named save did not store the preset");
+        assert!(rt.state.error.is_none(), "a successful save left the old error");
+        assert!(!has_key(&rt, "toolbar-presets-error"), "the inline error stayed after a good save");
+        let _ = std::fs::remove_file(&file);
+    }
+
     fn center_of_role_label(rt: &rune::Runtime<App>, role: &str, label: &str) -> (f32, f32) {
         let e = rt
             .elements()
@@ -1993,7 +2175,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         settle(&mut rt);
         assert_eq!(rt.state.text_opts.font, FontChoice::Mono, "pressing Mono did not select it");
-        assert_eq!(rt.state.active_popover, None, "choosing a font should close the popover");
+        assert_eq!(rt.state.active_popover, Some(Popover::Fonts), "choosing a font keeps the popover open (stay-open-on-pick rule)");
         // Frames popover: an unselected frame pill.
         let mut rt = scene(|s| {
             s.mode = Mode::Text;
