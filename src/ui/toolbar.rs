@@ -11,14 +11,86 @@ use crate::style::{self, coral, dim, ink, panel, pink};
 use super::{kit, caption, hit_area, choice_fit, strip_item, strip_switch, print_key, segmented_press_over};
 
 // One "Aa" raster per face. The bytes are cached here so rebuilding the view does not rasterize
-// fifteen samples each frame; ImageCache::rgba deduplicates the handle by content, so asking for
-// it again is cheap and the same picture is reused.
+// fifteen samples each frame.
 thread_local! {
     static FONT_SAMPLES: std::cell::RefCell<std::collections::HashMap<FontChoice, (u32, u32, std::sync::Arc<[u8]>)>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The decoded handle built from each face's bytes, for a single `ImageCache` generation.
+    ///
+    /// `ImageCache::rgba` hashes the whole RGBA slice with blake3 before it even looks its
+    /// entries up, and the Fonts picker asks for up to fifteen previews on every view rebuild
+    /// (hover, animation), so the handle itself is cached here and reused without calling
+    /// `rgba` again. The cache exposes no identity of its own (it is not `Arc`d), so the
+    /// generation is keyed by its address, and when the observed address changes the map is
+    /// cleared: that drops the previous cache's handles instead of letting strong `Image`s
+    /// accumulate for the life of the thread across headless runtimes and tests, each of which
+    /// builds and drops its own cache. Bounded at one handle per face for the live cache.
+    ///
+    /// Clearing on an address change is also what makes the key sound under allocator reuse:
+    /// if a dead cache's address is recycled by a new one and the stale generation is mistaken
+    /// for the new cache, the bytes above are a pure function of the face (pinned by
+    /// `a_font_sample_is_deterministic_for_the_same_face`), so the leftover handle carries the
+    /// identical picture — its decoded pixels live in the handle's own `Arc`, a dropped cache
+    /// finishes its queued decodes, and in headless runs the handle was already waited on when
+    /// it was created. It can only ever serve the same face's picture, never a wrong one.
+    static FONT_PREVIEW_IMAGES: std::cell::RefCell<Option<(usize, std::collections::HashMap<FontChoice, rune::Image>)>> = std::cell::RefCell::new(None);
+}
+
+/// Test instrumentation: how many times a preview really went through `ImageCache::rgba`
+/// (the full rehash this cache exists to skip). Zero-cost outside tests.
+#[cfg(test)]
+thread_local! {
+    static FONT_PREVIEW_MISSES: std::cell::Cell<u32> = std::cell::Cell::new(0);
+}
+
+#[cfg(test)]
+fn note_font_preview_miss() {
+    FONT_PREVIEW_MISSES.with(|misses| misses.set(misses.get() + 1));
+}
+
+#[cfg(not(test))]
+fn note_font_preview_miss() {}
+
+/// Test-only: forget every cached handle and zero the miss counter, so a test measures its
+/// own calls on this thread regardless of which tests ran here before it.
+#[cfg(test)]
+fn reset_font_preview_cache_for_test() {
+    FONT_PREVIEW_IMAGES.with(|images| *images.borrow_mut() = None);
+    FONT_PREVIEW_MISSES.with(|misses| misses.set(0));
+}
+
+#[cfg(test)]
+fn font_preview_misses() -> u32 {
+    FONT_PREVIEW_MISSES.with(|misses| misses.get())
+}
+
+/// Test-only: the live generation's cache address and how many handles it retains, so a test
+/// can see a generation switch drop the previous cache's entries.
+#[cfg(test)]
+fn font_preview_cache_state() -> (Option<usize>, usize) {
+    FONT_PREVIEW_IMAGES.with(|images| match &*images.borrow() {
+        Some((generation, map)) => (Some(*generation), map.len()),
+        None => (None, 0),
+    })
 }
 
 pub(crate) fn font_preview(s: &App, choice: FontChoice) -> Option<rune::Image> {
     let cache = s.images.as_ref()?;
+    let generation = cache as *const rune::ImageCache as usize;
+    let hit = FONT_PREVIEW_IMAGES.with(|images| {
+        let mut images = images.borrow_mut();
+        match images.as_mut() {
+            Some((seen, map)) if *seen == generation => map.get(&choice).cloned(),
+            _ => {
+                *images = Some((generation, std::collections::HashMap::new()));
+                None
+            }
+        }
+    });
+    if let Some(image) = hit {
+        // Already built through this cache (and waited on, in headless runs, when it was
+        // created): hand back the same handle without hashing the bytes again.
+        return Some(image);
+    }
     let (w, h, bytes) = FONT_SAMPLES.with(|samples| {
         let mut samples = samples.borrow_mut();
         if let Some(seen) = samples.get(&choice) { return Some(seen.clone()); }
@@ -28,8 +100,18 @@ pub(crate) fn font_preview(s: &App, choice: FontChoice) -> Option<rune::Image> {
         samples.insert(choice, seen.clone());
         Some(seen)
     })?;
+    note_font_preview_miss();
     let image = cache.rgba(w, h, bytes);
     if rune::is_headless() { let _ = image.wait(); }
+    FONT_PREVIEW_IMAGES.with(|images| {
+        let mut images = images.borrow_mut();
+        match images.as_mut() {
+            Some((seen, map)) if *seen == generation => {
+                map.insert(choice, image.clone());
+            }
+            _ => *images = Some((generation, std::collections::HashMap::from([(choice, image.clone())]))),
+        }
+    });
     Some(image)
 }
 
@@ -1411,6 +1493,85 @@ mod tests {
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("no element keyed {key}"))
+    }
+
+    /// A bare `App` carrying its own image cache, for calling `font_preview` directly.
+    fn font_preview_app() -> App {
+        let mut app = App::default();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        app.images = Some(rune::ImageCache::new(waker));
+        app
+    }
+
+    /// The generation key `font_preview` derives from an app's cache: its address.
+    fn font_preview_generation_of(app: &App) -> usize {
+        app.images.as_ref().unwrap() as *const rune::ImageCache as usize
+    }
+
+    #[test]
+    fn font_preview_reuses_the_cached_handle_without_rehashing() {
+        reset_font_preview_cache_for_test();
+        let app = font_preview_app();
+        let first = font_preview(&app, FontChoice::Sans).expect("Sans previews");
+        assert_eq!(font_preview_misses(), 1, "the first ask must build the handle through rgba once");
+        // Repeat asks (the hover/animation rebuilds) hand back the very same handle: the
+        // pixels object is the one inside the handle's shared state, so pointer equality
+        // proves no new handle was built, and the miss counter proves no rehash happened.
+        for _ in 0..4 {
+            let again = font_preview(&app, FontChoice::Sans).expect("Sans previews");
+            assert!(std::ptr::eq(first.pixels(), again.pixels()), "a repeat ask built a new handle instead of reusing the cached one");
+            assert_eq!(again.id(), first.id(), "a repeat ask changed the picture");
+        }
+        assert_eq!(font_preview_misses(), 1, "repeat asks rehashed the bytes through ImageCache::rgba");
+
+        // A second face misses exactly once, then is cached too.
+        let mono = font_preview(&app, FontChoice::Mono).expect("Mono previews");
+        assert_eq!(font_preview_misses(), 2, "a second face must build through rgba exactly once");
+        assert!(!std::ptr::eq(first.pixels(), mono.pixels()), "two faces share one handle");
+        let _ = font_preview(&app, FontChoice::Sans).expect("Sans previews");
+        let _ = font_preview(&app, FontChoice::Mono).expect("Mono previews");
+        assert_eq!(font_preview_misses(), 2, "asking again for either face missed");
+
+        let (generation, retained) = font_preview_cache_state();
+        assert_eq!(generation, Some(font_preview_generation_of(&app)), "the live generation is not this app's cache");
+        assert_eq!(retained, 2, "the live generation must retain one handle per asked face");
+    }
+
+    #[test]
+    fn font_preview_drops_the_previous_cache_generation() {
+        reset_font_preview_cache_for_test();
+        // Both apps (and caches) stay alive for the whole test: two live allocations cannot
+        // share an address, so the generation switch below is deterministic and never relies
+        // on allocator reuse.
+        let first_app = font_preview_app();
+        let first = font_preview(&first_app, FontChoice::Sans).expect("Sans previews in the first cache");
+        let _ = font_preview(&first_app, FontChoice::Serif).expect("Serif previews in the first cache");
+        assert_eq!(font_preview_misses(), 2, "the first cache must build each asked face once");
+        let (generation, retained) = font_preview_cache_state();
+        assert_eq!(generation, Some(font_preview_generation_of(&first_app)));
+        assert_eq!(retained, 2, "the first generation must retain both asked faces");
+
+        let second_app = font_preview_app();
+        assert_ne!(font_preview_generation_of(&second_app), font_preview_generation_of(&first_app),
+            "two live caches share an address: the generation switch would be a coin flip");
+        let second = font_preview(&second_app, FontChoice::Sans).expect("Sans previews in the second cache");
+        assert_eq!(font_preview_misses(), 3, "a new cache generation must build through rgba again, not reuse the dead cache's handle");
+        assert!(!std::ptr::eq(first.pixels(), second.pixels()), "the second cache was handed the first cache's handle");
+        let (generation, retained) = font_preview_cache_state();
+        assert_eq!(generation, Some(font_preview_generation_of(&second_app)), "the live generation did not switch to the new cache");
+        assert_eq!(retained, 1, "the previous generation's handles were not dropped on the switch");
+
+        // And the new generation serves repeats itself, still without a rehash.
+        let again = font_preview(&second_app, FontChoice::Sans).expect("Sans previews in the second cache");
+        assert!(std::ptr::eq(second.pixels(), again.pixels()), "the new generation built a fresh handle on a repeat ask");
+        assert_eq!(font_preview_misses(), 3, "a repeat ask in the new generation missed");
+    }
+
+    #[test]
+    fn font_preview_is_none_without_an_image_cache() {
+        let app = App::default();
+        assert!(app.images.is_none(), "the fixture lost its cache-less shape");
+        assert!(font_preview(&app, FontChoice::Sans).is_none(), "no cache must keep the text fallback");
     }
 
     /// The top-left a Start-aligned, below-side popover must land at for `trigger`, mirroring
