@@ -1356,6 +1356,7 @@ mod tests {
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         app.images = Some(rune::ImageCache::new(waker));
         app.drawer_open = false;
+        app.collapsed_families.clear(); // clean UI state, independent of the restored settings
         setup(&mut app);
         let mut rt = rune::Runtime::new(app, toolbar_view, (width, height), rune::Env::new(false, 1.0));
         for _ in 0..4 {
@@ -2439,6 +2440,9 @@ mod tests {
         let mut rt = scene(|s| {
             s.mode = Mode::Text;
             s.drawer_open = false;
+            // The toggle clicks below go through the persisting toggle_drawer; review mode
+            // keeps them in-memory so the real settings.txt stays untouched.
+            s.review_mode = true;
         });
         assert!(has_text(&rt, "Themes"));
         click_key(&mut rt, "toolbar-library-toggle");
@@ -2460,6 +2464,8 @@ mod tests {
         let mut rt = scene(|s| {
             s.mode = Mode::Text;
             s.theme = Theme::Plain;
+            // The library-pill press below fires the persisting toggle_drawer; keep it in-memory.
+            s.review_mode = true;
         });
         // No raw Unicode triangle survives as visible text anywhere in the toolbar tree.
         for e in rt.elements() {

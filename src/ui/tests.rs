@@ -632,6 +632,9 @@ use std::collections::BTreeMap;
 /// answers from the previous frame, so force a few full commits before measuring.
 fn measured_scene(width: f32, setup: impl FnOnce(&mut App)) -> (BTreeMap<String, [f32; 4]>, Vec<[f32; 4]>) {
     let mut app = App::default();
+    // Clean UI state, independent of the restored settings (the setup may reopen the drawer).
+    app.drawer_open = false;
+    app.collapsed_families.clear();
     // Headless frames never wake a shell; a no-op waker lets `refresh` make a preview.
     let waker: rune::Waker = std::sync::Arc::new(|| {});
     app.images = Some(rune::ImageCache::new(waker));
@@ -848,6 +851,10 @@ fn the_printer_case_only_shows_once_a_printer_is_connected() {
 /// be picked with `element_at` — the geometry a real press uses.
 fn picked_scene(setup: fn(&mut App)) -> rune::Runtime<App> {
     let mut app = App::default();
+    // Headless scenes start from a clean UI state, independent of the real settings.txt
+    // (App::default restores the saved drawer/folded families; a scene sets its own).
+    app.drawer_open = false;
+    app.collapsed_families.clear();
     let waker: rune::Waker = std::sync::Arc::new(|| {});
     app.images = Some(rune::ImageCache::new(waker));
     setup(&mut app);
@@ -1832,6 +1839,9 @@ fn settle(rt: &mut rune::Runtime<App>) {
 #[test]
 fn clicking_the_library_toggle_opens_and_hides_the_library() {
     let mut rt = picked_scene(scene_text);
+    // The toggle and the collapse key go through the persisting drawer methods; review
+    // mode keeps these clicks in-memory so the real settings.txt stays untouched.
+    rt.state.review_mode = true;
     // Shut: no library stands at all; the toolbar carries the toggle that opens it.
     assert!(!rt.state.drawer_open, "the text scene starts with the library shut");
     assert!(!has_key(&rt, "atelier-library"), "the library is laid out while shut");
@@ -2196,8 +2206,29 @@ fn the_frame_pills_stay_inside_the_frames_popover() {
     }
 }
 
+/// Puts the captured settings back on drop — even when an assertion panics — so the
+/// clean-defaults write below can never leave the user's real file behind.
+struct RestoreSettingsOnDrop {
+    original: crate::settings::Settings,
+}
+
+impl Drop for RestoreSettingsOnDrop {
+    fn drop(&mut self) {
+        if let Some(path) = crate::settings::path() {
+            crate::settings::save_to(&path, &self.original);
+        }
+    }
+}
+
 #[test]
 fn atelier_hooks_start_closed_and_empty() {
+    // App::default restores the saved folded families, so "at startup" needs a clean
+    // settings file to mean the same on every machine; the guard puts the original back.
+    let _lock = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = RestoreSettingsOnDrop { original: crate::settings::load() };
+    if let Some(path) = crate::settings::path() {
+        crate::settings::save_to(&path, &crate::settings::Settings::default());
+    }
     let app = App::default();
     assert_eq!(app.active_popover, None, "no popover is open at startup");
     assert!(app.theme_search_text().is_empty(), "the theme search starts empty");
@@ -2238,6 +2269,10 @@ fn close_popover_clears_any_popover_and_touches() {
 #[test]
 fn toggle_family_collapse_folds_unfolds_and_touches() {
     let mut app = App::default();
+    // toggle_family_collapse now persists; this test checks in-memory state only and must
+    // not touch the real settings.txt. Start unfolded whatever the restored settings say.
+    app.review_mode = true;
+    app.collapsed_families.clear();
     app.dirty = false;
     app.toggle_family_collapse(Family::Shop);
     assert!(app.collapsed_families.contains(&Family::Shop));
@@ -2368,6 +2403,7 @@ fn escape_closes_popover_in_the_central_key_handler_before_the_drawer() {
     // The nothing-focused path: the window key handler reaches only key_shortcut, so the
     // popover dismissal lives there — ahead of the drawer Escape it must not swallow.
     let mut app = App::default();
+    app.review_mode = true; // the drawer Escape would persist drawer=off; keep the real file untouched
     app.drawer_open = true;
     app.toggle_popover(Popover::Presets);
     app.dirty = false;

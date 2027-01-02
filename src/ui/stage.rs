@@ -1466,6 +1466,9 @@ mod tests {
     /// tall window.
     fn scene_sized(width: f32, height: f32, setup: impl FnOnce(&mut App)) -> Runtime<App> {
         let mut app = App::default();
+        // Clean UI state, independent of the restored settings (the setup may reopen the drawer).
+        app.drawer_open = false;
+        app.collapsed_families.clear();
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         app.images = Some(rune::ImageCache::new(waker));
         setup(&mut app);

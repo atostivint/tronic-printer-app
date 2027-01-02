@@ -505,6 +505,10 @@ impl Default for App {
         let saved = settings::load();
         let gallery_limit = saved.gallery_limit;
         let group_by_date = saved.group_by_date;
+        // The drawer and its folded families come back as they were left; an unknown slug is
+        // ignored rather than failing the restore, and no saved choice keeps the default.
+        let drawer_open = saved.drawer_open.unwrap_or(false);
+        let collapsed_families: BTreeSet<Family> = saved.collapsed_families.iter().filter_map(|slug| family_from_slug(slug)).collect();
         App {
             review_mode: false,
             cmd: None,
@@ -567,7 +571,7 @@ impl Default for App {
             error: None,
             printing: Printing::Idle,
             mode: Mode::Text,
-            drawer_open: false,
+            drawer_open,
             printers_open: false,
             right_open: Some(RightSection::Theme),
             drawer_space: DrawerSpace::default(),
@@ -630,7 +634,7 @@ impl Default for App {
             preview_crop: 0,
             active_popover: None,
             theme_search: TextEdit::new(""),
-            collapsed_families: BTreeSet::new(),
+            collapsed_families,
             zoom_actual: false,
         }
     }
@@ -643,6 +647,28 @@ fn with_space_after(bitmap: Bitmap, mm: u8) -> Bitmap {
         0 => bitmap,
         rows => render::stack(&[bitmap, Bitmap::blank(rows)], 0),
     }
+}
+
+/// The stable slug `settings.txt` spells a family by (its `collapsed-family=<slug>` lines).
+/// One mapping for the whole app — saving, restoring and the library's keys all read it here,
+/// so a slug written by one build is the slug the next build folds back.
+pub(crate) fn family_slug(family: Family) -> &'static str {
+    match family {
+        Family::Shop => "shops",
+        Family::Travel => "travel",
+        Family::OldWorld => "old-world",
+        Family::Papers => "papers",
+        Family::Forms => "forms",
+        Family::Retro => "retro",
+        Family::Labels => "labels",
+        Family::Mine => "my-themes",
+    }
+}
+
+/// The family a saved slug names, or `None` for a slug this build does not know (a hand-edited
+/// file, or one from a newer build): restoring simply leaves that family unfolded.
+pub(crate) fn family_from_slug(slug: &str) -> Option<Family> {
+    Family::ALL.into_iter().find(|f| family_slug(*f) == slug)
 }
 
 /// Seconds the ghost keeps one line before saying another. It is a slow, ambient line.
@@ -834,6 +860,7 @@ impl App {
     /// when the app is dirty, so a control that flips the flag alone does nothing on screen.
     pub fn toggle_drawer(&mut self) {
         self.drawer_open = !self.drawer_open;
+        self.persist(|s| s.drawer_open = Some(self.drawer_open));
         self.touch();
     }
 
@@ -863,12 +890,20 @@ impl App {
     }
 
     /// Fold or unfold one theme family in the gallery's list, and ask for the redraw.
-    #[allow(dead_code)]
     pub fn toggle_family_collapse(&mut self, f: Family) {
         if !self.collapsed_families.remove(&f) {
             self.collapsed_families.insert(f);
         }
+        self.persist_collapsed_families();
         self.touch();
+    }
+
+    /// Write the folded families to `settings.txt` as slugs, in `Family::ALL` order so the file
+    /// reads the same whatever order the user folded things in (the set iterates by variant,
+    /// not by fold order). In review mode `persist` drops the write.
+    fn persist_collapsed_families(&self) {
+        let slugs: Vec<String> = Family::ALL.into_iter().filter(|f| self.collapsed_families.contains(f)).map(|f| family_slug(f).to_string()).collect();
+        self.persist(|s| s.collapsed_families = slugs);
     }
 
     /// The gallery theme search as plain text: the native `TextInput` edits the `TextEdit`,
@@ -894,16 +929,16 @@ impl App {
     }
 
     /// Atelier+: fold every theme family in the gallery, and ask for the redraw.
-    #[allow(dead_code)]
     pub fn collapse_all_families(&mut self) {
         self.collapsed_families = Family::ALL.into_iter().collect();
+        self.persist_collapsed_families();
         self.touch();
     }
 
     /// Atelier+: unfold every theme family in the gallery, and ask for the redraw.
-    #[allow(dead_code)]
     pub fn expand_all_families(&mut self) {
         self.collapsed_families.clear();
+        self.persist_collapsed_families();
         self.touch();
     }
 
@@ -945,6 +980,7 @@ impl App {
     /// Put the drawer away (Escape, and the "×" in its header), and ask for the redraw.
     pub fn close_drawer(&mut self) {
         self.drawer_open = false;
+        self.persist(|s| s.drawer_open = Some(self.drawer_open));
         self.touch();
     }
 
