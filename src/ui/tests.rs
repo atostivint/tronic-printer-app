@@ -632,6 +632,9 @@ use std::collections::BTreeMap;
 /// answers from the previous frame, so force a few full commits before measuring.
 fn measured_scene(width: f32, setup: impl FnOnce(&mut App)) -> (BTreeMap<String, [f32; 4]>, Vec<[f32; 4]>) {
     let mut app = App::default();
+    // Clean UI state, independent of the restored settings (the setup may reopen the drawer).
+    app.drawer_open = false;
+    app.collapsed_families.clear();
     // Headless frames never wake a shell; a no-op waker lets `refresh` make a preview.
     let waker: rune::Waker = std::sync::Arc::new(|| {});
     app.images = Some(rune::ImageCache::new(waker));
@@ -848,6 +851,10 @@ fn the_printer_case_only_shows_once_a_printer_is_connected() {
 /// be picked with `element_at` — the geometry a real press uses.
 fn picked_scene(setup: fn(&mut App)) -> rune::Runtime<App> {
     let mut app = App::default();
+    // Headless scenes start from a clean UI state, independent of the real settings.txt
+    // (App::default restores the saved drawer/folded families; a scene sets its own).
+    app.drawer_open = false;
+    app.collapsed_families.clear();
     let waker: rune::Waker = std::sync::Arc::new(|| {});
     app.images = Some(rune::ImageCache::new(waker));
     setup(&mut app);
@@ -2201,10 +2208,20 @@ fn the_frame_pills_stay_inside_the_frames_popover() {
 
 #[test]
 fn atelier_hooks_start_closed_and_empty() {
+    // App::default restores the saved folded families, so "at startup" needs a clean
+    // settings file to mean the same on every machine; the original goes back after.
+    let _lock = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let original = crate::settings::load();
+    if let Some(path) = crate::settings::path() {
+        crate::settings::save_to(&path, &crate::settings::Settings::default());
+    }
     let app = App::default();
     assert_eq!(app.active_popover, None, "no popover is open at startup");
     assert!(app.theme_search_text().is_empty(), "the theme search starts empty");
     assert!(app.collapsed_families.is_empty(), "no family is folded at startup");
+    if let Some(path) = crate::settings::path() {
+        crate::settings::save_to(&path, &original);
+    }
 }
 
 #[test]
