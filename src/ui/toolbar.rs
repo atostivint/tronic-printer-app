@@ -2729,9 +2729,10 @@ mod tests {
             widest(s);
             s.preferred_kind = Some(crate::protocol::Kind::Label);
         });
-        assert!(has_key(&label, "toolbar-pictogram-count"), "the placements badge is missing with 12 pictograms placed");
+        // #347: a label printer hides the Pictograms trigger, so no badge rides the label row.
+        assert!(!has_key(&label, "toolbar-pictogram-count"), "the placements badge is hidden on a label printer");
         assert!(has_text(&label, "Normal · label"), "the label widest summary is missing");
-        assert_text_plain_one_row(&label, 1000.0, "widest label state: longest font, badge, Normal · label");
+        assert_text_plain_one_row(&label, 1000.0, "widest label state: longest font, no badge, Normal · label");
     }
 
     #[test]
