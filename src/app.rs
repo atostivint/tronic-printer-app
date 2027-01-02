@@ -34,6 +34,58 @@ pub struct ThumbDrag {
 
 /// The preview image can't be taller than this many dots (Rune's limit is 8192 pixels).
 const MAX_PREVIEW_ROWS: usize = 8000;
+/// Tallest raster handed to Rune for the preview, in pixels. Rune keeps the whole mip chain
+/// (about a third more again) alive for as long as the preview handle lives, so the old
+/// 464 x 8012 raster retained roughly 19.8 MB for one extremely tall ticket even though the
+/// stage scales such a ticket down to fit its window. Above this height the raster is
+/// block-averaged down first (see `preview_raster_capped`): the stage element sets only the
+/// width and takes its height from the image's aspect ratio, so the displayed geometry - and
+/// the layout height every overlay reads from the composed bitmap - does not change, only the
+/// retained bytes do (about 5.0 MB worst case instead of 19.8 MB). Normal tickets are far
+/// below this height and keep a dot-for-dot raster.
+const MAX_PREVIEW_RASTER_ROWS: u32 = 4096;
+
+/// Shrink an RGBA raster by the smallest whole-pixel block factor that brings its height
+/// within [`MAX_PREVIEW_RASTER_ROWS`], averaging each block (edge blocks average the pixels
+/// they actually cover). A raster already within the cap is returned untouched, so normal
+/// previews are byte-for-byte what they were.
+fn preview_raster_capped(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
+    let factor = h.div_ceil(MAX_PREVIEW_RASTER_ROWS).max(1);
+    if factor == 1 {
+        return (w, h, rgba);
+    }
+    let (w, h, f) = (w as usize, h as usize, factor as usize);
+    let (out_w, out_h) = (w.div_ceil(f), h.div_ceil(f));
+    let mut out = Vec::with_capacity(out_w * out_h * 4);
+    for by in 0..out_h {
+        for bx in 0..out_w {
+            let mut sums = [0u32; 4];
+            let mut n = 0u32;
+            for dy in 0..f {
+                let y = by * f + dy;
+                if y >= h {
+                    break;
+                }
+                for dx in 0..f {
+                    let x = bx * f + dx;
+                    if x >= w {
+                        break;
+                    }
+                    let i = (y * w + x) * 4;
+                    for c in 0..4 {
+                        sums[c] += u32::from(rgba[i + c]);
+                    }
+                    n += 1;
+                }
+            }
+            for c in 0..4 {
+                out.push((sums[c] / n) as u8);
+            }
+        }
+    }
+    (out_w as u32, out_h as u32, out)
+}
+
 /// A clipboard picture is untrusted: a tiny PNG can decode into a giant image. Shrink anything past
 /// this side before keeping it — the paper is 384 dots wide, so this is already a generous cap.
 const MAX_PASTE_DIM: u32 = 8192;
@@ -1449,6 +1501,11 @@ impl App {
                         bitmap
                     };
                     let (w, h, rgba) = render::preview_rgba(shown);
+                    // Cap the raster Rune decodes and retains (uniform colour paper and ink
+                    // average cleanly; the toothed edge is one flat colour with varying
+                    // alpha). Dropping the previous handle on the next rebuild is what
+                    // releases the old chain: Rune has no per-mip drop for a live image.
+                    let (w, h, rgba) = preview_raster_capped(w, h, rgba);
                     let image = cache.rgba(w, h, rgba);
                     if rune::is_headless() {
                         // A snapshot draws a single frame, so don't leave the picture pending. A real
