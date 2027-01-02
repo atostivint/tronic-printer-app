@@ -595,14 +595,14 @@ fn scene_printers(s: &mut App) {
     s.active_popover = Some(Popover::Printers);
 }
 
-/// The Print options popover: density, copies and paper, with the label printer connected.
+/// The Print options popover: density only, with the label printer connected.
 fn scene_print(s: &mut App) {
     scene_label_online(s);
     s.active_popover = Some(Popover::PrintOpts);
 }
 
-/// The same popover on a pocket printer, where Copies and Space after actually exist (the
-/// label scene above hides both). The pick is spelled out — preferred name and Pocket kind —
+/// The same popover on a pocket printer, where Space after actually exists (the
+/// label scene above hides it). The pick is spelled out — preferred name and Pocket kind —
 /// so `on_a_label_printer` answers false through the same check the print path uses.
 fn scene_print_pocket(s: &mut App) {
     scene_online(s);
@@ -884,7 +884,7 @@ mod tests {
     /// The Atelier popover snapshots: each scene must leave exactly the state its toolbar
     /// trigger leaves — mode, theme or printer kind, and the popover open — with a composed
     /// ticket behind it, since a single headless frame rebuilds nothing on its own. Fonts
-    /// only exists on Plain, Frames is hidden there, and PrintOpts shows Copies and Space
+    /// only exists on Plain, Frames is hidden there, and PrintOpts shows Space
     /// after only off a label printer, so those pairings are the point of the scenes.
     #[test]
     fn the_popover_scenes_open_their_popover_on_the_state_that_shows_it() {
@@ -920,7 +920,7 @@ mod tests {
         scene_print_pocket(&mut s);
         assert_eq!(s.active_popover, Some(Popover::PrintOpts));
         assert_eq!(s.preferred_kind, Some(crate::protocol::Kind::Pocket));
-        assert!(!s.on_a_label_printer(), "Copies and Space after only show off a label printer");
+        assert!(!s.on_a_label_printer(), "Space after only shows off a label printer");
         assert!(s.composed.is_ok(), "the ticket behind PrintOpts is composed: {:?}", s.composed.err());
     }
 
