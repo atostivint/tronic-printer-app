@@ -2630,6 +2630,12 @@ mod tests {
     /// the toolbar's own right padding): with `flex_wrap` gone a too-wide row cannot wrap, so
     /// the pill protrudes past that edge instead — a ±32 pt tolerance let exactly that pass.
     fn assert_text_plain_one_row(rt: &rune::Runtime<App>, width: f32, state: &str) {
+        assert_text_plain_one_row_inner(rt, width, state, true);
+    }
+
+    /// The same check when the scene is a label printer, whose row hides the Pictograms trigger
+    /// (#347): the trigger must be absent, every other group still on one line.
+    fn assert_text_plain_one_row_inner(rt: &rune::Runtime<App>, width: f32, state: &str, expect_pictograms: bool) {
         let keys = [
             "toolbar-library-toggle",
             "toolbar-font-trigger",
@@ -2643,6 +2649,10 @@ mod tests {
         ];
         let mut rects: Vec<(&str, [f32; 4])> = Vec::new();
         for key in keys {
+            if key == "toolbar-pictograms-trigger" && !expect_pictograms {
+                assert!(!has_key(rt, key), "{key} must be hidden in {state}");
+                continue;
+            }
             assert!(has_key(rt, key), "{key} is missing at {width} pt ({state})");
             rects.push((key, rect_of(rt, key)));
         }
@@ -2732,7 +2742,7 @@ mod tests {
         // #347: a label printer hides the Pictograms trigger, so no badge rides the label row.
         assert!(!has_key(&label, "toolbar-pictogram-count"), "the placements badge is hidden on a label printer");
         assert!(has_text(&label, "Normal · label"), "the label widest summary is missing");
-        assert_text_plain_one_row(&label, 1000.0, "widest label state: longest font, no badge, Normal · label");
+        assert_text_plain_one_row_inner(&label, 1000.0, "widest label state: longest font, no badge, Normal · label", false);
     }
 
     #[test]
