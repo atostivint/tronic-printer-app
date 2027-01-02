@@ -4,7 +4,6 @@ use rune::tok::{motion, type_};
 use rune::{Color, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ScrollBar, TextInput, glyphs};
 use crate::app::{App, Mode, Popover};
-use crate::jobs::clamp_copies;
 use crate::render::{self, Align, Dither, FontChoice, FrameId, Target, Theme};
 use crate::style::{self, coral, dim, ink, panel, pink};
 
@@ -343,12 +342,12 @@ fn presets_trigger(s: &App) -> El {
         .child(icon(&glyphs::CHEVRON_DOWN, 12.0).color(dim()).a11y_hidden())
 }
 
-/// The summary in the Print options pill: the density word and the copies count (or "label" on
-/// the label printer, which prints one at a time).
+/// The summary in the Print options pill: the density word, plus "label" on the label
+/// printer, which prints one tag at a time. Copies stays in the Print Action Dock.
 fn print_summary(s: &App) -> String {
     let density = TOOLBAR_DENSITIES[s.density.min(2)];
     if print_space_shows_copies(s.on_a_label_printer()) {
-        format!("{density} · ×{}", s.copies)
+        density.to_string()
     } else {
         format!("{density} · label")
     }
@@ -689,7 +688,7 @@ fn image_toolbar_controls(s: &App) -> El {
 /// with the library toggle on the left, the mode's controls in the middle and the Print options
 /// pill on the right. It wraps rather than clipping when the window is narrow — except Text
 /// Plain, whose compact controls are sized (and trimmed again for the widest reachable state:
-/// longest font name, pictogram badge, label summary, ×5 copies) for one line at 1000 pt and
+/// longest font name, pictogram badge, density summary) for one line at 1000 pt and
 /// must never wrap (#345).
 #[allow(dead_code)]
 pub(super) fn editor_toolbar(s: &App) -> El {
@@ -1278,8 +1277,8 @@ fn image_more_popover_body(s: &App) -> El {
     body
 }
 
-/// The Print options popover: Density (Light / Normal / Dark), Copies on the pocket printer,
-/// Space after on the pocket printer, and compact hardware info.
+/// The Print options popover: Density (Light / Normal / Dark) and, on the pocket printer,
+/// Space after. Copies and hardware details stay on their dedicated surfaces.
 fn print_opts_popover_body(s: &App) -> El {
     let density = choice_fit(&TOOLBAR_DENSITIES, Some(s.density.min(2)), |s, i| {
         s.density = i.min(2);
@@ -1290,39 +1289,6 @@ fn print_opts_popover_body(s: &App) -> El {
         .w_full()
         .gap(10.0)
         .child(col().w_full().gap(4.0).child(caption("Density")).child(density));
-    if print_space_shows_copies(s.on_a_label_printer()) {
-        let copies = row()
-            .key("toolbar-copies")
-            .gap(6.0)
-            .center_y()
-            .child(
-                Button::new("−")
-                    .on_press(|s: &mut App| {
-                        s.copies = clamp_copies(s.copies.saturating_sub(1));
-                        s.touch();
-                    })
-                    .build(kit())
-                    .key("toolbar-copies-minus"),
-            )
-            .child(text(format!("×{}", s.copies)).key("toolbar-copies-value").font(type_::BODY).color(ink()).w(32.0).truncate())
-            .child(
-                Button::new("+")
-                    .on_press(|s: &mut App| {
-                        s.copies = clamp_copies(s.copies + 1);
-                        s.touch();
-                    })
-                    .build(kit())
-                    .key("toolbar-copies-plus"),
-            );
-        body = body.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(text("Copies".to_string()).font(type_::BODY).color(ink()).grow(1.0).min_w(0.0))
-                .child(copies),
-        );
-    }
     if !s.on_a_label_printer() {
         let space = row()
             .key("toolbar-space")
@@ -1350,17 +1316,6 @@ fn print_opts_popover_body(s: &App) -> El {
                 .child(space),
         );
     }
-    let model = s.info.model.as_deref().unwrap_or("—");
-    let firmware = s.info.firmware.as_deref().unwrap_or("—");
-    let battery = s.battery.or(s.info.battery).map(|b| format!("{b}%")).unwrap_or_else(|| "—".to_string());
-    let hardware = col()
-        .w_full()
-        .gap(2.0)
-        .child(caption("Printer"))
-        .child(text(format!("Model: {model}")).key("toolbar-hw-model").font(type_::LABEL).color(dim()).wrap())
-        .child(text(format!("Firmware: {firmware}")).key("toolbar-hw-firmware").font(type_::LABEL).color(dim()).wrap())
-        .child(text(format!("Battery: {battery}")).key("toolbar-hw-battery").font(type_::LABEL).color(dim()).wrap());
-    let body = body.child(row().w_full().h(1.0).fill(Color::WHITE.alpha(0.08))).child(hardware);
     // The same bounded, internally scrolling body shape as the other pickers: short today,
     // capped at the shared body max so a future row cannot push the panel off a short window.
     col()
@@ -1693,7 +1648,11 @@ mod tests {
         assert!(has_key(&rt, "toolbar-presets-trigger"), "the Presets trigger is missing");
         assert!(has_key(&rt, "toolbar-print-options-trigger"), "the Print options pill is missing");
         assert!(has_text(&rt, "Sans"), "the current font name is not shown");
-        assert!(has_text(&rt, "Normal · ×1"), "the Print options summary is missing");
+        assert_eq!(
+            element_with(&rt, "toolbar-print-options-summary").text.as_deref(),
+            Some("Normal"),
+            "the Print options summary should show density only"
+        );
         assert!(!has_key(&rt, "toolbar-frame-trigger"), "Frame must stay hidden on Theme::Plain");
         assert!(
             !rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("font-chip-"))),
@@ -1990,19 +1949,40 @@ mod tests {
     }
 
     #[test]
-    fn print_opts_popover_updates_density_and_copies() {
+    fn print_opts_popover_updates_density_and_space_after() {
         let mut rt = scene(|s| {
+            s.review_mode = true;
             s.density = 1;
-            s.copies = 1;
+            s.copies = 3;
+            s.space_after = 5;
             s.info.model = Some("A2Y".into());
             s.info.firmware = Some("V1.06LY".into());
             s.battery = Some(82);
         });
-        assert!(has_text(&rt, "Normal · ×1"), "the summary pill should read Normal · ×1");
+        assert_eq!(
+            element_with(&rt, "toolbar-print-options-summary").text.as_deref(),
+            Some("Normal"),
+            "the summary pill should show density without a copies count"
+        );
         click_key(&mut rt, "toolbar-print-options-trigger");
         assert_eq!(rt.state.active_popover, Some(Popover::PrintOpts), "the pill did not open PrintOpts");
         for name in ["Light", "Normal", "Dark"] {
             assert!(has_text(&rt, name), "density label {name} is missing");
+        }
+        assert!(has_key(&rt, "toolbar-space-plus"), "Space after is missing on a pocket printer");
+        for key in [
+            "toolbar-copies",
+            "toolbar-copies-minus",
+            "toolbar-copies-value",
+            "toolbar-copies-plus",
+            "toolbar-hw-model",
+            "toolbar-hw-firmware",
+            "toolbar-hw-battery",
+        ] {
+            assert!(!has_key(&rt, key), "{key} must not be duplicated in Print options");
+        }
+        for label in ["Model: A2Y", "Firmware: V1.06LY", "Battery: 82%"] {
+            assert!(!has_text(&rt, label), "{label} must stay in the Printers popover");
         }
         let group = element_with(&rt, "toolbar-density");
         let prefix = format!("{}/", group.path);
@@ -2015,36 +1995,39 @@ mod tests {
         let at = (seg.rect[0] + seg.rect[2] * 0.5, seg.rect[1] + seg.rect[3] * 0.5);
         click_at(&mut rt, at);
         assert_eq!(rt.state.density, 2, "clicking Dark did not update density");
-        for _ in 0..2 {
-            click_key(&mut rt, "toolbar-copies-plus");
-        }
-        assert_eq!(rt.state.copies, 3, "the + key did not increment copies");
-        assert!(has_text(&rt, "×3"), "the copies value did not update");
-        for _ in 0..10 {
-            click_key(&mut rt, "toolbar-copies-plus");
-        }
-        assert_eq!(rt.state.copies, 5, "copies must clamp at 5");
-        click_key(&mut rt, "toolbar-copies-minus");
-        assert_eq!(rt.state.copies, 4);
-        assert!(has_text(&rt, "Dark · ×4"), "the Print options summary did not follow");
-        assert!(has_text(&rt, "Model: A2Y"), "model hardware info missing");
-        assert!(has_text(&rt, "Firmware: V1.06LY"), "firmware hardware info missing");
-        assert!(has_text(&rt, "Battery: 82%"), "battery hardware info missing");
+        assert_eq!(
+            element_with(&rt, "toolbar-print-options-summary").text.as_deref(),
+            Some("Dark"),
+            "the Print options summary did not follow the density"
+        );
+        click_key(&mut rt, "toolbar-space-plus");
+        assert_eq!(rt.state.space_after, 10, "the + key did not increment Space after");
+        assert!(has_text(&rt, "10 mm"), "the Space after value did not update");
+        click_key(&mut rt, "toolbar-space-minus");
+        assert_eq!(rt.state.space_after, 5, "the - key did not decrement Space after");
     }
 
     #[test]
-    fn print_opts_hides_copies_and_space_on_a_label_printer() {
+    fn print_opts_label_has_density_but_no_space_or_duplicates() {
         let rt = scene(|s| {
+            s.review_mode = true;
             s.preferred_kind = Some(crate::protocol::Kind::Label);
             s.active_popover = Some(Popover::PrintOpts);
             s.density = 1;
+            s.copies = 3;
         });
         assert!(has_key(&rt, "toolbar-popover"));
         assert!(has_key(&rt, "toolbar-density"));
-        assert!(!has_key(&rt, "toolbar-copies-plus"), "copies must be hidden on a label printer");
+        assert!(!has_key(&rt, "toolbar-copies-plus"), "copies must not be duplicated in Print options");
         assert!(!has_key(&rt, "toolbar-copies-minus"));
         assert!(!has_key(&rt, "toolbar-space-plus"), "Space after must be hidden on a label printer");
-        assert!(has_text(&rt, "Normal · label"), "the label summary should name the density only");
+        assert!(!has_key(&rt, "toolbar-space-minus"));
+        assert!(!has_key(&rt, "toolbar-hw-model"), "hardware info must stay in the Printers popover");
+        assert_eq!(
+            element_with(&rt, "toolbar-print-options-summary").text.as_deref(),
+            Some("Normal · label"),
+            "the label summary should name the density only"
+        );
     }
 
     #[test]
@@ -2398,10 +2381,11 @@ mod tests {
         assert_eq!(rt.state.placements.len(), 1, "the pictogram pick did not pin");
         assert_eq!(rt.state.active_popover, Some(Popover::Pictograms), "a pictogram pick closed the popover");
 
-        // Print options: a density pick and a copies step both keep it open.
+        // Print options: a density pick and a Space after step both keep it open.
         let mut rt = scene(|s| {
+            s.review_mode = true;
             s.density = 1;
-            s.copies = 1;
+            s.space_after = 5;
         });
         click_key(&mut rt, "toolbar-print-options-trigger");
         let group = element_with(&rt, "toolbar-density");
@@ -2414,9 +2398,9 @@ mod tests {
         click_at(&mut rt, (seg.rect[0] + seg.rect[2] * 0.5, seg.rect[1] + seg.rect[3] * 0.5));
         assert_eq!(rt.state.density, 2, "the density pick did not land");
         assert_eq!(rt.state.active_popover, Some(Popover::PrintOpts), "a density pick closed the popover");
-        click_key(&mut rt, "toolbar-copies-plus");
-        assert_eq!(rt.state.copies, 2, "the copies step did not land");
-        assert_eq!(rt.state.active_popover, Some(Popover::PrintOpts), "a copies step closed the popover");
+        click_key(&mut rt, "toolbar-space-plus");
+        assert_eq!(rt.state.space_after, 10, "the Space after step did not land");
+        assert_eq!(rt.state.active_popover, Some(Popover::PrintOpts), "a Space after step closed the popover");
 
         // Image More: an action press keeps it open.
         let mut rt = scene(|s| {
@@ -2869,10 +2853,10 @@ mod tests {
     fn text_plain_toolbar_fits_one_row_at_1000_in_widest_reachable_state() {
         // The default state above is not the widest the row can get: the longest font display
         // name (capped in the trigger), a non-empty pictogram badge and the widest Print
-        // summary each widen it — by ~70 pt together, against ~22 pt of default slack. Pin
-        // both widest summaries at 1000 pt: the label printer's "Normal · label" and the
-        // pocket printer's "Normal · ×5" (Normal is also the widest density word), with the
-        // longest font by measured advance and a two-digit placement badge (12 placements).
+        // summary each widen it. Pin both printer summaries at 1000 pt: the label printer's
+        // "Normal · label" and the pocket printer's "Normal" (Normal is also the widest
+        // density word), with the longest font by measured advance and a two-digit placement
+        // badge (12 placements).
         let longest_font = FontChoice::ALL
             .iter()
             .copied()
@@ -2891,7 +2875,6 @@ mod tests {
                 s.add_icon("heart-fill");
             }
             s.density = 1;
-            s.copies = 5;
         };
         let pocket = scene_width(1000.0, 800.0, |s| {
             widest(s);
@@ -2899,8 +2882,12 @@ mod tests {
         });
         assert!(has_key(&pocket, "toolbar-pictogram-count"), "the placements badge is missing with 12 pictograms placed");
         assert!(has_text(&pocket, "12"), "the two-digit placements badge is not shown");
-        assert!(has_text(&pocket, "Normal · ×5"), "the pocket widest summary is missing");
-        assert_text_plain_one_row(&pocket, 1000.0, "widest pocket state: longest font, badge, Normal · ×5");
+        assert_eq!(
+            element_with(&pocket, "toolbar-print-options-summary").text.as_deref(),
+            Some("Normal"),
+            "the pocket summary should show density only"
+        );
+        assert_text_plain_one_row(&pocket, 1000.0, "widest pocket state: longest font, badge, Normal");
 
         let label = scene_width(1000.0, 800.0, |s| {
             widest(s);
