@@ -1832,6 +1832,9 @@ fn settle(rt: &mut rune::Runtime<App>) {
 #[test]
 fn clicking_the_library_toggle_opens_and_hides_the_library() {
     let mut rt = picked_scene(scene_text);
+    // The toggle and the collapse key go through the persisting drawer methods; review
+    // mode keeps these clicks in-memory so the real settings.txt stays untouched.
+    rt.state.review_mode = true;
     // Shut: no library stands at all; the toolbar carries the toggle that opens it.
     assert!(!rt.state.drawer_open, "the text scene starts with the library shut");
     assert!(!has_key(&rt, "atelier-library"), "the library is laid out while shut");
@@ -2238,6 +2241,10 @@ fn close_popover_clears_any_popover_and_touches() {
 #[test]
 fn toggle_family_collapse_folds_unfolds_and_touches() {
     let mut app = App::default();
+    // toggle_family_collapse now persists; this test checks in-memory state only and must
+    // not touch the real settings.txt. Start unfolded whatever the restored settings say.
+    app.review_mode = true;
+    app.collapsed_families.clear();
     app.dirty = false;
     app.toggle_family_collapse(Family::Shop);
     assert!(app.collapsed_families.contains(&Family::Shop));
@@ -2368,6 +2375,7 @@ fn escape_closes_popover_in_the_central_key_handler_before_the_drawer() {
     // The nothing-focused path: the window key handler reaches only key_shortcut, so the
     // popover dismissal lives there — ahead of the drawer Escape it must not swallow.
     let mut app = App::default();
+    app.review_mode = true; // the drawer Escape would persist drawer=off; keep the real file untouched
     app.drawer_open = true;
     app.toggle_popover(Popover::Presets);
     app.dirty = false;

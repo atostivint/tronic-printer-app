@@ -2532,6 +2532,10 @@ and another one"));
         // `poll` rebuilds the view only when `dirty` is set, so a drawer control that just flips
         // the flag is a dead button: opening it changed nothing on screen.
         let mut app = App::default();
+        // In-memory checks only: toggle_drawer now persists, and this test must not write
+        // the real settings.txt (review mode drops the write, the flag still flips).
+        app.review_mode = true;
+        app.drawer_open = false; // the scenario starts shut, whatever the restored setting says
         app.dirty = false;
         app.toggle_drawer();
         assert!(app.drawer_open);
@@ -2562,6 +2566,7 @@ and another one"));
         // Every layer open at once: editing, a popover, a search query and the drawer.
         // Each Escape press puts exactly one away, in that order, and nothing else moves.
         let mut app = App::default();
+        app.review_mode = true; // the closing Escape would persist drawer=off; keep the real file untouched
         app.editing = Some("body");
         app.toggle_popover(Popover::Presets);
         app.theme_search = TextEdit::new("receipt");
@@ -2596,6 +2601,7 @@ and another one"));
         // is not an Escape layer: the press goes straight to the drawer. One predicate
         // (trim-based) in `escape_layer`, which every Escape path now goes through.
         let mut app = App::default();
+        app.review_mode = true; // the closing Escape would persist drawer=off; keep the real file untouched
         app.theme_search = TextEdit::new("   ");
         app.drawer_open = true;
         let esc = KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
@@ -2616,6 +2622,8 @@ and another one"));
         assert!(!App::is_drawer_shortcut(&chord('b', Mods { cmd: true, alt: true, ..Mods::default() })), "Alt+Ctrl+B is not the drawer chord");
 
         let mut app = App::default();
+        app.review_mode = true; // the chord toggles through the persisting toggle_drawer; keep the real file untouched
+        app.drawer_open = false; // the scenario starts shut, whatever the restored setting says
         assert!(app.key_shortcut(&chord('b', cmd)));
         assert!(app.drawer_open, "the chord opened the drawer");
         assert!(app.key_shortcut(&chord('B', ctrl)));
@@ -2814,6 +2822,8 @@ and another one"));
         std::fs::create_dir_all(&dir).unwrap();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App { cmd: Some(tx), link: if online { Link::Online("p".into()) } else { Link::Offline }, ..App::default() };
+        // Gallery scenarios start with the drawer shut, whatever the restored setting says.
+        app.drawer_open = false;
         app.gallery.set_dir(dir.clone());
         app.gallery.auto = auto;
         (app, rx, dir)
@@ -3057,6 +3067,9 @@ and another one"));
     #[test]
     fn the_gallery_folder_is_not_walked_while_off_screen_with_the_watcher_off() {
         let (mut app, _rx, dir) = gallery_app("idle-scan", false, true);
+        // toggle_drawer now persists; with the watcher off nothing here prints, so review
+        // mode can stay on and keep the real settings.txt untouched.
+        app.review_mode = true;
         write_png(&dir.join("old.png"));
         let t0 = Instant::now();
         app.mode = Mode::Image;
@@ -3129,16 +3142,26 @@ and another one"));
 
     #[test]
     fn returning_to_the_gallery_never_auto_prints_what_was_already_there() {
+        // set_auto_print(true) below persists autoprint=on; the guard puts the real
+        // settings.txt back on drop (review mode cannot be used: it disarms the watcher).
+        let _guard = SettingsGuard::new();
         let (mut app, mut rx, dir) = gallery_app("return-prime", false, true);
+        // toggle_drawer now persists, so it runs in review mode below; the watcher itself
+        // must arm and print through the test channel, so review mode is off around it
+        // (set_auto_print refuses to arm the watcher in review mode).
+        app.review_mode = true;
         write_png(&dir.join("old.png"));
         let t0 = Instant::now();
         // Watcher off and gallery off screen: the folder has never been looked at, so the
         // watcher below starts unprimed with a picture already in it.
         assert!(app.tick_gallery(t0).is_none());
         assert_eq!(app.gallery.scan_count, 0);
+        app.review_mode = false;
         app.set_auto_print(true);
         app.switch_mode(Mode::Image);
+        app.review_mode = true;
         app.toggle_drawer();
+        app.review_mode = false;
         app.tick_gallery(t0 + gallery::SCAN_EVERY);
         assert_eq!(app.gallery.entries.len(), 1, "the return look lists what was there");
         assert!(rx.try_recv().is_err(), "but prints none of it: that look only takes note");
@@ -3162,6 +3185,9 @@ and another one"));
         // watcher IS primed (unlike the unprimed return above), so without the reset the
         // picture dropped while the watcher was off would look like a fresh arrival — first
         // sight, then settled — and print. Intended behaviour: it counts as pre-existing.
+        // set_auto_print below persists autoprint; the guard restores the real settings.txt
+        // on drop (review mode cannot be used: it disarms the watcher).
+        let _guard = SettingsGuard::new();
         let (mut app, mut rx, dir) = gallery_app("reprime", true, true);
         write_png(&dir.join("old.png"));
         let t0 = Instant::now();
@@ -3799,6 +3825,10 @@ and another one"));
     #[test]
     fn collapse_and_expand_all_families_fold_and_unfold_every_family() {
         let mut app = App::default();
+        // In-memory checks only: collapse/expand now persist, and this test must not write
+        // the real settings.txt (review mode drops the write, the set still folds).
+        app.review_mode = true;
+        app.collapsed_families.clear(); // start unfolded, whatever the restored settings say
         assert!(app.collapsed_families.is_empty());
         app.dirty = false;
         app.collapse_all_families();
@@ -3809,4 +3839,116 @@ and another one"));
         app.expand_all_families();
         assert!(app.collapsed_families.is_empty(), "every family is unfolded again");
         assert!(app.dirty, "expanding touches");
+    }
+
+    /// Captures the real `settings.txt` and puts it back on drop — even when an assertion
+    /// panics — under the lock every settings-touching test shares, so parallel tests neither
+    /// read this test's half-written file nor lose their own settings to it.
+    struct SettingsGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        original: settings::Settings,
+    }
+
+    impl SettingsGuard {
+        fn new() -> Self {
+            let lock = settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            Self { _lock: lock, original: settings::load() }
+        }
+
+        /// Write `s` straight to the file, bypassing the review gate: a test setting up (or
+        /// restoring) a known file must land even if a parallel test has armed the gate.
+        fn write(&self, s: &settings::Settings) {
+            if let Some(path) = settings::path() {
+                settings::save_to(&path, s);
+            }
+        }
+    }
+
+    impl Drop for SettingsGuard {
+        fn drop(&mut self) {
+            self.write(&self.original);
+        }
+    }
+
+    #[test]
+    fn drawer_and_collapsed_families_round_trip_through_settings() {
+        let guard = SettingsGuard::new();
+        let mut app = App::default();
+        app.review_mode = false;
+        // A known starting file, whatever this machine's real settings hold today: close the
+        // drawer and unfold everything through the methods themselves.
+        app.drawer_open = false;
+        app.collapsed_families.clear();
+        app.close_drawer();
+        app.expand_all_families();
+        assert_eq!(settings::load().drawer_open, Some(false), "closing the drawer persists it");
+        assert!(settings::load().collapsed_families.is_empty(), "expanding all persists an empty list");
+
+        app.toggle_drawer();
+        assert_eq!(settings::load().drawer_open, Some(true), "opening the drawer persists it");
+
+        // Fold Retro before Shops: the file still lists Shops first (Family::ALL order), so
+        // the on-disk order is stable whatever the user clicked first.
+        app.toggle_family_collapse(render::Family::Retro);
+        app.toggle_family_collapse(render::Family::Shop);
+        assert_eq!(settings::load().collapsed_families, ["shops", "retro"], "folded families persist as slugs in ALL order");
+        app.toggle_family_collapse(render::Family::Shop);
+        assert_eq!(settings::load().collapsed_families, ["retro"], "unfolding one family persists the rest");
+
+        app.collapse_all_families();
+        assert_eq!(
+            settings::load().collapsed_families,
+            ["shops", "travel", "old-world", "papers", "forms", "retro", "labels", "my-themes"],
+            "every family persists, in ALL order"
+        );
+
+        // A fresh App (the next run) restores both from the file.
+        let restored = App::default();
+        assert!(restored.drawer_open, "the drawer comes back open");
+        let all: std::collections::BTreeSet<render::Family> = render::Family::ALL.into_iter().collect();
+        assert_eq!(restored.collapsed_families, all, "every family comes back folded");
+
+        app.expand_all_families();
+        assert!(settings::load().collapsed_families.is_empty(), "expanding all persists an empty list");
+        app.close_drawer();
+        let restored = App::default();
+        assert!(!restored.drawer_open, "the drawer comes back shut");
+        assert!(restored.collapsed_families.is_empty(), "no family comes back folded");
+
+        // Unknown (and duplicated) slugs in a hand-edited file are ignored on restore.
+        let mut hand_edited = settings::load();
+        hand_edited.drawer_open = Some(true);
+        hand_edited.collapsed_families = vec!["shops".into(), "no-such-family".into(), "shops".into(), "retro".into()];
+        guard.write(&hand_edited);
+        let restored = App::default();
+        assert!(restored.drawer_open, "the hand-edited drawer flag restores");
+        let shops_retro: std::collections::BTreeSet<render::Family> = [render::Family::Shop, render::Family::Retro].into_iter().collect();
+        assert_eq!(restored.collapsed_families, shops_retro, "only the known slugs fold, duplicates harmless");
+    }
+
+    #[test]
+    fn drawer_and_family_changes_do_not_write_settings_in_review_mode() {
+        let guard = SettingsGuard::new();
+        let mut baseline = settings::load();
+        baseline.drawer_open = Some(false);
+        baseline.collapsed_families = vec!["shops".into()];
+        guard.write(&baseline);
+
+        let mut app = App::default();
+        app.review_mode = true;
+        app.drawer_open = false;
+        app.collapsed_families.clear();
+        app.toggle_drawer();
+        app.close_drawer();
+        app.toggle_drawer();
+        app.toggle_family_collapse(render::Family::Retro);
+        app.expand_all_families();
+        app.toggle_family_collapse(render::Family::Shop);
+        app.collapse_all_families();
+        assert!(app.drawer_open, "review clicks still move the in-memory drawer");
+        assert_eq!(app.collapsed_families.len(), render::Family::ALL.len(), "and fold every family in memory");
+
+        let after = settings::load();
+        assert_eq!(after.drawer_open, Some(false), "review mode left the drawer flag alone");
+        assert_eq!(after.collapsed_families, ["shops"], "review mode left the folded families alone");
     }

@@ -5,7 +5,7 @@
 use rune::tok::type_;
 use rune::{Color, Drag, El, FileDialogOptions, Key, KeyEvent, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ScrollBar, TextInput, glyphs};
-use crate::app::{App, Mode};
+use crate::app::{App, Mode, family_slug};
 use crate::render::{self, Family, Theme};
 use crate::style::{self, amber, coral, dim, ink, panel};
 
@@ -342,20 +342,6 @@ fn atelier_library_title(mode: Mode) -> &'static str {
     }
 }
 
-/// A lowercase stable slug for a family, used in the header and group keys.
-fn family_slug(family: Family) -> &'static str {
-    match family {
-        Family::Shop => "shops",
-        Family::Travel => "travel",
-        Family::OldWorld => "old-world",
-        Family::Papers => "papers",
-        Family::Forms => "forms",
-        Family::Retro => "retro",
-        Family::Labels => "labels",
-        Family::Mine => "my-themes",
-    }
-}
-
 /// Key handler of the Atelier search box, run before the editor (Rune `on_input_key`):
 /// Escape delegates straight to `App::escape_layer`, so the layered order (editing, then
 /// popover, then this search, then the drawer) holds even with this field focused —
@@ -475,6 +461,27 @@ fn atelier_theme_library(s: &App) -> El {
     } else if available.is_empty() && label_target {
         content = content.child(text("No label themes yet. Use Image for now.".to_string()).font(type_::LABEL).color(dim()).wrap());
     } else {
+        // Collapse or expand every shown family at once, under the search box. "Shown" is a
+        // family this printer (roll or label) draws a header for — Plain has no Family and
+        // Favourites are not one either, so neither counts. While searching the list is
+        // forced open, so the toggle hides instead of fighting the search.
+        if query.is_empty() {
+            let shown: Vec<Family> = Family::ALL.into_iter().filter(|f| family_is_shown(&available, *f, target)).collect();
+            let all_collapsed = !shown.is_empty() && shown.iter().all(|f| s.collapsed_families.contains(f));
+            content = content.child(
+                Button::new(if all_collapsed { "Expand all" } else { "Collapse all" })
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |s: &mut App| {
+                        if all_collapsed {
+                            s.expand_all_families()
+                        } else {
+                            s.collapse_all_families()
+                        }
+                    })
+                    .build(kit())
+                    .key("atelier-families-toggle-all"),
+            );
+        }
         // Favourites are deduplicated by id and live only at the top: a starred theme is never
         // drawn again under its family. Filtering applies to favourites too.
         let mut favorites: Vec<Theme> = Vec::new();
@@ -675,6 +682,10 @@ mod tests {
         let mut app = App::default();
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         app.images = Some(rune::ImageCache::new(waker));
+        // Clicks in this scene (drawer, family headers, toggle-all) go through App methods
+        // that now persist to the real settings.txt; review mode keeps them in-memory only,
+        // so a headless library test never rewrites the user's drawer/family choices.
+        app.review_mode = true;
         app.drawer_open = true;
         app.theme_search.clear();
         app.collapsed_families.clear();
@@ -1206,5 +1217,88 @@ mod tests {
         click_key(&mut rt, "gallery-folder-back");
         assert!(rt.state.gallery.view_folder.is_none(), "back returns to the whole root");
         assert!(has_key(&rt, "thumb-root.png"), "the root picture is back in the whole-root view");
+    }
+
+    #[test]
+    fn families_toggle_all_collapses_and_expands_shown_families() {
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+        });
+        settle(&mut rt);
+        assert!(has_key(&rt, "atelier-families-toggle-all"), "toggle-all is missing with an empty search");
+        assert!(has_text(&rt, "Collapse all"), "open families should offer Collapse all");
+        assert!(!has_text(&rt, "Expand all"), "open families should not offer Expand all");
+        assert!(has_key(&rt, "theme-receipt"), "Shops tiles should start visible");
+        let panel = rect_of(&rt, "atelier-library");
+        let toggle = rect_of(&rt, "atelier-families-toggle-all");
+        assert!(
+            toggle[0] >= panel[0] && toggle[0] + toggle[2] <= panel[0] + panel[2] + 1.0,
+            "toggle-all rect {toggle:?} escapes the {} pt library {panel:?}",
+            ATELIER_LIBRARY_W
+        );
+
+        click_key(&mut rt, "atelier-families-toggle-all");
+        assert_eq!(rt.state.collapsed_families.len(), Family::ALL.len(), "collapse-all folds every family in the App set");
+        for theme in render::themes_for(render::Target::Pocket) {
+            if theme.family().is_some() {
+                assert!(!has_key(&rt, &format!("theme-{}", theme.id())), "collapsed family still draws {}", theme.id());
+            }
+        }
+        for family in Family::ALL {
+            if family_is_shown(&render::themes_for(render::Target::Pocket), family, render::Target::Pocket) {
+                assert!(has_key(&rt, &format!("atelier-family-header-{}", family_slug(family))), "collapsed {} header vanished", family.label());
+            }
+        }
+        assert!(has_text(&rt, "Expand all"), "every shown family folded should offer Expand all");
+        assert!(!has_text(&rt, "Collapse all"), "every shown family folded should not offer Collapse all");
+
+        click_key(&mut rt, "atelier-families-toggle-all");
+        assert!(rt.state.collapsed_families.is_empty(), "expand-all did not unfold every family");
+        assert!(has_key(&rt, "theme-receipt"), "expanded Shops tiles did not return");
+        assert!(has_key(&rt, "theme-boarding"), "expanded Travel tiles did not return");
+        assert!(has_text(&rt, "Collapse all"), "expanded families should offer Collapse all again");
+
+        // One family open is enough for the Collapse all label (Plain and Favourites never count).
+        let mut partial = scene(|s| {
+            s.mode = Mode::Text;
+            s.collapsed_families.insert(Family::Shop);
+        });
+        settle(&mut partial);
+        assert!(has_text(&partial, "Collapse all"), "one open shown family should still offer Collapse all");
+        assert!(!has_text(&partial, "Expand all"), "one open shown family should not offer Expand all");
+
+        // While searching, the toggle is gone (the list is forced open then).
+        let searching = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme_search = rune::TextEdit::new("receipt");
+        });
+        assert!(!has_key(&searching, "atelier-families-toggle-all"), "toggle-all shows while a search query is active");
+
+        // On the label printer only the Labels family is shown: folding follows that family
+        // alone, and the unshown families' absence does not skew the label.
+        let mut label_rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.preferred_kind = Some(crate::protocol::Kind::Label);
+        });
+        settle(&mut label_rt);
+        assert!(has_key(&label_rt, "atelier-families-toggle-all"), "toggle-all is missing on the label library");
+        assert!(has_text(&label_rt, "Collapse all"), "the open label family should offer Collapse all");
+        assert!(has_key(&label_rt, "theme-label-address"), "label tiles should start visible");
+        assert!(has_key(&label_rt, "atelier-family-header-labels"), "the Labels header is missing on the label printer");
+        assert!(!has_key(&label_rt, "atelier-family-header-shops"), "the Shops header shows on the label printer");
+
+        click_key(&mut label_rt, "atelier-families-toggle-all");
+        assert!(label_rt.state.collapsed_families.contains(&Family::Labels), "collapse-all did not fold Labels");
+        let any_label_tile = label_rt
+            .elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("theme-label")));
+        assert!(!any_label_tile, "a label tile stayed visible in the folded family");
+        assert!(has_key(&label_rt, "atelier-family-header-labels"), "the folded Labels header vanished");
+        assert!(has_text(&label_rt, "Expand all"), "the folded shown family should offer Expand all on the label library");
+
+        click_key(&mut label_rt, "atelier-families-toggle-all");
+        assert!(label_rt.state.collapsed_families.is_empty(), "expand-all did not unfold Labels");
+        assert!(has_key(&label_rt, "theme-label-address"), "expanded label tiles did not return");
     }
 }

@@ -2439,6 +2439,9 @@ mod tests {
         let mut rt = scene(|s| {
             s.mode = Mode::Text;
             s.drawer_open = false;
+            // The toggle clicks below go through the persisting toggle_drawer; review mode
+            // keeps them in-memory so the real settings.txt stays untouched.
+            s.review_mode = true;
         });
         assert!(has_text(&rt, "Themes"));
         click_key(&mut rt, "toolbar-library-toggle");
