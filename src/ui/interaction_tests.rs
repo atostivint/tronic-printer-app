@@ -33,6 +33,25 @@ fn frames<S: 'static>(rt: &mut Runtime<S>, count: usize) {
     }
 }
 
+/// Drive realistic (~120 pt) wheel events at the given point through the event path until
+/// the element keyed 'key' stops moving - the scroll stop. Returns how many events actually
+/// moved it, so a test can prove progress was cumulative rather than one huge clamped delta.
+fn wheel_until_stop<S: 'static>(rt: &mut Runtime<S>, at: (f32, f32), dy: f32, key: &str) -> usize {
+    let mut prev_y = rect_of(rt, key)[1];
+    let mut moved = 0;
+    for _ in 0..120 {
+        rt.wheel_xy(at.0, at.1, 0.0, dy);
+        frames(rt, 2);
+        let y = rect_of(rt, key)[1];
+        if (y - prev_y).abs() <= 1.0 {
+            break;
+        }
+        moved += 1;
+        prev_y = y;
+    }
+    moved
+}
+
 fn rect_of<S: 'static>(rt: &Runtime<S>, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()
@@ -126,8 +145,19 @@ fn wheel_reveals_the_last_pictogram_and_a_real_click_places_it() {
 
     // The outer key names the 150 pt block; the inner grid is the actual scroll viewport.
     let at = (viewport[0] + viewport[2] * 0.5, viewport[1] + viewport[3] * 0.5);
-    rt.wheel_xy(at.0, at.1, 0.0, -100_000.0);
-    frames(&mut rt, 4);
+    // Realistic repeated deltas, not one huge clamp: progress must be cumulative
+    // until the grid's bottom stop, and a reverse delta must travel cleanly back.
+    // 40 pt deltas here: this small grid's whole travel is only a few 120 pt notches,
+    // too coarse to prove cumulative progress step by step.
+    let moved = wheel_until_stop(&mut rt, at, -40.0, &key);
+    assert!(moved >= 3, "only {moved} realistic wheel events moved the last chip; expected cumulative progress");
+    let stopped_y = rect_of(&rt, &key)[1];
+    rt.wheel_xy(at.0, at.1, 0.0, 40.0);
+    frames(&mut rt, 2);
+    let reversed_y = rect_of(&rt, &key)[1];
+    assert!(reversed_y > stopped_y + 1.0, "reverse wheel did not move the chip back down: {stopped_y} -> {reversed_y}");
+    let again = wheel_until_stop(&mut rt, at, -40.0, &key);
+    assert!(again >= 1, "re-scrolling to the stop moved nothing");
 
     let viewport_after = rect_of(&rt, "toolbar-icons-grid-scroll");
     let after = rect_of(&rt, &key);
@@ -158,9 +188,17 @@ fn library_wheel_moves_lower_families_without_clip_or_toolbar_overlap() {
     let scroll = rect_of(&rt, "atelier-library-scroll");
     let at = (scroll[0] + scroll[2] * 0.5, scroll[1] + scroll[3] * 0.5);
 
-    rt.wheel(at.0, at.1, -100_000.0);
-    frames(&mut rt, 4);
+    // Through the event path (wheel_xy), with realistic repeated deltas: progress
+    // must be cumulative until the library's bottom stop, then reverse cleanly.
+    let moved = wheel_until_stop(&mut rt, at, -120.0, &target);
+    assert!(moved >= 3, "only {moved} realistic wheel events moved {target}; expected cumulative progress");
     assert_finite_rects(&rt, "library wheel");
+    let stopped_y = rect_of(&rt, &target)[1];
+    rt.wheel_xy(at.0, at.1, 0.0, 120.0);
+    frames(&mut rt, 2);
+    assert!(rect_of(&rt, &target)[1] > stopped_y + 1.0, "reverse wheel did not move {target} back down");
+    let again = wheel_until_stop(&mut rt, at, -120.0, &target);
+    assert!(again >= 1, "re-scrolling the library to its stop moved nothing");
 
     let after = family_rects(&rt);
     let after_y = after.iter().find(|(key, _, _)| key == &target)
@@ -227,10 +265,11 @@ fn hover_help_appears_inside_the_viewport_and_dismisses() {
     let (text, bounds) = rt.help_tooltip().expect("the hover delay did not show the zoom help");
     assert_eq!(text, "Toggle actual size (100%) / fit to window");
     assert!(!text.trim().is_empty(), "the tooltip text is empty");
-    assert!(bounds[0] >= 0.0 && bounds[1] >= 0.0
-        && bounds[0] + bounds[2] <= WINDOW.0
-        && bounds[1] + bounds[3] <= WINDOW.1,
-        "tooltip bounds {bounds:?} leave the viewport");
+    let win = rect_of(&rt, "window");
+    assert!(bounds[0] >= win[0] && bounds[1] >= win[1]
+        && bounds[0] + bounds[2] <= win[0] + win[2] + 0.5
+        && bounds[1] + bounds[3] <= win[1] + win[3] + 0.5,
+        "tooltip bounds {bounds:?} leave the live window {win:?}");
 
     rt.pointer_move(1.0, 1.0);
     rt.frame(DT);
@@ -242,6 +281,22 @@ fn hover_help_appears_inside_the_viewport_and_dismisses() {
     assert!(rt.help_tooltip().is_some(), "the tooltip did not return on re-hover");
     click_at(&mut rt, at);
     assert!(rt.help_tooltip().is_none(), "pressing did not dismiss the tooltip");
+
+    // A second .help control (the App settings gear), same treatment.
+    let gear = center_of(&rt, "app-settings-gear");
+    rt.pointer_move(gear.0, gear.1);
+    rt.frame(DT);
+    rt.frame(0.6);
+    let (gear_text, gear_bounds) = rt.help_tooltip().expect("the gear hover did not show its help");
+    assert_eq!(gear_text, "App settings");
+    let win = rect_of(&rt, "window");
+    assert!(gear_bounds[0] >= win[0] && gear_bounds[1] >= win[1]
+        && gear_bounds[0] + gear_bounds[2] <= win[0] + win[2] + 0.5
+        && gear_bounds[1] + gear_bounds[3] <= win[1] + win[3] + 0.5,
+        "gear tooltip bounds {gear_bounds:?} leave the live window {win:?}");
+    rt.pointer_move(1.0, 1.0);
+    rt.frame(DT);
+    assert!(rt.help_tooltip().is_none(), "moving off the gear did not dismiss its tooltip");
 }
 
 #[test]
@@ -253,16 +308,55 @@ fn focus_blur_and_reduced_motion_toggle_without_invalid_frames() {
         });
         for reduced in [false, true, false, true] {
             rt.set_system_reduced_motion(reduced);
+            // Runtime::window_focus alone never reaches the App headless: its on_focus
+            // stays None without a native window host. Drive the exact call main::on_focus
+            // makes (App::set_window_focused) and assert the App state it must move.
             rt.window_focus(false);
+            rt.state.set_window_focused(false);
             frames(&mut rt, 2);
+            assert!(!rt.state.window_focused, "focus loss did not reach App::window_focused (fx={fx_on})");
+            assert!(!rt.state.window_active, "focus loss did not reach App::window_active (fx={fx_on})");
+            assert!(rt.state.fx_paused, "losing focus must pause ambient fx (fx={fx_on})");
             rt.window_focus(true);
+            rt.state.set_window_focused(true);
             frames(&mut rt, 2);
+            assert!(rt.state.window_focused && rt.state.window_active, "focus gain did not reach the App (fx={fx_on})");
+            assert!(!rt.state.fx_paused, "gaining focus is activity: ambient fx resumes (fx={fx_on})");
             assert_eq!(rt.system_reduced_motion(), reduced);
             assert_finite_rects(&rt, &format!("focus/reduced fx={fx_on} reduced={reduced}"));
             assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("stage-frame")),
                 "the stage disappeared during focus/motion transitions");
         }
     }
+}
+
+#[derive(Default)]
+struct LoopState;
+
+fn loop_view(_: &LoopState, _: &mut Cx<LoopState>) -> El {
+    rune::col()
+        .w_full()
+        .h_full()
+        .child(rune::el().key("spin").size(20.0, 20.0).looping(rune::LoopSpec::rotation(1.0)))
+}
+
+/// The app's own bob is view-driven (an offset from its ghost clock), so no keyed app
+/// element carries a Rune loop for presented_pose to judge. This synthetic loop is the
+/// honest control: Pose::moving must follow the system reduced-motion preference.
+#[test]
+fn reduced_motion_stills_a_decorative_rune_loop() {
+    let mut rt = Runtime::new(LoopState, loop_view, (200.0, 200.0), Env::new(true, 1.0));
+    frames(&mut rt, 4);
+    assert!(rt.presented_pose("spin").expect("the looping element has no pose").moving(),
+        "a fresh decorative loop should report moving under full motion");
+    rt.set_system_reduced_motion(true);
+    frames(&mut rt, 4);
+    assert!(!rt.presented_pose("spin").expect("the looping element lost its pose").moving(),
+        "reduced motion did not still the decorative loop");
+    rt.set_system_reduced_motion(false);
+    frames(&mut rt, 4);
+    assert!(rt.presented_pose("spin").expect("the looping element lost its pose").moving(),
+        "the decorative loop did not resume when reduced motion lifted");
 }
 
 #[derive(Default)]
