@@ -3,3 +3,4 @@
 /.claude/
 /opencode.json
 .orchestrator/
+.tear-failures/

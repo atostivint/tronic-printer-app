@@ -56,6 +56,38 @@ pub fn clean(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::clean;
+    use tear_pbt::prelude::*;
+
+    /// Terminal-ish text biased toward the sequences `clean` must eat: CSI/OSC escapes,
+    /// carriage returns, newlines, tabs, plain ASCII and a little UTF-8.
+    fn terminal_text() -> Gen<String> {
+        let piece = gens::frequency([
+            (2, gens::constant("\x1b[".to_string())),
+            (1, gens::string_of(gens::char_range('0'..='?'), 0..=4)),
+            (1, gens::constant("\x1b]0;title\x07".to_string())),
+            (2, gens::constant("m".to_string())),
+            (2, gens::constant("\r".to_string())),
+            (2, gens::constant("\n".to_string())),
+            (1, gens::constant("\t".to_string())),
+            (2, gens::string_of(gens::char_range(' '..='~'), 1..=4)),
+            (1, gens::string_of(gens::char_range('é'..='ü'), 1..=2)),
+        ]);
+        gens::vec(piece, 0..=12).map(|pieces| pieces.concat())
+    }
+
+    #[tear_pbt::test]
+    fn clean_is_idempotent_and_leaves_no_escapes_or_controls() {
+        property(terminal_text(), |_cx, s| {
+            let once = clean(&s);
+            prop_assert_eq!(clean(&once), once, "clean must be idempotent");
+            prop_assert!(!once.contains('\x1b'), "no escape survives cleaning");
+            prop_assert!(
+                once.chars().all(|c| c == '\n' || !c.is_control()),
+                "no control char but \\n survives cleaning"
+            );
+        })
+        .check();
+    }
 
     #[test]
     fn colours_and_cursor_codes_vanish() {
