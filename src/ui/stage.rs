@@ -1,8 +1,8 @@
 //! The stage: the printer, its ticket, the label case and the print controls.
 
 use rune::tok::type_;
-use rune::{Color, Drag, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Progress};
+use rune::{Color, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Progress, glyphs};
 use crate::app::{App, Link, Mode};
 use crate::fx;
 use crate::jobs::clamp_copies;
@@ -11,7 +11,7 @@ use crate::render::{self, Family};
 use crate::style::{self, amber, coral, dim, ink, panel, pink, red};
 use crate::voice;
 
-use super::{PRINT_W, PRINT_H, HIT, GHOST_SIDE_MIN_W, GHOST_TEXT_W, GHOST_PAD_X, GHOST_BODY_W, GHOST_BODY_H, GHOST_TAIL_GAP, GHOST_GAP, GHOST_EDGE, Talk, Room, GhostPlace, kit, hit_area, print_key, label_online, segmented_press_over, ghost_paper, ghost_beside, ghost_place, ghost_flying, write_layer, icon_layer, write_bar};
+use super::{PRINT_W, PRINT_H, HIT, GHOST_SIDE_MIN_W, GHOST_TEXT_W, GHOST_PAD_X, GHOST_BODY_W, GHOST_BODY_H, GHOST_TAIL_GAP, GHOST_GAP, GHOST_EDGE, Talk, Room, GhostPlace, kit, hit_area, print_key, label_online, segmented_press_over, ghost_paper, ghost_beside, ghost_place, ghost_flying, write_layer, icon_layer, write_bar, is_busy_dialog};
 
 /// Thumbnails per row in the gallery, and their size in points.
 pub(crate) const THUMB: f32 = 80.0;
@@ -202,24 +202,25 @@ pub(crate) const STAGE_FOOT_GAP: f32 = 10.0;
 pub(crate) const HEADER_SCENE_GAP: f32 = 14.0;
 
 /// The canvas header's height in Text mode with no tagline line: its 6 pt top and bottom padding
-/// round the 28 pt head row (the favourite star tile and Reset). In the other modes `title_card`
-/// draws no star, so the 24 pt Reset button sets the row and the header is 4 pt shorter
-/// (`CANVAS_HEADER_NO_STAR_H`). A tagline adds its own line plus the 2 pt column gap
-/// (`CANVAS_TAGLINE_H`). `canvas_header_h` reserves that much room for the header inside the drop
-/// zone; the headless `canvas_header_height_matches_canvas_header_h_in_every_mode` test pins these
-/// numbers against the laid-out `canvas-header` rect, so a padding or row change in `title_card`
-/// fails loudly instead of silently eating the ticket's room.
-pub(crate) const CANVAS_HEADER_H: f32 = 40.0;
+/// round the head row, whose tallest piece is now the 32 pt preview-export tiles (`title_card`
+/// draws them in every mode, past the 28 pt favourite star and the 24 pt Reset button). A tagline
+/// adds its own line plus the 2 pt column gap (`CANVAS_TAGLINE_H`). `canvas_header_h` reserves
+/// that much room for the header inside the drop zone; the headless
+/// `canvas_header_height_matches_canvas_header_h_in_every_mode` test pins these numbers against
+/// the laid-out `canvas-header` rect, so a padding or row change in `title_card` fails loudly
+/// instead of silently eating the ticket's room.
+pub(crate) const CANVAS_HEADER_H: f32 = 44.0;
 
-/// The canvas header's height outside Text mode, where there is no star tile: the same 6 pt top
-/// and bottom padding round the 24 pt Reset button.
-pub(crate) const CANVAS_HEADER_NO_STAR_H: f32 = 36.0;
+/// The canvas header's height outside Text mode, where there is no star tile: the export tiles
+/// still draw there, so the same 6 pt top and bottom padding round the same 32 pt row and the
+/// bases coincide.
+pub(crate) const CANVAS_HEADER_NO_STAR_H: f32 = 44.0;
 
 pub(crate) const CANVAS_TAGLINE_H: f32 = 17.0;
 
-/// How tall the canvas header is on this ticket: the favourite star exists only in Text mode
-/// (`title_card`), so the head row is 28 pt there and 24 pt elsewhere; the tagline line appears
-/// exactly when `title_card` draws one (a themed Text ticket with words to say).
+/// How tall the canvas header is on this ticket: the 32 pt export tiles set the head row in
+/// every mode (the favourite star is Text-only and shorter); the tagline line appears exactly
+/// when `title_card` draws one (a themed Text ticket with words to say).
 pub(crate) fn canvas_header_h(s: &App) -> f32 {
     let base = if s.mode == Mode::Text { CANVAS_HEADER_H } else { CANVAS_HEADER_NO_STAR_H };
     let tagline = s.mode == Mode::Text && s.theme != render::Theme::Plain && !s.theme.tagline().is_empty();
@@ -767,11 +768,66 @@ pub(crate) fn measurement_badge(s: &App, fit: f32) -> String {
     }
 }
 
+/// The accessible name and tooltip of the canvas header's copy-export tile.
+pub(crate) const EXPORT_COPY_PNG_LABEL: &str = "Copy preview as PNG";
+
+/// The accessible name and tooltip of the canvas header's save-export tile.
+pub(crate) const EXPORT_SAVE_PNG_LABEL: &str = "Save preview as PNG";
+
+/// The status line after the preview was copied to the clipboard as a PNG.
+pub(crate) const EXPORT_COPY_PNG_DONE: &str = "Preview copied as PNG";
+
+/// The status line after the preview was written to the chosen file as a PNG.
+pub(crate) const EXPORT_SAVE_PNG_DONE: &str = "Preview saved as PNG";
+
+/// The preview as a clipboard image, ready for `Tx::copy_rich`: the encoded PNG, or why there is
+/// no image to copy (nothing composed yet, or bytes Rune will not take as a PNG). Split from the
+/// press handler so the copy logic is testable without a real clipboard.
+pub(crate) fn preview_png_clipboard(s: &App) -> Result<rune::ClipboardContent, String> {
+    let bytes = s.encode_preview_png()?;
+    rune::ClipboardImage::from_png(bytes)
+        .map(|image| rune::ClipboardContent::default().with_image(image))
+        .ok_or_else(|| "The preview could not be copied as a PNG.".to_string())
+}
+
+/// Write the encoded preview PNG to `path`. Split from the save dialog's answer so the write —
+/// and its errors — are testable without a dialog.
+pub(crate) fn write_preview_png_to(s: &App, path: &std::path::Path) -> Result<(), String> {
+    let bytes = s.encode_preview_png()?;
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+/// One compact export tile of the canvas header: a 32 pt square wearing the kit's hover and
+/// (pre-compensated) press washes, like the copies stepper's keys. While `disabled` it carries
+/// no press handler at all — Rune's own disabled buttons drop theirs too — and it takes no focus.
+fn export_png_tile(key: &'static str, label: &'static str, glyph: &'static rune::Icon, disabled: bool, on_press_tx: impl Fn(&mut App, &mut Tx) + 'static) -> El {
+    let mut tile = row()
+        .key(key)
+        .role("button")
+        .label(label.to_string())
+        .help(label.to_string())
+        .focusable(true)
+        .disabled(disabled)
+        .size(32.0, 32.0)
+        .radius(8.0)
+        .center()
+        .fill(Color::WHITE.alpha(0.04))
+        .child(icon(glyph, 16.0).color(if disabled { dim() } else { ink() }).a11y_hidden());
+    if !disabled {
+        tile = tile
+            .hover(kit().c.hover)
+            .press(segmented_press_over(kit().c.hover, kit().c.pressed))
+            .on_press_tx(on_press_tx);
+    }
+    tile
+}
+
 /// The compact canvas header above the paper: the ticket's name and its measurement on the
-/// left, the favourite star and Reset on the right, and on a themed ticket its tagline as one
-/// quiet line under the name. It is at least 380 pt wide (a label preview is only 252 pt, which
-/// crushed the name between the badge, the star and Reset), and its own padding holds Reset
-/// whole: the button used to be nested inside the 28 pt star row and was clipped.
+/// left, the favourite star, the preview-export tiles and Reset on the right, and on a themed
+/// ticket its tagline as one quiet line under the name. It is at least 380 pt wide (a label
+/// preview is only 252 pt, which crushed the name between the badge, the star and Reset), and
+/// its own padding holds Reset whole: the button used to be nested inside the 28 pt star row
+/// and was clipped.
 pub(crate) fn title_card(s: &App, fit: f32) -> El {
     let theme = s.theme;
     let fav = s.is_fav_theme(theme);
@@ -850,6 +906,61 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
                 ),
         );
     }
+    // The preview export tiles: copy the composed ticket as a PNG image, or save it to a file.
+    // Both are inert while nothing is composed (`s.composed` is an error: the tile then wears no
+    // handler), and both sit between the star and Reset so Reset keeps the header's right edge.
+    let export_disabled = s.composed.is_err();
+    head = head.child(export_png_tile(
+        "export-copy-png",
+        EXPORT_COPY_PNG_LABEL,
+        &glyphs::COPY,
+        export_disabled,
+        |s: &mut App, tx: &mut Tx| match preview_png_clipboard(s) {
+            Ok(content) => {
+                tx.copy_rich(content);
+                s.error = None;
+                s.error_at = None;
+                s.status = EXPORT_COPY_PNG_DONE.into();
+                s.touch();
+            }
+            Err(e) => {
+                s.error = Some(e);
+                s.touch();
+            }
+        },
+    ));
+    head = head.child(export_png_tile(
+        "export-save-png",
+        EXPORT_SAVE_PNG_LABEL,
+        &glyphs::FILE_IMAGE,
+        export_disabled,
+        |_: &mut App, tx: &mut Tx| {
+            let options = FileDialogOptions { title: "Save ticket preview".into(), ..Default::default() }
+                .filter("PNG image", &["png"]);
+            tx.save_file(options, |s: &mut App, result, _| match result {
+                Ok(Some(path)) => {
+                    match write_preview_png_to(s, &path) {
+                        Ok(()) => {
+                            s.error = None;
+                            s.error_at = None;
+                            s.status = EXPORT_SAVE_PNG_DONE.into();
+                        }
+                        Err(e) => s.error = Some(e),
+                    }
+                    s.touch();
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // A dialog already showing (a second click, a slow native dialog) is not a
+                    // failure worth a banner — the library's file buttons ignore it the same way.
+                    let why = e.to_string();
+                    if !is_busy_dialog(&why) {
+                        s.error = Some(why);
+                    }
+                }
+            });
+        },
+    ));
     // Reset is a sibling of the star, never its child, and the bar's 6 pt vertical padding gives
     // the kit button its whole height.
     head = head.child(
@@ -1655,8 +1766,10 @@ mod tests {
             let (title, title_visible) = by_text(theme.name());
             let (badge, badge_visible) = by_text(&badge_text);
             let fav = rect(&rt, "stage-fav");
+            let copy = rect(&rt, "export-copy-png");
+            let save = rect(&rt, "export-save-png");
             let reset = rect(&rt, "stage-reset");
-            for (what, r) in [("title", title), ("badge", badge), ("stage-fav", fav), ("Reset", reset)] {
+            for (what, r) in [("title", title), ("badge", badge), ("stage-fav", fav), ("Copy PNG", copy), ("Save PNG", save), ("Reset", reset)] {
                 assert!(inside(r, header), "{theme:?}: {what} {:?} leaves the header {:?}", r, header);
             }
             // The name and the badge are drawn whole: nothing is clipped away by the bar.
@@ -1667,7 +1780,9 @@ mod tests {
             // Left to right, no two of them sit on each other.
             assert!(title[0] + title[2] <= badge[0] + 0.75, "{theme:?}: title {:?} crowds the badge {:?}", title, badge);
             assert!(badge[0] + badge[2] <= fav[0] + 0.75, "{theme:?}: badge {:?} crowds the star {:?}", badge, fav);
-            assert!(fav[0] + fav[2] <= reset[0] + 0.75, "{theme:?}: star {:?} crowds Reset {:?}", fav, reset);
+            assert!(fav[0] + fav[2] <= copy[0] + 0.75, "{theme:?}: star {:?} crowds Copy PNG {:?}", fav, copy);
+            assert!(copy[0] + copy[2] <= save[0] + 0.75, "{theme:?}: Copy PNG {:?} crowds Save PNG {:?}", copy, save);
+            assert!(save[0] + save[2] <= reset[0] + 0.75, "{theme:?}: Save PNG {:?} crowds Reset {:?}", save, reset);
         }
     }
 
@@ -1847,10 +1962,10 @@ mod tests {
     #[test]
     fn canvas_header_height_matches_canvas_header_h_in_every_mode() {
         // `canvas_header_h` reserves the header's room inside the drop zone and shifts TK's rect,
-        // so it must match what `title_card` really lays out: Text has the 28 pt star tile beside
-        // Reset (40 pt with its padding), the other modes only the 24 pt Reset button (36 pt),
-        // and only a themed Text ticket adds the tagline line. A padding or row change in
-        // `title_card` must fail here instead of silently moving the ticket's room.
+        // so it must match what `title_card` really lays out: the 32 pt export tiles set the head
+        // row in every mode (44 pt with its padding), beside the Text-only star, and only a themed
+        // Text ticket adds the tagline line. A padding or row change in `title_card` must fail
+        // here instead of silently moving the ticket's room.
         let cases: [(&str, fn(&mut App), bool); 5] = [
             ("Text Plain", |s| {
                 s.text = rune::TextEdit::new("Hello");
@@ -1888,7 +2003,7 @@ mod tests {
             let header = rect(&rt, "canvas-header");
             assert!((header[3] - want).abs() <= 1.0, "{name}: the laid-out header is {} pt tall, canvas_header_h says {want}", header[3]);
         }
-        // The named bases behind the helper: Text 40, other modes 36, tagline line 17.
+        // The named bases behind the helper: both modes 44 (the export tiles set the row), tagline line 17.
         let mut plain = App::default();
         assert_eq!(canvas_header_h(&plain), CANVAS_HEADER_H);
         plain.set_theme(render::Theme::Receipt);
@@ -2257,6 +2372,184 @@ mod tests {
             .find(|e| !e.exiting && e.text.as_deref() == Some("30×14 mm · 100%"))
             .expect("the label badge text is missing");
         assert_ne!(badge.role, "button", "the label badge became a button");
+    }
+
+    #[test]
+    fn export_png_tiles_sit_inside_the_header_at_label_and_pocket_widths() {
+        let inside = |inner: [f32; 4], outer: [f32; 4]| {
+            inner[0] >= outer[0] - 0.75
+                && inner[1] >= outer[1] - 0.75
+                && inner[0] + inner[2] <= outer[0] + outer[2] + 0.75
+                && inner[1] + inner[3] <= outer[1] + outer[3] + 0.75
+        };
+        // Pocket: the header is the 400 pt preview wide, and both tiles are whole inside it.
+        let pocket = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.text = rune::TextEdit::new("Write me");
+            s.refresh();
+        });
+        assert!(!pocket.state.on_a_label_printer(), "the scene is a pocket printer");
+        assert!(!pocket.state.composed.is_err(), "the pocket scene must have a composed preview");
+        let header = rect(&pocket, "canvas-header");
+        assert!(header[2] >= 400.0 - 0.75, "pocket header is {} pt wide, under 400: {:?}", header[2], header);
+        for (key, label) in [("export-copy-png", EXPORT_COPY_PNG_LABEL), ("export-save-png", EXPORT_SAVE_PNG_LABEL)] {
+            assert!(has_key(&pocket, key), "the pocket header lost {key}");
+            let tile = element_with(&pocket, key);
+            assert_eq!(tile.role, "button", "{key} is not a button");
+            assert_eq!(tile.label.as_deref(), Some(label), "{key} lost its accessible name");
+            assert_eq!(tile.help.as_deref(), Some(label), "{key} lost its tooltip");
+            assert!(tile.focusable, "{key} must be focusable while a preview is composed");
+            assert!((tile.rect[2] - 32.0).abs() <= 1.0 && (tile.rect[3] - 32.0).abs() <= 1.0, "{key} is not the compact 32 pt tile: {:?}", tile.rect);
+            assert!(inside(tile.rect, header), "{key} {:?} leaves the pocket header {:?}", tile.rect, header);
+            assert!(tile.visible[2] >= tile.rect[2] - 0.75 && tile.visible[3] >= tile.rect[3] - 0.75,
+                "{key} is clipped inside the pocket header: visible {:?} of {:?}", tile.visible, tile.rect);
+        }
+        let copy = rect(&pocket, "export-copy-png");
+        let save = rect(&pocket, "export-save-png");
+        let reset = rect(&pocket, "stage-reset");
+        assert!(copy[0] + copy[2] <= save[0] + 0.75, "Copy PNG {:?} crowds Save PNG {:?}", copy, save);
+        assert!(save[0] + save[2] <= reset[0] + 0.75, "Save PNG {:?} crowds Reset {:?}", save, reset);
+
+        // Label: the preview is only 252 pt, so the header holds its 380 pt minimum — and both
+        // tiles still sit whole inside it, left of Reset.
+        let label = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.preferred_kind = Some(protocol::Kind::Label);
+            s.set_theme(render::Theme::LabelName);
+            s.text = rune::TextEdit::new("Label");
+            s.refresh();
+        });
+        assert!(label.state.on_a_label_printer(), "the scene is a label printer");
+        assert!(!label.state.composed.is_err(), "the label scene must have a composed preview");
+        let header = rect(&label, "canvas-header");
+        assert!(header[2] >= 380.0 - 0.75, "label header is {} pt wide, under the 380 minimum: {:?}", header[2], header);
+        for key in ["export-copy-png", "export-save-png"] {
+            assert!(has_key(&label, key), "the label header lost {key}");
+            let tile = rect(&label, key);
+            assert!(inside(tile, header), "{key} {:?} leaves the label header {:?}", tile, header);
+        }
+        let save = rect(&label, "export-save-png");
+        let reset = rect(&label, "stage-reset");
+        assert!(save[0] + save[2] <= reset[0] + 0.75, "label Save PNG {:?} crowds Reset {:?}", save, reset);
+    }
+
+    #[test]
+    fn export_png_tiles_are_disabled_and_inert_without_a_composed_preview() {
+        let mut rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.text = rune::TextEdit::new("Write me");
+            s.refresh();
+            s.composed = Err("nothing composed".to_string());
+            s.status = "before".to_string();
+        });
+        assert!(rt.state.composed.is_err(), "the fixture must have nothing composed");
+        for key in ["export-copy-png", "export-save-png"] {
+            assert!(has_key(&rt, key), "the header lost {key} entirely instead of disabling it");
+            let tile = element_with(&rt, key);
+            assert_eq!(tile.role, "button", "{key} is not a button");
+            assert!(!tile.focusable, "{key} stays focusable while nothing is composed");
+        }
+        // A press on either disabled tile changes nothing: no status, no error, no dialog.
+        for key in ["export-copy-png", "export-save-png"] {
+            let at = center_of(&rt, key);
+            click_at(&mut rt, at);
+            assert_eq!(rt.state.status, "before", "clicking disabled {key} changed the status");
+            assert!(rt.state.error.is_none(), "clicking disabled {key} raised an error: {:?}", rt.state.error);
+            assert!(rt.file_dialog().is_none(), "clicking disabled {key} opened a dialog");
+        }
+    }
+
+    #[test]
+    fn export_copy_png_tile_copies_the_preview_and_sets_the_status() {
+        let mut rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.text = rune::TextEdit::new("Write me");
+            s.refresh();
+        });
+        assert!(!rt.state.composed.is_err(), "the scene must have a composed preview");
+        let at = center_of(&rt, "export-copy-png");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.status, EXPORT_COPY_PNG_DONE, "copying the preview did not say so");
+        assert!(rt.state.error.is_none(), "copying the preview raised an error: {:?}", rt.state.error);
+    }
+
+    #[test]
+    fn export_save_png_tile_asks_for_a_png_file_and_writes_the_preview_there() {
+        let mut rt = scene(1140.0, |s| {
+            s.drawer_open = false;
+            s.text = rune::TextEdit::new("Write me");
+            s.refresh();
+        });
+        assert!(!rt.state.composed.is_err(), "the scene must have a composed preview");
+        let path = std::env::temp_dir().join(format!("tronic-tp308-preview-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        let at = center_of(&rt, "export-save-png");
+        click_at(&mut rt, at);
+        let (kind, options) = rt.file_dialog().expect("the save tile asked for no dialog");
+        assert_eq!(kind, rune::FileDialogKind::Save, "the tile opened the wrong kind of dialog");
+        assert_eq!(options.title, "Save ticket preview", "the dialog lost its title");
+        assert!(options.filters.iter().any(|(name, exts)| name == "PNG image" && exts.len() == 1 && exts[0] == "png"),
+            "the dialog lost its PNG filter: {:?}", options.filters);
+        // A second press while the dialog is open is refused by Rune ("already open") and the
+        // tile ignores it: no banner, and the first dialog is still the one showing.
+        let at = center_of(&rt, "export-save-png");
+        click_at(&mut rt, at);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.file_dialog().is_some(), "the second press replaced the open dialog");
+        assert!(rt.state.error.is_none(), "a refused second dialog raised a banner: {:?}", rt.state.error);
+
+        rt.resolve_file_dialog(Some(path.clone())).expect("the dialog vanished before its answer");
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.file_dialog().is_none(), "the answered dialog stayed open");
+        assert_eq!(rt.state.status, EXPORT_SAVE_PNG_DONE, "saving the preview did not say so");
+        assert!(rt.state.error.is_none(), "saving the preview raised an error: {:?}", rt.state.error);
+        let written = std::fs::read(&path).expect("the save tile wrote no file at the chosen path");
+        assert!(written.starts_with(b"\x89PNG\r\n\x1a\n"), "the written file is not a PNG");
+        assert_eq!(written, rt.state.encode_preview_png().expect("the preview still encodes"),
+            "the written file is not the current preview");
+        let _ = std::fs::remove_file(&path);
+
+        // Cancelling the next dialog changes nothing.
+        let at = center_of(&rt, "export-save-png");
+        click_at(&mut rt, at);
+        assert!(rt.file_dialog().is_some(), "the save tile asked for no second dialog");
+        rt.resolve_file_dialog(None).expect("the second dialog vanished");
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.status, EXPORT_SAVE_PNG_DONE, "cancelling changed the status");
+        assert!(rt.state.error.is_none(), "cancelling raised an error: {:?}", rt.state.error);
+    }
+
+    #[test]
+    fn export_png_helpers_encode_the_preview_or_report_why_not() {
+        // Nothing composed yet: both helpers refuse with the compose error, and write nothing.
+        let mut bare = App::default();
+        let refused = preview_png_clipboard(&bare);
+        assert!(refused.is_err(), "an uncomposed app must refuse the copy");
+        let path = std::env::temp_dir().join(format!("tronic-tp308-helper-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(write_preview_png_to(&bare, &path), Err(bare.composed.as_ref().unwrap_err().clone()));
+        assert!(!path.exists(), "a refused write left a file behind");
+
+        // Composed: the clipboard content carries exactly the encoded preview PNG, and the
+        // write helper puts the same bytes on disk.
+        bare.text = rune::TextEdit::new("Write me");
+        bare.refresh();
+        assert!(!bare.composed.is_err(), "the fixture must compose");
+        let content = preview_png_clipboard(&bare).expect("a composed preview copies");
+        let image = content.image().expect("the copied content carries no image");
+        assert!(image.png().starts_with(b"\x89PNG\r\n\x1a\n"), "the copied image is not a PNG");
+        assert_eq!(image.png(), bare.encode_preview_png().expect("the preview encodes").as_slice());
+        write_preview_png_to(&bare, &path).expect("writing the composed preview failed");
+        let written = std::fs::read(&path).expect("the helper wrote no file");
+        assert_eq!(written.as_slice(), image.png(), "the written file differs from the copied preview");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
