@@ -151,3 +151,4 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)] mod motion_tests;
