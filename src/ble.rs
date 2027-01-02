@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use btleplug::api::{Central, CharPropFlags, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType};
+use btleplug::api::{Central, CharPropFlags, Characteristic, Manager as _, Peripheral as _, ScanFilter, ValueNotification, WriteType};
 use btleplug::platform::{Adapter, Manager, Peripheral};
-use futures::StreamExt;
+use futures::{Stream, StreamExt};
 use rune::Waker;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -110,6 +110,10 @@ enum Transport {
     RawAtt(raw_att::Conn),
     #[cfg(test)]
     Test,
+    /// Test double: every FF02 write fails and is counted, so a test can prove a job stops at
+    /// its first failed band.
+    #[cfg(test)]
+    TestWriteFails(Arc<std::sync::atomic::AtomicUsize>),
 }
 
 struct Link {
@@ -270,6 +274,8 @@ impl Worker {
                 Transport::RawAtt(_) => {}
                 #[cfg(test)]
                 Transport::Test => {}
+                #[cfg(test)]
+                Transport::TestWriteFails(_) => {}
             }
         }
     }
@@ -388,7 +394,7 @@ impl Worker {
 
             // Get the notification stream before subscribing so the first credit grants and replies
             // are not missed (they can arrive immediately, especially on BlueZ).
-            let mut stream = peripheral.notifications().await.map_err(|e| e.to_string())?;
+            let stream = peripheral.notifications().await.map_err(|e| e.to_string())?;
 
             let status_char = find(protocol::NOTIFY_STATUS)
                 .ok_or("this device has no FF03 status characteristic; flow control will not work")?;
@@ -407,24 +413,7 @@ impl Worker {
                 let credits = credits.clone();
                 let events = self.events.clone();
                 let waker = self.waker.clone();
-                tokio::spawn(async move {
-                    while let Some(n) = stream.next().await {
-                        if n.uuid == Uuid::from_u128(protocol::NOTIFY_REPLY) {
-                            let _ = reply_tx.send(n.value);
-                        } else if n.uuid == Uuid::from_u128(protocol::NOTIFY_STATUS) {
-                            match protocol::parse_status(&n.value) {
-                                Status::Credits(k) => credits.add_permits(k as usize),
-                                Status::Battery(b) => {
-                                    let _ = events.send(Event::Battery(b));
-                                    waker();
-                                }
-                                Status::Other => {}
-                            }
-                        }
-                    }
-                    // The worker detects this task ending and drops the link before emitting
-                    // Disconnected; emitting here would leave its state live (and duplicate the event).
-                })
+                tokio::spawn(pump_notifications(stream, credits, reply_tx, events, waker))
             };
             Ok((write, credits, replies, reader))
         }
@@ -497,6 +486,8 @@ impl Worker {
             Transport::RawAtt(_) => true,
             #[cfg(test)]
             Transport::Test => true,
+            #[cfg(test)]
+            Transport::TestWriteFails(_) => true,
         };
         if !connected {
             return Err("the printer disconnected".into());
@@ -554,12 +545,45 @@ impl Worker {
     }
 }
 
+/// Pump the printer's notifications into the link until the stream ends: FF01 answers go to the
+/// query replies, FF03 credits refill the semaphore a print waits on, battery frames are
+/// reported. When the stream ends (the printer is gone), the credits are closed so a print
+/// waiting on them aborts at once instead of hanging until the credit timeout. The worker
+/// separately notices the reader task ending and drops the link before reporting Disconnected;
+/// emitting here would leave its state live (and duplicate the event).
+async fn pump_notifications(
+    stream: impl Stream<Item = ValueNotification>,
+    credits: Arc<Semaphore>,
+    reply_tx: UnboundedSender<Vec<u8>>,
+    events: Sender<Event>,
+    waker: Waker,
+) {
+    tokio::pin!(stream);
+    while let Some(n) = stream.next().await {
+        if n.uuid == Uuid::from_u128(protocol::NOTIFY_REPLY) {
+            let _ = reply_tx.send(n.value);
+        } else if n.uuid == Uuid::from_u128(protocol::NOTIFY_STATUS) {
+            match protocol::parse_status(&n.value) {
+                Status::Credits(k) => credits.add_permits(k as usize),
+                Status::Battery(b) => {
+                    let _ = events.send(Event::Battery(b));
+                    waker();
+                }
+                Status::Other => {}
+            }
+        }
+    }
+    credits.close();
+}
+
 /// One packet, once the printer has granted a credit for it.
 async fn write_packet(link: &Link, packet: &[u8], credit_wait: Duration) -> Result<(), String> {
     let permit = tokio::time::timeout(credit_wait, link.credits.acquire())
         .await
         .map_err(|_| "the printer stopped accepting data (no credits)".to_string())?
-        .map_err(|e| e.to_string())?;
+        // The reader closes the credits when the notification stream ends: a closed semaphore
+        // means the printer is gone, not that it is merely slow to grant credits.
+        .map_err(|_| "the printer disconnected while waiting for a credit".to_string())?;
     permit.forget();
     match &link.transport {
         Transport::Btleplug { peripheral, write } => peripheral
@@ -570,6 +594,11 @@ async fn write_packet(link: &Link, packet: &[u8], credit_wait: Duration) -> Resu
         Transport::RawAtt(conn) => conn.write_no_rsp(packet),
         #[cfg(test)]
         Transport::Test => Ok(()),
+        #[cfg(test)]
+        Transport::TestWriteFails(attempts) => {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("write failed: simulated link loss".to_string())
+        }
     }
 }
 
@@ -1007,7 +1036,9 @@ mod raw_att {
                 }
             }
         }
-        // Same as the btleplug reader: the worker drops the link first, then reports the end.
+        // Same as the btleplug reader: close the credits so a print waiting on them aborts at
+        // once; the worker drops the link first, then reports the end.
+        credits.close();
     }
 }
 
@@ -1102,10 +1133,12 @@ fn closer(candidate: Option<i16>, current: Option<i16>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, Cmd, Duration, Event, Kind, Link, PrinterInfo, Receiver, Semaphore, Transport, Worker,
-        channel, closer, pick_target, sort_printers, unbounded_channel,
+        Arc, Cmd, Duration, Event, Kind, Link, PrinterInfo, Receiver, Semaphore, Transport, Uuid,
+        ValueNotification, Worker, channel, closer, pick_target, pump_notifications, sort_printers,
+        unbounded_channel,
     };
     use crate::protocol;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A worker without Bluetooth hardware: the transport and the reader are no-ops, so the link
     /// state machine can be exercised on its own.
@@ -1232,5 +1265,126 @@ mod tests {
         assert_eq!(pick_target(&items, Some("Second Label_BLE")), Some(1), "an explicit Label pick still works");
         assert_eq!(pick_target(&[], None), None, "no printer at all: nothing to connect to");
         assert_eq!(pick_target(&items, Some("Unknown")), None, "an unknown name is a miss, never a fallback");
+    }
+
+    /// A worker whose link is fed by a mock notification stream: the test holds the sending end,
+    /// so it chooses which frames arrive and when the stream ends (by dropping the sender).
+    fn worker_with_mock_stream() -> (Worker, Receiver<Event>, tokio::sync::mpsc::UnboundedSender<ValueNotification>) {
+        let (events, received) = channel();
+        let credits = Arc::new(Semaphore::new(0));
+        let (note_tx, mut note_rx) = tokio::sync::mpsc::unbounded_channel::<ValueNotification>();
+        let stream = futures::stream::poll_fn(move |cx| note_rx.poll_recv(cx));
+        let (reply_tx, replies) = unbounded_channel();
+        let reader = tokio::spawn(pump_notifications(
+            stream,
+            credits.clone(),
+            reply_tx,
+            events.clone(),
+            Arc::new(|| {}),
+        ));
+        let worker = Worker {
+            events,
+            waker: Arc::new(|| {}),
+            link: Some(Link {
+                transport: Transport::Test,
+                credits,
+                replies,
+                reader,
+            }),
+        };
+        (worker, received, note_tx)
+    }
+
+    /// An FF03 frame granting n credits, as the printer sends it (01 nn).
+    fn credit_note(n: u8) -> ValueNotification {
+        ValueNotification { uuid: Uuid::from_u128(protocol::NOTIFY_STATUS), value: vec![0x01, n] }
+    }
+
+    #[tokio::test]
+    async fn a_notification_stream_that_ends_mid_print_aborts_the_credit_wait_at_once() {
+        let (worker, received, note_tx) = worker_with_mock_stream();
+        // Two credits for a three-packet job: the third packet waits for a credit.
+        note_tx.send(credit_note(2)).expect("mock stream takes the frame");
+        let job = vec![vec![0x5A; protocol::PACKET_SIZE * 3]];
+        let task = tokio::spawn(async move {
+            let mut worker = worker;
+            worker.handle(Cmd::Print(job)).await;
+            worker
+        });
+        // Let the granted credits be spent, then the printer disappears: the stream ends.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(note_tx);
+        // The pending credit wait must abort now, not after the 8 s credit timeout.
+        let worker = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the print aborts at once, without waiting for the credit timeout")
+            .expect("worker task runs");
+        assert!(worker.link.is_none(), "the link is cleared before Disconnected is reported");
+        assert!(matches!(received.try_recv(), Ok(Event::Disconnected)), "Disconnected comes first");
+        match received.try_recv() {
+            Ok(Event::Error(e)) => {
+                assert!(e.contains("disconnected"), "a clear failure event, got: {e}");
+                assert!(!e.contains("no credits"), "not the credit-timeout error, got: {e}");
+            }
+            _ => panic!("expected the failure event after Disconnected"),
+        }
+        assert!(received.try_recv().is_err(), "no PrintDone and no extra events");
+    }
+
+    #[tokio::test]
+    async fn a_print_whose_credits_keep_coming_completes_normally() {
+        let (worker, received, note_tx) = worker_with_mock_stream();
+        // One credit up front for a two-packet job: the second packet waits for a refill.
+        note_tx.send(credit_note(1)).expect("mock stream takes the frame");
+        let job = vec![vec![0x5A; protocol::PACKET_SIZE * 2]];
+        let task = tokio::spawn(async move {
+            let mut worker = worker;
+            worker.handle(Cmd::Print(job)).await;
+            worker
+        });
+        // The printer grants one more credit while the second packet is waiting.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        note_tx.send(credit_note(1)).expect("mock stream takes the refill");
+        let worker = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the print completes once the credit arrives")
+            .expect("worker task runs");
+        assert!(worker.link.is_some(), "a completed print keeps the link");
+        match received.try_recv() {
+            Ok(Event::Progress(p)) => assert_eq!(p, 1.0, "the final progress event"),
+            _ => panic!("expected the final progress event"),
+        }
+        assert!(matches!(received.try_recv(), Ok(Event::PrintDone)), "PrintDone after the last packet");
+        assert!(received.try_recv().is_err(), "no Disconnected and no Error");
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_stops_the_remaining_bands_and_clears_the_link() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let (events, received) = channel();
+        let credits = Arc::new(Semaphore::new(0));
+        credits.add_permits(8);
+        let replies = unbounded_channel().1;
+        let reader = tokio::spawn(std::future::pending::<()>());
+        let mut worker = Worker {
+            events,
+            waker: Arc::new(|| {}),
+            link: Some(Link {
+                transport: Transport::TestWriteFails(attempts.clone()),
+                credits,
+                replies,
+                reader,
+            }),
+        };
+        // Three packets' worth of job: only the first write is ever attempted.
+        worker.handle(Cmd::Print(vec![vec![0x5A; protocol::PACKET_SIZE * 3]])).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "the job stops at the first failed write");
+        assert!(worker.link.is_none(), "the link is cleared before Disconnected is reported");
+        assert!(matches!(received.try_recv(), Ok(Event::Disconnected)), "Disconnected comes first");
+        match received.try_recv() {
+            Ok(Event::Error(e)) => assert!(e.contains("write failed"), "a clear failure event, got: {e}"),
+            _ => panic!("expected the failure event after Disconnected"),
+        }
+        assert!(received.try_recv().is_err(), "no PrintDone and no extra events");
     }
 }
