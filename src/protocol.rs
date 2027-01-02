@@ -372,20 +372,68 @@ mod tests {
         .check();
     }
 
+    /// Frames that actually reach the battery branches, mixed with raw noise and truncations.
+    /// `parse_battery` accepts exactly `[0x00, n]` with `n <= 100` (a larger value is rejected,
+    /// returning `None` — never clamped); `parse_status` accepts `[0x02, b, 0x00]` with
+    /// `b <= 100` (otherwise `Other`). Uniform random bytes almost never hit those shapes, so
+    /// the crafted prefixes below are what make the `b <= 100` contract bite.
+    fn parser_frame_gen() -> Gen<Vec<u8>> {
+        gens::frequency([
+            // Raw arbitrary bytes: the never-panic net for every parser.
+            (3, gens::bytes_len(0..=8)),
+            // Battery-query reply shape: [0x00, v] plus optional trailing junk.
+            (3, gens::tuple((gens::u8_range(0..=255), gens::vec(gens::u8_range(0..=255), 0..=3))).map(|(v, extra)| {
+                let mut f = vec![0x00, v];
+                f.extend(extra);
+                f
+            })),
+            // Battery-status shape: [0x02, v, 0x00] plus optional trailing junk.
+            (3, gens::tuple((gens::u8_range(0..=255), gens::bool(), gens::vec(gens::u8_range(0..=255), 0..=3))).map(|(v, zero_tail, extra)| {
+                let mut f = vec![0x02, v];
+                if zero_tail {
+                    f.push(0x00);
+                }
+                f.extend(extra);
+                f
+            })),
+            // Truncated shapes: prefixes alone must never panic nor be accepted.
+            (1, gens::constant_from([vec![0x02], vec![0x00], vec![0x02, 100], vec![0x02, 50, 0x01]])),
+        ])
+    }
+
     #[tear_pbt::test]
     fn parsers_never_panic_and_battery_stays_in_range() {
-        property(gens::bytes_len(0..=8), |_cx, frame| {
+        property(parser_frame_gen(), |cx, frame| {
             let _ = parse_status(&frame);
-            let _ = parse_battery(&frame);
             let _ = parse_text(&frame);
             if let Some(b) = parse_battery(&frame) {
+                cx.collect("parse_battery accepted");
                 prop_assert!(b <= 100, "battery parse above 100: {b}");
             }
             if let Status::Battery(b) = parse_status(&frame) {
+                cx.collect("Status::Battery");
                 prop_assert!(b <= 100, "battery status above 100: {b}");
             }
         })
         .check();
+    }
+
+    /// Deterministic proof the battery branches are reachable: every value 0..=100 must be
+    /// accepted by both parsers, every value 101..=255 must be rejected (not clamped).
+    #[test]
+    fn battery_parsers_accept_0_to_100_and_reject_above() {
+        for v in 0u16..=255 {
+            let v = v as u8;
+            let from_query = parse_battery(&[0x00, v]);
+            let from_status = parse_status(&[0x02, v, 0x00]);
+            if v <= 100 {
+                assert_eq!(from_query, Some(v), "query reply {v} must parse");
+                assert_eq!(from_status, Status::Battery(v), "status frame {v} must parse");
+            } else {
+                assert_eq!(from_query, None, "query reply {v} above 100 must be rejected");
+                assert_eq!(from_status, Status::Other, "status frame {v} above 100 must be rejected");
+            }
+        }
     }
 
     #[tear_pbt::test]
