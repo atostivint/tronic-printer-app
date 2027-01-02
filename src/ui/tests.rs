@@ -57,9 +57,11 @@ fn the_group_is_centred_and_its_footer_stays_close() {
     let k = machine_scale(700.0, 252.0, 527.0);
     assert!(k < 1.0 && k >= MACHINE_MIN, "a narrow stage must shrink the case: {k}");
     assert!(MACHINE_W * k <= 527.0 - 2.0 * STAGE_PAD + 1e-3, "the case runs off the narrow stage");
-    // The printer's foot is the frame's bottom edge: only the column gap lies between it and
-    // the footer. Leftover height belongs above the ticket, never here.
-    assert!(stage_foot_gap() <= STAGE_PAD, "the footer is {} pt below the case", stage_foot_gap());
+    // `stage_foot_gap` now only separates the stage frame from the progress or error row under
+    // it; the drop zone's spare height is split round the centred column, so the machine's foot
+    // no longer rests on the frame's bottom edge. The gap stays within STAGE_PAD so those rows
+    // never drift far from the action dock.
+    assert!(stage_foot_gap() <= STAGE_PAD, "the rows under the stage start {} pt below it", stage_foot_gap());
 }
 
 #[test]
