@@ -2206,12 +2206,26 @@ fn the_frame_pills_stay_inside_the_frames_popover() {
     }
 }
 
+/// Puts the captured settings back on drop — even when an assertion panics — so the
+/// clean-defaults write below can never leave the user's real file behind.
+struct RestoreSettingsOnDrop {
+    original: crate::settings::Settings,
+}
+
+impl Drop for RestoreSettingsOnDrop {
+    fn drop(&mut self) {
+        if let Some(path) = crate::settings::path() {
+            crate::settings::save_to(&path, &self.original);
+        }
+    }
+}
+
 #[test]
 fn atelier_hooks_start_closed_and_empty() {
     // App::default restores the saved folded families, so "at startup" needs a clean
-    // settings file to mean the same on every machine; the original goes back after.
+    // settings file to mean the same on every machine; the guard puts the original back.
     let _lock = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let original = crate::settings::load();
+    let _restore = RestoreSettingsOnDrop { original: crate::settings::load() };
     if let Some(path) = crate::settings::path() {
         crate::settings::save_to(&path, &crate::settings::Settings::default());
     }
@@ -2219,9 +2233,6 @@ fn atelier_hooks_start_closed_and_empty() {
     assert_eq!(app.active_popover, None, "no popover is open at startup");
     assert!(app.theme_search_text().is_empty(), "the theme search starts empty");
     assert!(app.collapsed_families.is_empty(), "no family is folded at startup");
-    if let Some(path) = crate::settings::path() {
-        crate::settings::save_to(&path, &original);
-    }
 }
 
 #[test]
