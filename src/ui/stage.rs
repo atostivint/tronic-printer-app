@@ -881,7 +881,6 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
         head = head.child(
             row()
                 .key("stage-fav")
-                .role("button")
                 .label(fav_label(fav).to_string())
                 .size(28.0, 28.0)
                 .radius(8.0)
