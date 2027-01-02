@@ -45,6 +45,11 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
                 layer = layer.child(write_box(s, &r.key, x, y, w, h));
             }
         } else {
+            let label = if r.key == "body" {
+                "Text"
+            } else {
+                s.theme.fields().iter().find(|f| f.key == r.key).map(|f| f.label).unwrap_or("Text")
+            };
             let key = r.key.clone();
             // The frame sits outside the part, so it never crosses what the ticket printed there:
             // grown past the glyphs. It is the press target itself: press it to start writing there.
@@ -53,6 +58,8 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
             // writing there, lit up under the pointer. No separate invisible box anymore.
             layer = layer.child(
                 el().key(format!("outline-{}", r.key))
+                    .role("button")
+                    .label(format!("Edit {label}"))
                     .absolute(bx, by)
                     .size(bw, bh)
                     .radius(7.0)

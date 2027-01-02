@@ -33,8 +33,9 @@ pub(crate) fn update_banner(update: &Update) -> El {
 pub(crate) fn brand(s: &App) -> El {
     let mark = match &s.logo {
         Some(image) => el().key("logo").size(40.0, 40.0).radius(10.0).pixels(image.pixels()),
-        None => el().size(40.0, 40.0).radius(10.0).gradient(coral(), pink()),
+        None => el().key("logo").size(40.0, 40.0).radius(10.0).gradient(coral(), pink()),
     }
+    .label("Tronic Printer logo")
     // Five taps on the mark: the ghost says boo.
     .on_press(|s: &mut App| s.logo_tap());
     // The wordmark keeps a dry line under it, coming up out of the slot like paper out of the

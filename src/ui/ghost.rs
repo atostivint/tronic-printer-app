@@ -144,8 +144,10 @@ pub(crate) fn ghost_beside(s: &App, gaze: (f32, f32)) -> El {
 fn ghost_bubble(s: &App, gaze: (f32, f32), width: f32) -> El {
     let alarm = s.error.is_some();
     let (line, typing) = bubble_line(s);
+    let accessible = format!("Printer assistant: {line}");
     let line = if typing { format!("{line}▌") } else { line };
     col()
+        .label(accessible)
         .items_center()
         .gap(8.0)
         .px(30.0)
@@ -277,6 +279,7 @@ fn ghost_comic(talk: &Talk, alarm: bool) -> El {
         .rotate(std::f32::consts::FRAC_PI_4);
     let mask = el().absolute((w - 24.0) / 2.0, h - 4.0).size(24.0, 5.0).fill(paper);
     col()
+        .label(format!("Printer assistant: {}", talk.text))
         .w(w)
         .h(h)
         .rotate(GHOST_TILT)
@@ -390,6 +393,8 @@ pub(crate) fn ghost_flying(
     // `room` is TK's window room, captured at build time: `memo::layout` cannot be read from an
     // event (it answers only inside a view build, so it is `None` and swallows the move).
     let face = col()
+        .key("ghost-drag-face")
+        .label("Move printer assistant")
         .w(GHOST_BODY_W)
         .h(GHOST_BODY_H)
         .center()
