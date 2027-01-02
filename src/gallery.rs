@@ -13,11 +13,16 @@ pub const EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "bmp", "gif", "webp"];
 /// Pictures read from a folder, newest first. A folder with more is cut here.
 const MAX_ENTRIES: usize = 500;
 /// Default number of thumbnails. Decoding 500 big JPEGs into GPU textures is expensive; 96 fills
-/// a screen and a little scrolling without making the window open slowly.
+/// a screen and a little scrolling without making the window open slowly. Kept below
+/// [`MAX_LIMIT`] on purpose (#403): fresh installs are unaffected by the lower ceiling, only a
+/// saved value above it is clamped (see `settings::parse`).
 pub const DEFAULT_LIMIT: usize = 96;
 /// Ceiling for the saved setting: the folder still keeps 500 names, but never decodes more than
-/// this many pictures at once.
-pub const MAX_LIMIT: usize = 240;
+/// this many pictures at once. Lowered from 240 to 120 (#403, audit #352): every thumbnail in
+/// the window costs a decode, file IO and transient full-size memory, so halving the ceiling
+/// bounds all three without changing the default. Mirrors `settings::MAX_GALLERY_LIMIT`; a test
+/// in this file (and one in `app::tests`) keeps the two ceilings equal.
+pub const MAX_LIMIT: usize = 120;
 /// How often the folder is looked at while it is watched (auto-print) or on screen (Image tab,
 /// drawer open). Off screen with the watcher off, `App::tick_gallery` does not look at all and
 /// asks for no wake-up; coming back on screen forces one look (see `request_rescan`).
@@ -234,8 +239,9 @@ pub struct Gallery {
     pub entries: Vec<Entry>,
     pub thumbs: HashMap<PathBuf, Image>,
     /// Thumbnail decodes queued or running on the background thumb workers, so the tick
-    /// thread never decodes a picture itself (#398 follow-up: opening a gallery of 240
-    /// large pictures used to freeze the window for the sum of every decode). A path
+    /// thread never decodes a picture itself (#398 follow-up: opening a gallery at the
+    /// thumbnail ceiling of large pictures used to freeze the window for the sum of every
+    /// decode). A path
     /// stays here from queue_thumbnail until its result is drained; generation tags on
     /// jobs and results let a folder change discard work queued before it.
     thumb_pending: HashSet<PathBuf>,
@@ -960,10 +966,24 @@ mod tests {
     }
 
     #[test]
+    fn the_thumbnail_ceiling_is_120_and_mirrors_the_saved_setting_ceiling() {
+        // #403 lowered both ceilings from the old 240 to 120 (audit #352: decode work, IO and
+        // transient memory grow with every thumbnail in the window). The literal pins the value
+        // so an accidental bump is a deliberate test change; the equality keeps the gallery and
+        // the persisted setting from drifting apart (also checked in `app::tests`).
+        assert_eq!(MAX_LIMIT, 120, "the gallery ceiling was lowered to 120");
+        assert_eq!(crate::settings::MAX_GALLERY_LIMIT, 120, "the settings ceiling was lowered to 120");
+        assert_eq!(MAX_LIMIT, crate::settings::MAX_GALLERY_LIMIT, "the two ceilings agree");
+        assert_eq!(DEFAULT_LIMIT, crate::settings::DEFAULT_GALLERY_LIMIT, "the two defaults agree");
+        assert!(DEFAULT_LIMIT < MAX_LIMIT, "the unchanged default stays below the lowered ceiling");
+    }
+
+    #[test]
     fn the_limit_controls_how_many_thumbnails_are_made() {
         let mut g = Gallery::default();
         let base = days_of(SystemTime::now());
-        g.entries = (0..120).map(|i| at_day(&format!("p{i:03}.png"), base - i)).collect();
+        // More pictures than the ceiling, so the ceiling itself (not the folder size) cuts.
+        g.entries = (0..MAX_LIMIT + 10).map(|i| at_day(&format!("p{i:03}.png"), base - i as i64)).collect();
 
         assert_eq!(g.limit, DEFAULT_LIMIT);
         assert!(DEFAULT_LIMIT > 48, "the old hard cap of 48 is raised");
@@ -973,7 +993,8 @@ mod tests {
         assert_eq!(g.shown().count(), DEFAULT_LIMIT);
 
         g.limit = MAX_LIMIT;
-        assert_eq!(g.recent_entries().len(), 120, "all the pictures when the ceiling allows it");
+        assert_eq!(g.recent_entries().len(), MAX_LIMIT, "the ceiling cuts the newest-first window");
+        assert_eq!(g.recent_entries()[MAX_LIMIT - 1].name, "p119.png");
         g.limit = 10;
         assert_eq!(g.shown().count(), 10);
         assert_eq!(g.recent_entries()[9].name, "p009.png");

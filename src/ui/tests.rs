@@ -1572,7 +1572,7 @@ fn the_gallery_draws_one_caption_per_group() {
 }
 
 /// TP-169: the Gallery pictures segment drives the app setter, so the gallery and the saved
-/// setting follow a headless click on 240.
+/// setting follow a headless click on 120 (the ceiling since #403 lowered it from 240).
 #[test]
 fn gallery_pictures_control_sets_and_persists_the_limit() {
     let _settings_guard = crate::settings::SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1588,16 +1588,16 @@ fn gallery_pictures_control_sets_and_persists_the_limit() {
     let prefix = format!("{}/", control.path);
     let segment = els.iter()
         .find(|e| e.path.starts_with(&prefix) && e.key.as_deref() == Some("segment2"))
-        .unwrap_or_else(|| panic!("no 240 segment under {}", control.path));
-    assert_eq!(segment.label.as_deref(), Some("240"), "the last segment is 240");
+        .unwrap_or_else(|| panic!("no 120 segment under {}", control.path));
+    assert_eq!(segment.label.as_deref(), Some("120"), "the last segment is 120");
     let at = (segment.rect[0] + segment.rect[2] * 0.5, segment.rect[1] + segment.rect[3] * 0.5);
     click_at(&mut rt, at);
     let persisted = crate::settings::load().gallery_limit;
     // Put the file back before asserting, so a failed assertion cannot leave it changed.
     crate::settings::save(&original);
-    assert_eq!(rt.state.gallery.limit, 240, "the control reached the gallery");
-    assert_eq!(rt.state.gallery_limit, 240, "and the app's saved-value mirror");
-    assert_eq!(persisted, 240, "persisted in settings.txt");
+    assert_eq!(rt.state.gallery.limit, 120, "the control reached the gallery");
+    assert_eq!(rt.state.gallery_limit, 120, "and the app's saved-value mirror");
+    assert_eq!(persisted, 120, "persisted in settings.txt");
 }
 
 /// TP-169: the two new gallery controls wrap inside the App card instead of running past it.
@@ -1933,7 +1933,7 @@ fn gallery_limit_accents_the_picked_cell_and_still_clicks() {
     let picked = segment(1);
     assert_eq!(picked.label.as_deref(), Some("96"), "the middle segment is 96");
     assert!(picked.item_selected, "96 is the picked segment");
-    assert!(!segment(0).item_selected && !segment(2).item_selected, "48 and 240 are not picked");
+    assert!(!segment(0).item_selected && !segment(2).item_selected, "48 and 120 are not picked");
 
     // The raised panel behind the picked cell carries the accent; the other two keep the
     // plain, transparent cell fill. `grid_cell(1)` puts that panel exactly under 96.
@@ -1956,7 +1956,7 @@ fn gallery_limit_accents_the_picked_cell_and_still_clicks() {
     };
     assert_eq!(label_ink(1), accent_ink, "the picked label uses the accent's own ink");
     assert_eq!(label_ink(0), muted, "48 keeps the kit's muted ink");
-    assert_eq!(label_ink(2), muted, "240 keeps the kit's muted ink");
+    assert_eq!(label_ink(2), muted, "120 keeps the kit's muted ink");
 
     // Recolouring the kit must not have broken the press handler it was cloned from.
     let mut rt = rt;
@@ -1965,7 +1965,7 @@ fn gallery_limit_accents_the_picked_cell_and_still_clicks() {
     click_at(&mut rt, at);
     let limit = rt.state.gallery.limit;
     crate::settings::save(&original);
-    assert_eq!(limit, 240, "clicking 240 still calls the gallery setter");
+    assert_eq!(limit, 120, "clicking 120 still calls the gallery setter");
 }
 
 /// REVIEW MODE is a notice: its reason uses the bright ink token. A genuine fault keeps red.

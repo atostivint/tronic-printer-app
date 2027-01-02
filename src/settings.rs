@@ -9,11 +9,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// This file is also compiled into `tronic-mcp` (`#[path]`), where there is no renderer to ask, so
 /// the number is written here and a test in `app` keeps the two equal.
 pub const MAX_SPACE_MM: u8 = 50;
-/// Default number of gallery thumbnails (a screenful and a bit of scrolling).
+/// Default number of gallery thumbnails (a screenful and a bit of scrolling). Kept below
+/// [`MAX_GALLERY_LIMIT`] on purpose (#403): lowering the ceiling does not change the default,
+/// only a saved value above the ceiling is clamped on load.
 pub const DEFAULT_GALLERY_LIMIT: usize = 96;
 /// The ceiling for `gallery_limit`: decoding more big JPEGs into GPU textures is too costly, even
-/// though the gallery keeps up to 500 names on disk.
-pub const MAX_GALLERY_LIMIT: usize = 240;
+/// though the gallery keeps up to 500 names on disk. Lowered from 240 to 120 (#403, audit #352)
+/// to bound thumbnail decode work, IO and transient memory; each non-starred picture up to the
+/// limit gets a thumbnail. Mirrors `gallery::MAX_LIMIT`; `parse` clamps a saved value above it,
+/// so a file written under the old ceiling soft-migrates with no manual edit (the next save
+/// writes the normalized value). This file is also compiled into `tronic-mcp`, which has no
+/// gallery to ask, so the number is written here and a test keeps the two ceilings equal.
+pub const MAX_GALLERY_LIMIT: usize = 120;
 
 /// Tests in `ui` and `app` save a copy of the real `settings.txt`, change it, read it back and put
 /// it back. Without a shared lock two of those pairs can overlap and one test reads the other's
@@ -167,6 +174,9 @@ pub fn parse(text: &str) -> Settings {
             s.palette = v.trim().to_ascii_lowercase();
         } else if let Some(v) = line.strip_prefix("gallery_limit=") {
             // A number past the ceiling is cut to it; text that is not a number keeps the default.
+            // Cutting rather than rejecting is the soft migration for a value saved under a
+            // higher ceiling (240 before #403 now loads as 120): no crash, no data loss, no
+            // manual edit, and the next `render` writes the clamped value back.
             s.gallery_limit = v.trim().parse::<usize>().map_or(DEFAULT_GALLERY_LIMIT, |n| n.min(MAX_GALLERY_LIMIT));
         } else if let Some(v) = line.strip_prefix("group_by_date=") {
             s.group_by_date = match v.trim() {
@@ -693,6 +703,29 @@ mod tests {
         assert_eq!(parse("group_by_date=off").group_by_date, false);
         assert_eq!(parse("group_by_date=maybe").group_by_date, true, "garbled keeps the default");
         assert_eq!(parse("gallery_limit=12\ngroup_by_date=off").group_by_date, false, "both lines at once");
+    }
+
+    #[test]
+    fn a_gallery_limit_saved_at_the_old_ceiling_soft_migrates_on_load() {
+        // #403 lowered the ceiling from 240 to 120. A settings.txt written under the old
+        // ceiling must load clamped (never rejected, never a crash, no manual edit), values
+        // inside the new range must survive untouched, and the next save writes the
+        // normalized value back (`render` clamps the same way `parse` does).
+        assert_eq!(MAX_GALLERY_LIMIT, 120, "the settings ceiling was lowered to 120");
+        assert_eq!(DEFAULT_GALLERY_LIMIT, 96, "the default is unchanged");
+        assert!(DEFAULT_GALLERY_LIMIT < MAX_GALLERY_LIMIT, "the default stays below the lowered ceiling");
+
+        let migrated = parse("gallery_limit=240");
+        assert_eq!(migrated.gallery_limit, 120, "saved at the old ceiling, loads at the new one");
+        assert_eq!(migrated.gallery_limit, MAX_GALLERY_LIMIT);
+        assert!(render(&migrated).contains("gallery_limit=120\n"), "the next save normalizes the value");
+        assert!(!render(&migrated).contains("240"), "the old ceiling is not written back");
+
+        assert_eq!(parse("gallery_limit=121").gallery_limit, 120, "just past the new ceiling, the ceiling");
+        let kept = parse("gallery_limit=60");
+        assert_eq!(kept.gallery_limit, 60, "a value inside the range is preserved");
+        assert!(render(&kept).contains("gallery_limit=60\n"), "and saved back as it was");
+        assert_eq!(parse(&render(&kept)).gallery_limit, 60, "and round-trips");
     }
 
     #[test]

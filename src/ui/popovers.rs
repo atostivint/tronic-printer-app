@@ -481,10 +481,10 @@ pub(super) fn app_settings_popover(s: &App) -> El {
         .child(palette_name_grid(s));
     let fx_row = popover_switch_row("app-popover-fx", "Ambient FX", s.fx_on, |s: &mut App| s.set_effects(!s.fx_on));
     let gallery_limit = choice_fit(
-        &["48", "96", "240"],
-        [48usize, 96, 240].iter().position(|&n| n == s.gallery.limit),
+        &["48", "96", "120"],
+        [48usize, 96, 120].iter().position(|&n| n == s.gallery.limit),
         |s, i| {
-            s.set_gallery_limit([48, 96, 240][i]);
+            s.set_gallery_limit([48, 96, 120][i]);
         },
     )
     .key("popover-gallery-limit");
