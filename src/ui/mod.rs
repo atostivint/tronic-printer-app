@@ -28,16 +28,15 @@ use crate::fx;
 use crate::style;
 use crate::version;
 
-/// Escape dismisses the open Atelier popover. Attached with `El::on_key` to the window body
-/// and to the popover layer itself, so it runs while a control in the scene or inside the
-/// popover has focus — before the window's own key handler, the same pattern the text fields
-/// use with `print_key`. Keys typed into a focused text field stay that field's.
-fn escape_closes_popover(s: &mut App, e: &rune::KeyEvent, _: &mut Tx) -> bool {
-    if matches!(e.key, rune::Key::Escape) && s.active_popover.is_some() {
-        s.close_popover();
-        return true;
-    }
-    false
+/// Escape puts one layer away (`App::escape_layer`: editing, then popover, then search,
+/// then drawer — one per press). Attached with `El::on_key` to the window body and to the
+/// popover layer itself, so it runs while a control in the scene or inside the popover has
+/// focus — before the window's own key handler, the same pattern the text fields use with
+/// `print_key`. Delegating to the shared helper is what keeps the layered order ahead of
+/// the popover dismissal popover-only Escape had here. Keys typed into a focused text
+/// field stay that field's.
+fn escape_layer_key(s: &mut App, e: &rune::KeyEvent, _: &mut Tx) -> bool {
+    matches!(e.key, rune::Key::Escape) && s.escape_layer()
 }
 
 /// The active popover in its click-outside backdrop, or nothing when none is open. Toolbar
@@ -49,7 +48,7 @@ fn active_popover_layer(s: &App) -> Option<El> {
         Popover::App => app_settings_popover(s),
         _ => toolbar_popover(s)?,
     };
-    Some(popover_backdrop(panel).on_key(escape_closes_popover))
+    Some(popover_backdrop(panel).on_key(escape_layer_key))
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -113,8 +112,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Pictures dropped on the window from another app: shown here, ready to print.
         .on_drop_files(|s: &mut App, files, _| s.drop_files(files))
         .on_pointer_move(|s: &mut App, p| s.pointer_at = Some((p.x, p.y)))
-        // Escape dismisses the open popover (see escape_closes_popover).
-        .on_key(escape_closes_popover);
+        // Escape puts one layer away (see escape_layer_key).
+        .on_key(escape_layer_key);
     // TK over the whole room below the top bar — over the panels and the stage alike, so his
     // layer is added after the scene; the picture being dragged rides above him, as ever.
     if let Some(tk) = tk {

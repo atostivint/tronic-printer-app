@@ -226,13 +226,15 @@ fn on_focus(s: &mut App, focused: bool, _: &mut Tx) {
 }
 
 /// The Konami code, typed anywhere a text field does not have the keys.
-fn on_key(s: &mut App, e: &KeyEvent, _: &mut Tx) -> bool {
+fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     // A key reached this handler: that is activity, so the ambient pause lifts. Keys a focused
     // text editor takes do NOT pass through here — the editor consumes them first — so typing
     // is stamped separately: `on_input_change` handlers where an editor has one, and otherwise
     // `poll`'s `note_text_input_activity` comparison for `mcp_port` / `preset_name` / `code_text`.
     s.note_activity();
-    if s.key_shortcut(e) {
+    // The Tx-aware entry: only here can a chord see the physical key (AZERTY digits). A chord
+    // this claims never reaches the Konami feed below; plain keys still do, as always.
+    if s.key_shortcut_tx(e, tx) {
         return true;
     }
     match egg::pad_of(&e.key) {

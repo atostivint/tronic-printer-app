@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use rune::{Image, ImageCache, KeyEvent, TextEdit};
+use rune::{Image, ImageCache, KeyEvent, PhysicalKeyCode, TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::ble::{Cmd, DeviceInfo, Event, PrinterInfo};
@@ -1815,10 +1815,17 @@ impl App {
         [Density::Light, Density::Medium, Density::Dark][self.density.min(2)]
     }
 
+    /// Cmd/Ctrl+`c` without Shift or Alt, the chord shape every editor shortcut shares with
+    /// Print: Rune sends a character typed with Cmd (Ctrl off macOS) held as `Key::Command`,
+    /// letters in either case. A plain `Key::Text` never matches, so typing keeps its keys.
+    fn is_command_chord(e: &KeyEvent, c: char) -> bool {
+        let hit = e.is_command(c) || matches!(&e.key, rune::Key::Command(k) if k.eq_ignore_ascii_case(&c));
+        hit && !e.mods.shift && !e.mods.alt
+    }
+
     /// Ctrl+P (Cmd+P on a Mac) is the Print button, wherever the focus is.
     pub fn is_print_shortcut(e: &KeyEvent) -> bool {
-        let p = e.is_command('p') || matches!(&e.key, rune::Key::Command(k) if k.eq_ignore_ascii_case(&'p'));
-        p && !e.mods.shift && !e.mods.alt
+        App::is_command_chord(e, 'p')
     }
 
     /// The shortcut as the button shows it.
@@ -1826,22 +1833,124 @@ impl App {
         if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" }
     }
 
+    /// Ctrl/Cmd+B toggles the library drawer.
+    pub fn is_drawer_shortcut(e: &KeyEvent) -> bool {
+        App::is_command_chord(e, 'b')
+    }
+
+    /// Ctrl/Cmd+K and Ctrl/Cmd+F both find a theme (`open_theme_search`).
+    pub fn is_theme_search_shortcut(e: &KeyEvent) -> bool {
+        App::is_command_chord(e, 'k') || App::is_command_chord(e, 'f')
+    }
+
+    /// The mode a Ctrl/Cmd+1..4 chord asks for, if the press is one. The logical half is
+    /// Rune's `Key::Command('1'..'4')` (the QWERTY digit row under Cmd/Ctrl). The physical
+    /// half is for layouts like AZERTY, whose digit row types symbols unshifted: Ctrl+& there
+    /// arrives as `Key::Command('&')`, so only where the key sits (`Tx::physical_key`, the
+    /// handler's) still says Digit1. Shift is allowed on the physical half — an AZERTY digit
+    /// needs Shift to type at all — but not Alt (AltGr types real characters on Win/Linux)
+    /// and never without Cmd/Ctrl: plain digits stay typing.
+    pub fn mode_shortcut(e: &KeyEvent, physical: Option<PhysicalKeyCode>) -> Option<Mode> {
+        for (d, mode) in [('1', Mode::Text), ('2', Mode::Image), ('3', Mode::Codes), ('4', Mode::Terminal)] {
+            if App::is_command_chord(e, d) {
+                return Some(mode);
+            }
+        }
+        if (e.mods.cmd || e.mods.ctrl) && !e.mods.alt {
+            return match physical {
+                Some(PhysicalKeyCode::Digit1) => Some(Mode::Text),
+                Some(PhysicalKeyCode::Digit2) => Some(Mode::Image),
+                Some(PhysicalKeyCode::Digit3) => Some(Mode::Codes),
+                Some(PhysicalKeyCode::Digit4) => Some(Mode::Terminal),
+                _ => None,
+            };
+        }
+        None
+    }
+
+    /// One Escape press puts one layer away, in strict priority: the ticket box being written
+    /// on, then the open popover, then a non-blank gallery search, then the drawer. True when
+    /// a layer closed. `key_shortcut`, the popover layer's own Escape handler in `ui/mod.rs`
+    /// (which runs before the window handler) and the search box's key handler in
+    /// `ui/library.rs` (which delegates its Escape straight here) all go through this, so the
+    /// order holds whatever has the focus. `print_key` keeps its own editing check ahead of
+    /// delegating — layer 1 again, by its own path. The search layer is trim-based, like the
+    /// gallery filter that trims the query: a whitespace-only query filters nothing, so it is
+    /// not a layer at all.
+    pub fn escape_layer(&mut self) -> bool {
+        if self.editing.is_some() {
+            self.stop_editing();
+        } else if self.active_popover.is_some() {
+            self.close_popover();
+        } else if !self.theme_search_text().trim().is_empty() {
+            self.clear_theme_search();
+        } else if self.drawer_open {
+            self.close_drawer();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Ctrl/Cmd+K/F: the popover goes, any ticket box being written on stops, the Text tab
+    /// comes up through `switch_mode` (the same recomposition a tab click does), and the
+    /// drawer opens with the search box focused and its whole query selected. The focus and
+    /// selection are set on the model, the way Rune's own focus tests do it: a `TextEdit`
+    /// with `focused = true` is a focus request the runtime honours at the next commit (and
+    /// syncs back to `false` when focus moves on or the field unmounts with the drawer), and
+    /// `anchor`/`focus` are the byte offsets of the selection it renders and edits against.
+    /// `Tx::select_all_text` cannot do this job: it drives Rune's read-only selectable-text
+    /// selection, from which editable inputs are excluded, so it selects nothing here.
+    pub fn open_theme_search(&mut self) {
+        self.close_popover();
+        self.stop_editing();
+        if self.mode != Mode::Text {
+            self.switch_mode(Mode::Text);
+        }
+        self.drawer_open = true;
+        let len = self.theme_search.text.len();
+        self.theme_search.anchor = 0;
+        self.theme_search.focus = len;
+        self.theme_search.focused = true;
+        self.touch();
+    }
+
     /// A key the app owns whatever has the focus: true when it was one (and has been dealt with).
+    /// This is the text fields' path (`print_key`, which has no `Tx` to give): the physical
+    /// half of Ctrl+1..4 simply cannot happen here.
     pub fn key_shortcut(&mut self, e: &KeyEvent) -> bool {
+        self.key_shortcut_inner(e, None)
+    }
+
+    /// `key_shortcut` with the handler's `Tx`: the window's own `on_key` (main.rs), the one
+    /// place that can see the physical key (AZERTY digits). The Tx stays for that alone now
+    /// that the theme-search focus/selection is model-side (`open_theme_search`).
+    pub fn key_shortcut_tx(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        self.key_shortcut_inner(e, Some(tx))
+    }
+
+    fn key_shortcut_inner(&mut self, e: &KeyEvent, tx: Option<&mut Tx>) -> bool {
+        let physical = tx.as_ref().and_then(|tx| tx.physical_key());
+        // Print first, as ever: Ctrl+P is the button's own key and no other chord may take it.
         if App::is_print_shortcut(e) {
             self.print();
             return true;
         }
-        // Escape dismisses the open popover first, whatever has the focus (a text field's
-        // handler ends up here too, via print_key): the popover is the topmost thing, and
-        // the drawer Escape below must not swallow its dismissal.
-        if matches!(e.key, rune::Key::Escape) && self.active_popover.is_some() {
-            self.close_popover();
+        // Escape closes exactly one layer, topmost first (`escape_layer`): whatever has the
+        // focus, a field handler ends up here too via print_key.
+        if matches!(e.key, rune::Key::Escape) {
+            return self.escape_layer();
+        }
+        if App::is_drawer_shortcut(e) {
+            self.toggle_drawer();
             return true;
         }
-        // Escape puts the drawer away, wherever the focus is: the stage gets the window back.
-        if matches!(e.key, rune::Key::Escape) && self.drawer_open {
-            self.close_drawer();
+        if App::is_theme_search_shortcut(e) {
+            self.open_theme_search();
+            return true;
+        }
+        if let Some(mode) = App::mode_shortcut(e, physical) {
+            self.switch_mode(mode);
             return true;
         }
         false
