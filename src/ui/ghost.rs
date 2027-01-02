@@ -144,8 +144,10 @@ pub(crate) fn ghost_beside(s: &App, gaze: (f32, f32)) -> El {
 fn ghost_bubble(s: &App, gaze: (f32, f32), width: f32) -> El {
     let alarm = s.error.is_some();
     let (line, typing) = bubble_line(s);
+    let accessible = format!("Printer assistant: {line}");
     let line = if typing { format!("{line}▌") } else { line };
     col()
+        .label(accessible)
         .items_center()
         .gap(8.0)
         .px(30.0)
@@ -261,7 +263,7 @@ fn ghost_fit(line: &str, max_w: f32, room_h: f32) -> String {
 /// The comic bubble the floating ghost talks through: cream paper, a round dark outline, a slight
 /// lean and a tail that grows out of the card's bottom edge at the face. With an error up, the paper
 /// goes a shade warmer and the ink warmer with it: the same card, a quieter alarm.
-fn ghost_comic(talk: &Talk, alarm: bool) -> El {
+fn ghost_comic(talk: &Talk, alarm: bool, accessible: &str) -> El {
     let paper = if alarm { style::ghost_alarm_paper() } else { style::paper() };
     let ink = if alarm { style::ghost_alarm_ink() } else { style::ghost_ink() };
     let (w, h) = (talk.w, talk.h);
@@ -277,6 +279,7 @@ fn ghost_comic(talk: &Talk, alarm: bool) -> El {
         .rotate(std::f32::consts::FRAC_PI_4);
     let mask = el().absolute((w - 24.0) / 2.0, h - 4.0).size(24.0, 5.0).fill(paper);
     col()
+        .label(format!("Printer assistant: {accessible}"))
         .w(w)
         .h(h)
         .rotate(GHOST_TILT)
@@ -390,6 +393,8 @@ pub(crate) fn ghost_flying(
     // `room` is TK's window room, captured at build time: `memo::layout` cannot be read from an
     // event (it answers only inside a view build, so it is `None` and swallows the move).
     let face = col()
+        .key("ghost-drag-face")
+        .label("Move printer assistant")
         .w(GHOST_BODY_W)
         .h(GHOST_BODY_H)
         .center()
@@ -416,9 +421,14 @@ pub(crate) fn ghost_flying(
     // went wrong instead of a joke, and the banner below keeps the exact reason. The card is packed
     // to the foot of the column (`justify_end`), so a shorter line cannot lift the face off its spot.
     let alarm = s.error.is_some();
+    // The visible line is revealed progressively; its accessible name stays on the whole line.
+    let accessible = s.error.as_deref().map_or_else(
+        || s.ghost_line().to_string(),
+        |error| voice::error_talk(error).to_string(),
+    );
     let said = s.error.as_deref().map(|e| error_card(e, talk));
     if let Some(talk) = said.as_ref().or(talk) {
-        stack_el = stack_el.gap(GHOST_TAIL_GAP).child(ghost_comic(talk, alarm));
+        stack_el = stack_el.gap(GHOST_TAIL_GAP).child(ghost_comic(talk, alarm, &accessible));
     }
     stack_el.child(face)
 }

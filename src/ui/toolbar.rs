@@ -212,6 +212,23 @@ fn toolbar_pill(key: &str, label: String, active: bool) -> El {
         .border(if active { 2.0 } else { 1.0 }, if active { coral() } else { style::control_border() })
 }
 
+/// A popover trigger gives Return the same effect as Space. Rune otherwise routes Return on an
+/// ordinary button to the window default; consuming it here avoids focus_highlight, which would
+/// also move focus on hover.
+fn toolbar_popover_trigger(key: &str, label: String, active: bool, popover: Popover) -> El {
+    toolbar_pill(key, label, active)
+        .on_press(move |s: &mut App| s.toggle_popover(popover))
+        .on_key(move |s: &mut App, e: &rune::KeyEvent, tx: &mut Tx| {
+            if e.key != rune::Key::Enter || e.mods != rune::Mods::default() {
+                return false;
+            }
+            if !tx.key_repeat() {
+                s.toggle_popover(popover);
+            }
+            true
+        })
+}
+
 /// A quiet vertical hairline between logical tool groups of the toolbar: 1 pt wide, 20 pt tall.
 fn toolbar_divider(key: &str) -> El {
     el().key(key).w(1.0).h(20.0).fill(Color::WHITE.alpha(0.10)).a11y_hidden()
@@ -250,8 +267,7 @@ fn library_toggle(s: &App) -> El {
 fn font_trigger(s: &App) -> El {
     let choice = s.text_opts.font;
     let active = s.active_popover == Some(Popover::Fonts);
-    let mut pill = toolbar_pill("toolbar-font-trigger", format!("Font: {}", choice.display_name()), active)
-        .on_press(|s: &mut App| s.toggle_popover(Popover::Fonts));
+    let mut pill = toolbar_popover_trigger("toolbar-font-trigger", format!("Font: {}", choice.display_name()), active, Popover::Fonts);
     if let Some(image) = font_preview(s, choice) {
         pill = pill.child(
             el()
@@ -288,8 +304,7 @@ fn frame_trigger(s: &App) -> Option<El> {
     let name = s.frame.map(FrameId::label).unwrap_or("Frame");
     let active = s.active_popover == Some(Popover::Frames);
     Some(
-        toolbar_pill("toolbar-frame-trigger", format!("Frame: {name}"), active)
-            .on_press(|s: &mut App| s.toggle_popover(Popover::Frames))
+        toolbar_popover_trigger("toolbar-frame-trigger", format!("Frame: {name}"), active, Popover::Frames)
             .child(text(name.to_string()).key("toolbar-frame-trigger-name").font(type_::LABEL).color(ink()))
             .child(
                 icon(&glyphs::CHEVRON_DOWN, 12.0)
@@ -315,8 +330,7 @@ fn pictograms_trigger(s: &App) -> Option<El> {
         return None;
     }
     let active = s.active_popover == Some(Popover::Pictograms);
-    let mut pill = toolbar_pill("toolbar-pictograms-trigger", "Pictograms".to_string(), active)
-        .on_press(|s: &mut App| s.toggle_popover(Popover::Pictograms))
+    let mut pill = toolbar_popover_trigger("toolbar-pictograms-trigger", "Pictograms".to_string(), active, Popover::Pictograms)
         .child(text("Pictograms".to_string()).key("toolbar-pictograms-label").font(type_::LABEL).color(ink()));
     if !s.placements.is_empty() {
         pill = pill.child(
@@ -337,8 +351,7 @@ fn pictograms_trigger(s: &App) -> Option<El> {
 /// The Presets trigger.
 fn presets_trigger(s: &App) -> El {
     let active = s.active_popover == Some(Popover::Presets);
-    toolbar_pill("toolbar-presets-trigger", "Presets".to_string(), active)
-        .on_press(|s: &mut App| s.toggle_popover(Popover::Presets))
+    toolbar_popover_trigger("toolbar-presets-trigger", "Presets".to_string(), active, Popover::Presets)
         .child(text("Presets".to_string()).key("toolbar-presets-label").font(type_::LABEL).color(ink()))
         .child(icon(&glyphs::CHEVRON_DOWN, 12.0).color(dim()).a11y_hidden())
 }
@@ -358,8 +371,7 @@ fn print_summary(s: &App) -> String {
 fn print_options_trigger(s: &App) -> El {
     let active = s.active_popover == Some(Popover::PrintOpts);
     let summary = print_summary(s);
-    toolbar_pill("toolbar-print-options-trigger", format!("Print options: {summary}"), active)
-        .on_press(|s: &mut App| s.toggle_popover(Popover::PrintOpts))
+    toolbar_popover_trigger("toolbar-print-options-trigger", format!("Print options: {summary}"), active, Popover::PrintOpts)
         .child(text("Print options".to_string()).key("toolbar-print-options-label").font(type_::LABEL).color(ink()))
         .child(text(summary).key("toolbar-print-options-summary").font(type_::LABEL).color(dim()))
         .child(
@@ -673,8 +685,7 @@ fn image_toolbar_controls(s: &App) -> El {
             s.touch();
         }))
         .child(
-            toolbar_pill("toolbar-image-more", "More".to_string(), more_on)
-                .on_press(|s: &mut App| s.toggle_popover(Popover::ImageMore))
+            toolbar_popover_trigger("toolbar-image-more", "More".to_string(), more_on, Popover::ImageMore)
                 .child(text("More".to_string()).key("toolbar-image-more-label").font(type_::LABEL).color(if more_on { coral() } else { ink() }))
                 .child(
                     icon(&glyphs::CHEVRON_DOWN, 12.0)

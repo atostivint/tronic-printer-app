@@ -68,6 +68,7 @@ pub(crate) fn hero_button(s: &App, label: String, on_case: bool) -> El {
         .role("button")
         .label(label.clone())
         .focusable(true)
+        .disabled(!enabled)
         .w(PRINT_W)
         .h(PRINT_H)
         // The pill's cap is half its height: keep the glyphs that far from either end so a long
@@ -880,7 +881,7 @@ pub(crate) fn title_card(s: &App, fit: f32) -> El {
         head = head.child(
             row()
                 .key("stage-fav")
-                .role("button")
+                .label(fav_label(fav).to_string())
                 .size(28.0, 28.0)
                 .radius(8.0)
                 .center()
@@ -1537,7 +1538,7 @@ pub(crate) fn code_write_layer(s: &App, full: f32) -> El {
             .on_input_change(|s: &mut App, _| s.touch());
         layer = layer.child(el().key("region-code").absolute(x, y).size(w, h).radius(4.0).border(1.0, coral()).fill(style::paper()).child(input));
     } else {
-        layer = layer.child(el().key("region-code").absolute(x, y).size(w, h).radius(4.0).border(1.0, coral().alpha(0.3)).on_press(|s: &mut App| s.edit_region("_code")));
+        layer = layer.child(el().key("region-code").role("button").label("Edit code").absolute(x, y).size(w, h).radius(4.0).border(1.0, coral().alpha(0.3)).on_press(|s: &mut App| s.edit_region("_code")));
     }
     layer
 }
