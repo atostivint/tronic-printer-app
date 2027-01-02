@@ -176,9 +176,9 @@ pub(crate) fn toolbar_slider(key: &'static str, title: &str, value: f32, set: fn
 /// The three looks most pictures want, so the dithering names stay out of the way.
 pub(crate) const LOOKS: [(&str, Dither); 4] = [("Photo", Dither::FloydSteinberg), ("Meme", Dither::Atkinson), ("Line art", Dither::Threshold), ("Soft", Dither::Ordered)];
 
-/// True when the Print space offers a copies count. One print is one label, so the count would
-/// only lie on a label printer; the pocket printer still prints a series.
-pub(crate) fn print_space_shows_copies(label: bool) -> bool {
+/// True when the Print space offers a Space after setting. One print is one label, so a
+/// label printer takes no trailing space; the pocket printer still can.
+pub(crate) fn print_space_offers_space_after(label: bool) -> bool {
     !label
 }
 
@@ -346,7 +346,7 @@ fn presets_trigger(s: &App) -> El {
 /// printer, which prints one tag at a time. Copies stays in the Print Action Dock.
 fn print_summary(s: &App) -> String {
     let density = TOOLBAR_DENSITIES[s.density.min(2)];
-    if print_space_shows_copies(s.on_a_label_printer()) {
+    if print_space_offers_space_after(s.on_a_label_printer()) {
         density.to_string()
     } else {
         format!("{density} · label")
@@ -1856,7 +1856,6 @@ mod tests {
     fn print_opts_popover_anchors_right_under_its_trigger_with_one_scrim() {
         let mut rt = scene(|s| {
             s.density = 1;
-            s.copies = 1;
         });
         click_key(&mut rt, "toolbar-print-options-trigger");
         assert_eq!(rt.state.active_popover, Some(Popover::PrintOpts), "the pill did not open PrintOpts");

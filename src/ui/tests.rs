@@ -518,11 +518,11 @@ fn the_density_choice_holds_its_three_words_whole() {
 }
 
 #[test]
-fn the_label_print_space_has_no_copies() {
-    // One print is one label: a copies count would only lie there.
-    assert!(!print_space_shows_copies(true), "a label printer prints one label at a time");
-    // The pocket printer still prints a series.
-    assert!(print_space_shows_copies(false), "the pocket printer keeps its copies");
+fn the_label_print_space_has_no_space_after() {
+    // One print is one label: there is no trailing space to offer there.
+    assert!(!print_space_offers_space_after(true), "a label printer prints one label at a time");
+    // The pocket printer still takes a Space after.
+    assert!(print_space_offers_space_after(false), "the pocket printer offers Space after");
 }
 
 #[test]
