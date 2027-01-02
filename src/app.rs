@@ -2623,6 +2623,79 @@ impl App {
         }
     }
 
+    /// Shrink a theme thumbnail to fit the gallery tile at twice its drawn size, never
+    /// upscaling: the tile box is 92×118 pt (`ui/library.rs`), so 192×236 px covers it at
+    /// hidpi and on the 80 pt drag ghost. `thumb_rgba` halves the 384-wide ticket to 192 px
+    /// across but keeps the ticket's full height, so a long sample kept hundreds of surplus
+    /// rows — rows its tile could never show, since `pixels_fit(Fit)` height-limits a tall
+    /// ticket to a sliver. Fitting the box (aspect preserved) cuts those to exactly the
+    /// resolution the tile samples. A thumbnail already inside the box is returned untouched,
+    /// byte for byte.
+    ///
+    /// The shrink averages in linear light with an area-weighted box filter, mirroring Rune's
+    /// mip `downsample` (its odd-size path): premultiplied linear-light sums over each
+    /// destination pixel's source rect, weights = overlap areas, then back to sRGB bytes
+    /// capped by the quantized alpha. That is the averaging the tile used to sample from a
+    /// mip; averaging raw sRGB bytes instead would render mixed paper/ink areas far darker
+    /// (a 50% mix is sRGB 188 in linear light, 128 as a byte average).
+    ///
+    /// What this saves is the decoded mip chain the retained `Image` handle carries (Rune
+    /// builds the whole chain from this buffer, ~1.33x the top level) plus the buffer itself.
+    /// It does not shrink the atlas: atlas pages are fixed 1024×1024 allocations, and
+    /// `place()` already selected a ~drawn-size mip before this fit (a few dozen by a few
+    /// hundred pixels for a tall thumb at tile size), so atlas CPU/GPU memory is essentially
+    /// unchanged either way.
+    fn fit_thumb_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
+        const MAX_W: u32 = 192;
+        const MAX_H: u32 = 236;
+        if w <= MAX_W && h <= MAX_H {
+            return (w, h, rgba);
+        }
+        // sRGB byte -> linear light table, the standard piecewise transfer Rune's mip chain
+        // uses (`srgb_decode`), so no powf runs per pixel.
+        let decode: [f32; 256] = std::array::from_fn(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        });
+        // Premultiplied linear value -> sRGB byte, capped by the quantized alpha, nearest
+        // byte (`srgb_encode` then round): the inverse of the decode table above.
+        let encode = |v: f32, a: u8| -> u8 {
+            let v = v.clamp(0.0, a as f32 / 255.0);
+            let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+            (s.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        let scale = (MAX_W as f32 / w as f32).min(MAX_H as f32 / h as f32);
+        let (nw, nh) = (
+            ((w as f32 * scale).round() as u32).clamp(1, MAX_W),
+            ((h as f32 * scale).round() as u32).clamp(1, MAX_H),
+        );
+        let mut out = Vec::with_capacity(nw as usize * nh as usize * 4);
+        for dy in 0..nh {
+            let (y0, y1) = (dy as f32 * h as f32 / nh as f32, (dy + 1) as f32 * h as f32 / nh as f32);
+            for dx in 0..nw {
+                let (x0, x1) = (dx as f32 * w as f32 / nw as f32, (dx + 1) as f32 * w as f32 / nw as f32);
+                let mut sum = [0.0f32; 4];
+                for sy in y0.floor() as u32..(y1.ceil() as u32).min(h) {
+                    let wy = ((sy + 1) as f32).min(y1) - (sy as f32).max(y0);
+                    for sx in x0.floor() as u32..(x1.ceil() as u32).min(w) {
+                        let wx = ((sx + 1) as f32).min(x1) - (sx as f32).max(x0);
+                        let weight = wx * wy;
+                        let i = ((sy * w + sx) * 4) as usize;
+                        let a = rgba[i + 3] as f32 / 255.0;
+                        for c in 0..3 {
+                            sum[c] += decode[rgba[i + c] as usize] * a * weight;
+                        }
+                        sum[3] += a * weight;
+                    }
+                }
+                let avg = sum.map(|v| v / ((x1 - x0) * (y1 - y0)));
+                let a = (avg[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+                out.extend([encode(avg[0], a), encode(avg[1], a), encode(avg[2], a), a]);
+            }
+        }
+        (nw, nh, out)
+    }
+
     /// Draw the next theme that has no small picture yet (all of them when `all`). True while
     /// some are still missing.
     pub fn make_theme_thumbs(&mut self, all: bool) -> bool {
@@ -2638,6 +2711,7 @@ impl App {
                 continue;
             };
             let (w, h, rgba) = render::thumb_rgba(&bitmap);
+            let (w, h, rgba) = Self::fit_thumb_rgba(w, h, rgba);
             let image = cache.rgba(w, h, rgba);
             if rune::is_headless() {
                 let _ = image.wait();

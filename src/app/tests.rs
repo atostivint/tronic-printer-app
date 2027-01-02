@@ -2160,6 +2160,100 @@ use crate::voice;
     }
 
     #[test]
+    fn theme_thumbnails_fit_the_gallery_tile_box_without_upscaling() {
+        // Inside the 192x236 box already: returned byte for byte.
+        let small = vec![200u8; 100 * 80 * 4];
+        let (w, h, px) = App::fit_thumb_rgba(100, 80, small.clone());
+        assert_eq!((w, h), (100, 80), "a small thumbnail changed size");
+        assert_eq!(px, small, "a small thumbnail changed pixels");
+
+        // A tall ticket (192x1000) shrinks by height, keeping its aspect: the width the
+        // tile can ever draw of it at 236 px tall is 45 px, and that is all it keeps.
+        // (Opaque grey: alpha 255, so premultiplication changes nothing.)
+        let mut tall = vec![128u8; 192 * 1000 * 4];
+        for i in (3..tall.len()).step_by(4) {
+            tall[i] = 255;
+        }
+        let (w, h, px) = App::fit_thumb_rgba(192, 1000, tall);
+        assert_eq!((w, h), (45, 236), "a tall thumbnail did not fit the tile box");
+        assert_eq!(px.len(), 45 * 236 * 4, "the fitted buffer is not tightly sized");
+        assert!(px.chunks(4).all(|p| p == [128, 128, 128, 255]), "a uniform thumbnail did not stay uniform");
+
+        // The shrink averages each destination pixel's source block (no stride sampling):
+        // black left half, white right half, at exactly half size in both axes.
+        let mut halves = Vec::with_capacity(384 * 472 * 4);
+        for _y in 0..472 {
+            for x in 0..384 {
+                let v = if x < 192 { 0 } else { 255 };
+                halves.extend([v, v, v, 255]);
+            }
+        }
+        let (w, h, px) = App::fit_thumb_rgba(384, 472, halves);
+        assert_eq!((w, h), (192, 236));
+        assert_eq!(px[95 * 4], 0, "the last black destination column picked up white");
+        assert_eq!(px[96 * 4], 255, "the first white destination column picked up black");
+
+        // Averaging happens inside each block, in linear light — a checkerboard proves both
+        // halves of that, where stride sampling would fail: every destination pixel covers
+        // a 2x2 checker (two black, two white), so any single-sample pick lands on 0 or
+        // 255, while the linear-light average is 0.5, which encodes back to sRGB 188
+        // (0.5 linear -> 1.055 * 0.5^(1/2.4) - 0.055 = 0.7353 -> *255 = 187.5 -> 188; the
+        // same value Rune's own mip test pins for a black/white pair). A raw sRGB byte
+        // average would give 128 instead.
+        let mut checker = Vec::with_capacity(384 * 472 * 4);
+        for y in 0..472 {
+            for x in 0..384 {
+                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+                checker.extend([v, v, v, 255]);
+            }
+        }
+        let (w, h, px) = App::fit_thumb_rgba(384, 472, checker);
+        assert_eq!((w, h), (192, 236));
+        assert_eq!(px[0], 188, "a checkerboard block did not average in linear light at the corner");
+        let mid = (100 * 192 + 100) * 4;
+        assert_eq!(px[mid], 188, "a checkerboard block did not average in linear light in the middle");
+
+        // Fractional ratios weight by overlap area, not by whole blocks: a 300-by-100 frame
+        // (white, one black column at x=150) fits to 192x64, so destination column 96 covers
+        // source [150, 151.5625): the black column weighs 1.0 of the 1.5625 width, giving a
+        // linear average of 0.5625/1.5625 = 0.36 -> sRGB 162 (0.36^(1/2.4) encoded, *255).
+        // Whole-block or stride sampling would land on 0 or 255 there instead.
+        let mut line = Vec::with_capacity(300 * 100 * 4);
+        for _y in 0..100 {
+            for x in 0..300 {
+                let v = if x == 150 { 0 } else { 255 };
+                line.extend([v, v, v, 255]);
+            }
+        }
+        let (w, h, px) = App::fit_thumb_rgba(300, 100, line);
+        assert_eq!((w, h), (192, 64));
+        assert_eq!(px[96 * 4], 162, "the fractional-overlap column did not area-weight the black line");
+        assert_eq!(px[95 * 4], 255, "the column before the line picked up ink");
+    }
+
+    #[test]
+    fn theme_thumbnails_stay_inside_their_memory_bound() {
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let mut app = App { images: Some(ImageCache::new(waker)), ..App::default() };
+        app.make_theme_thumbs(true);
+        assert!(!app.theme_thumbs.is_empty(), "no theme thumbnails were made");
+        let mut total = 0usize;
+        for (theme, image) in &app.theme_thumbs {
+            // Outside a headless Runtime the cache decodes on its worker: wait for it here
+            // (`make_theme_thumbs` only waits itself under `rune::is_headless()`).
+            let _ = image.wait();
+            let [w, h] = image.size().unwrap_or_else(|| panic!("{theme:?} thumbnail never decoded"));
+            assert!(w <= 192 && h <= 236, "{theme:?} thumbnail {w}x{h} is over the 192x236 tile box");
+            total += w as usize * h as usize * 4;
+        }
+        // Retained top-level RGBA for the whole gallery stays bounded: the mip chain Rune
+        // builds from it scales with these bytes (atlas pages are fixed-size, not counted
+        // here). Before the fit, tall samples alone kept 192-wide buffers hundreds of
+        // rows past the tile's need.
+        assert!(total < 12_000_000, "retained theme thumbnail RGBA is {total} bytes");
+    }
+
+    #[test]
     fn every_vendored_pictogram_gets_a_thumbnail() {
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         let mut app = App { images: Some(ImageCache::new(waker)), ..App::default() };
