@@ -107,8 +107,9 @@ pub(crate) fn print_space_shows_copies(label: bool) -> bool {
 /// the Atelier wording is "Normal" for the middle step (index 1).
 const TOOLBAR_DENSITIES: [&str; 3] = ["Light", "Normal", "Dark"];
 
-/// A compact pill used by every trigger and toggle of the editor toolbar. Height 32 and an
-/// 8-pt rhythm keep it inline; the active popover wears a 2 pt accent border.
+/// A compact pill used by every trigger and toggle of the editor toolbar. Height 32 with tight
+/// 6 pt horizontal padding and a 4 pt inner gap keeps it inline even in the widest Text Plain
+/// state at 1000 pt (#345 follow-up); the active popover wears a 2 pt accent border.
 fn toolbar_pill(key: &str, label: String, active: bool) -> El {
     row()
         .key(key)
@@ -117,8 +118,8 @@ fn toolbar_pill(key: &str, label: String, active: bool) -> El {
         .help(label)
         .focusable(true)
         .h(32.0)
-        .px(10.0)
-        .gap(6.0)
+        .px(6.0)
+        .gap(4.0)
         .center_y()
         .radius(10.0)
         .fill(if active { coral().alpha(0.16) } else { Color::TRANSPARENT })
@@ -179,8 +180,11 @@ fn font_trigger(s: &App) -> El {
     } else {
         pill = pill.child(text("Aa".to_string()).key("toolbar-font-trigger-swatch").font(type_::LABEL).color(ink()));
     }
+    // The visible name is capped at 48 pt (the full name stays in the pill's accessible label):
+    // at the old 60 pt cap the longest faces are ~32 pt wider than Sans, which alone ate the
+    // Text Plain row's slack at 1000 pt (#345 follow-up).
     pill
-        .child(text(choice.display_name().to_string()).key("toolbar-font-trigger-name").font(type_::LABEL).color(ink()))
+        .child(text(choice.display_name().to_string()).key("toolbar-font-trigger-name").font(type_::LABEL).color(ink()).max_w(48.0).truncate())
         .child(
             icon(&glyphs::CHEVRON_DOWN, 12.0)
                 .key("toolbar-font-trigger-caret")
@@ -222,11 +226,11 @@ fn pictograms_trigger(s: &App) -> El {
         pill = pill.child(
             el()
                 .key("toolbar-pictogram-count")
-                .h(18.0)
-                .min_w(18.0)
-                .px(4.0)
+                .h(16.0)
+                .min_w(16.0)
+                .px(3.0)
                 .center()
-                .radius(9.0)
+                .radius(8.0)
                 .fill(coral())
                 .child(text(s.placements.len().to_string()).font(type_::LABEL).color(style::on_accent())),
         );
@@ -283,8 +287,8 @@ fn toolbar_ink_choice(key: &str, short: &'static str, full: &'static str, white_
         .focusable(true)
         .focus_selected(on)
         .h(28.0)
-        .px(8.0)
-        .gap(5.0)
+        .px(6.0)
+        .gap(4.0)
         .center_y()
         .radius(8.0)
         .border(if on { 2.0 } else { 1.0 }, if on { coral() } else { Color::WHITE.alpha(0.08) })
@@ -294,7 +298,7 @@ fn toolbar_ink_choice(key: &str, short: &'static str, full: &'static str, white_
         .child(
             el()
                 .key(format!("{key}-swatch"))
-                .size(16.0, 16.0)
+                .size(14.0, 14.0)
                 .radius(4.0)
                 .center()
                 .fill(bg)
@@ -307,10 +311,12 @@ fn toolbar_ink_control(s: &App, inverted: bool, setter: fn(&mut App, bool)) -> E
     let _ = s;
     let paper = style::paper();
     let letter = style::paper_ink();
+    // No "Ink" caption: the A swatches already say polarity, and the words Black/White plus
+    // the accessible phrases carry the meaning. Dropping the caption is what lets the Text
+    // Plain row fit one line at 1000 pt (#345).
     row()
         .gap(4.0)
         .center_y()
-        .child(text("Ink".to_string()).font(type_::LABEL).color(dim()))
         .child(toolbar_ink_choice("toolbar-ink-black", "Black", "Black on white", false, !inverted, paper, letter, setter))
         .child(toolbar_ink_choice("toolbar-ink-white", "White", "White on black", true, inverted, letter, paper, setter))
 }
@@ -367,12 +373,92 @@ fn avatar_pick(s: &App) -> Option<El> {
     )
 }
 
+/// The S/M/L/XL segment of the compact Size control: a short word, accent ink when picked.
+fn size_segment_label(i: usize, on: bool) -> El {
+    text(["S", "M", "L", "XL"][i].to_string())
+        .key("label")
+        .font(if on { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL })
+        .color(if on { style::on_accent() } else { kit().c.text_muted })
+        .truncate()
+        .a11y_hidden()
+}
+
+/// The alignment glyph of the compact Align control: three bars in a 16x10 box, flush left,
+/// centred or flush right. Built from `el()` primitives (rune_kit has no align glyph); the
+/// radio segment carries the accessible name, so the drawing itself stays hidden.
+fn align_glyph(i: usize, on: bool) -> El {
+    let key = ["toolbar-align-glyph-left", "toolbar-align-glyph-center", "toolbar-align-glyph-right"][i];
+    let ink_color = if on { style::on_accent() } else { kit().c.text_muted };
+    let widths = [16.0, 11.0, 14.0];
+    let mut glyph = el().key(key).size(16.0, 10.0).a11y_hidden();
+    for (row_i, w) in widths.iter().enumerate() {
+        let x = match i {
+            0 => 0.0,
+            1 => (16.0 - w) / 2.0,
+            _ => 16.0 - w,
+        };
+        glyph = glyph.child(el().size(*w, 2.0).radius(1.0).fill(ink_color).absolute(x, row_i as f32 * 4.0));
+    }
+    glyph
+}
+
+/// A fixed-width segmented radio group for the Text Plain row (#345): the same shell and
+/// hover/press convention as the Image Look selector, but every segment is narrow enough
+/// (Align at most 22 pt, Size at most 24 pt) that the whole row fits one line at 1000 pt even
+/// in its widest reachable state. `labels` are the accessible names; `glyph(i, on)` draws what
+/// is seen.
+fn compact_segmented(key: &str, labels: &[&str], widths: &[f32], selected: usize, glyph: fn(usize, bool) -> El, pick: fn(&mut App, usize)) -> El {
+    let k = kit();
+    let c = &k.c;
+    let n = labels.len().max(1);
+    let mut root = row()
+        .key(key)
+        .role("radiogroup")
+        .focus_group()
+        .h(28.0)
+        .padding(2.0)
+        .gap(2.0)
+        .center_y()
+        .radius(6.0)
+        .fill(c.layer_01)
+        .box_shadow(rune::Shadow { spread: 0.5, color: c.border_base, ..Default::default() });
+    for (i, label) in labels.iter().enumerate() {
+        let on = i == selected;
+        let mut seg = row()
+            .key(format!("segment{i}"))
+            .role("radio")
+            .label((*label).to_string())
+            .help((*label).to_string())
+            .focusable(true)
+            .focus_selected(on)
+            .focus_ring(2.0, 1.0, c.border_focus)
+            .position_in_set(i + 1, n)
+            .w(widths[i])
+            .h(24.0)
+            .center()
+            .radius(5.0)
+            .fill(if on { coral() } else { Color::TRANSPARENT });
+        // Only an unselected segment wears the hover/press overlays: on the selected one they
+        // would paint over the solid coral fill (same rule as `choice_fit` and the Look selector).
+        if !on {
+            seg = seg.hover(c.hover).press(segmented_press_over(c.hover, c.pressed));
+        }
+        root = root.child(seg.on_press_tx(move |s: &mut App, _: &mut Tx| pick(s, i)).child(glyph(i, on)));
+    }
+    root
+}
+
 /// The Text-mode centre of the toolbar: Font trigger, inline Size/Align/Ink on a plain sheet,
 /// the Frame trigger on any themed ticket, the avatar picker on a theme that has one,
 /// Pictograms and Presets.
 fn text_toolbar_controls(s: &App) -> El {
     let o = s.text_opts;
-    let mut controls = row().key("toolbar-text-controls").gap(8.0).center_y().flex_wrap();
+    // Plain Text is sized to stay on one line at 1000 pt (#345), so it never wraps; a themed
+    // ticket keeps the wrap it had.
+    let mut controls = row().key("toolbar-text-controls").gap(4.0).center_y();
+    if s.theme != Theme::Plain {
+        controls = controls.flex_wrap();
+    }
     // The plain typography row (Font/Size/Align/Ink) is one group; Frame/avatar, then
     // Pictograms/Presets are the next. The divider below marks that seam.
     let mut grouped = s.theme == Theme::Plain;
@@ -381,20 +467,21 @@ fn text_toolbar_controls(s: &App) -> El {
         let align_ix = [Align::Left, Align::Center, Align::Right].iter().position(|a| *a == o.align).unwrap_or(0);
         controls = controls
             .child(font_trigger(s))
-            .child(
-                choice_fit(&["S", "M", "L", "XL"], Some(size_ix), |s, i| {
-                    s.text_opts.px = [22.0, 32.0, 48.0, 72.0][i];
-                    s.touch();
-                })
-                .key("toolbar-size"),
-            )
-            .child(
-                choice_fit(&["Left", "Center", "Right"], Some(align_ix), |s, i| {
+            .child(compact_segmented("toolbar-size", &["S", "M", "L", "XL"], &[20.0, 20.0, 20.0, 24.0], size_ix, size_segment_label, |s, i| {
+                s.text_opts.px = [22.0, 32.0, 48.0, 72.0][i];
+                s.touch();
+            }))
+            .child(compact_segmented(
+                "toolbar-align",
+                &["Align left", "Align center", "Align right"],
+                &[22.0, 22.0, 22.0],
+                align_ix,
+                align_glyph,
+                |s, i| {
                     s.text_opts.align = [Align::Left, Align::Center, Align::Right][i];
                     s.touch();
-                })
-                .key("toolbar-align"),
-            )
+                },
+            ))
             .child(toolbar_ink_control(s, o.invert, |s: &mut App, white_on_black| {
                 s.text_opts.invert = white_on_black;
                 s.touch();
@@ -499,9 +586,12 @@ fn image_toolbar_controls(s: &App) -> El {
         )
 }
 
-/// The Atelier contextual editor toolbar: one horizontal strip (8 pt 12 pt padding, 8 pt gap)
+/// The Atelier contextual editor toolbar: one horizontal strip (8 pt 12 pt padding, 4 pt gap)
 /// with the library toggle on the left, the mode's controls in the middle and the Print options
-/// pill on the right. It wraps rather than clipping when the window is narrow.
+/// pill on the right. It wraps rather than clipping when the window is narrow — except Text
+/// Plain, whose compact controls are sized (and trimmed again for the widest reachable state:
+/// longest font name, pictogram badge, label summary, ×5 copies) for one line at 1000 pt and
+/// must never wrap (#345).
 #[allow(dead_code)]
 pub(super) fn editor_toolbar(s: &App) -> El {
     let mut bar = row()
@@ -509,14 +599,16 @@ pub(super) fn editor_toolbar(s: &App) -> El {
         .w_full()
         .px(12.0)
         .py(8.0)
-        .gap(8.0)
+        .gap(4.0)
         .center_y()
-        .flex_wrap()
         .radius(12.0)
         .fill(panel())
         .border(1.0, Color::WHITE.alpha(0.10))
         .child(library_toggle(s))
         .child(toolbar_divider("toolbar-divider-library"));
+    if !(s.mode == Mode::Text && s.theme == Theme::Plain) {
+        bar = bar.flex_wrap();
+    }
     bar = match s.mode {
         Mode::Text => bar.child(text_toolbar_controls(s)),
         Mode::Image => bar.child(image_toolbar_controls(s)),
@@ -1149,12 +1241,16 @@ mod tests {
     }
 
     fn scene(setup: impl FnOnce(&mut App)) -> rune::Runtime<App> {
+        scene_width(1280.0, 940.0, setup)
+    }
+
+    fn scene_width(width: f32, height: f32, setup: impl FnOnce(&mut App)) -> rune::Runtime<App> {
         let mut app = App::default();
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         app.images = Some(rune::ImageCache::new(waker));
         app.drawer_open = false;
         setup(&mut app);
-        let mut rt = rune::Runtime::new(app, toolbar_view, (1280.0, 940.0), rune::Env::new(false, 1.0));
+        let mut rt = rune::Runtime::new(app, toolbar_view, (width, height), rune::Env::new(false, 1.0));
         for _ in 0..4 {
             rt.invalidate();
             rt.frame(1.0 / 60.0);
@@ -2055,5 +2151,265 @@ mod tests {
         settle(&mut rt);
         assert!(rt.state.presets().is_empty(), "pressing the delete cross did not remove the preset");
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// Asserts the Text Plain row is one line in `rt` at `width`: every group on one centre
+    /// line, pairwise disjoint, the bar one strip tall, and the Print options pill flush with
+    /// the bar's inner right edge. The flush assertion is tight (±1 pt around bar-right − 12,
+    /// the toolbar's own right padding): with `flex_wrap` gone a too-wide row cannot wrap, so
+    /// the pill protrudes past that edge instead — a ±32 pt tolerance let exactly that pass.
+    fn assert_text_plain_one_row(rt: &rune::Runtime<App>, width: f32, state: &str) {
+        let keys = [
+            "toolbar-library-toggle",
+            "toolbar-font-trigger",
+            "toolbar-size",
+            "toolbar-align",
+            "toolbar-ink-black",
+            "toolbar-ink-white",
+            "toolbar-pictograms-trigger",
+            "toolbar-presets-trigger",
+            "toolbar-print-options-trigger",
+        ];
+        let mut rects: Vec<(&str, [f32; 4])> = Vec::new();
+        for key in keys {
+            assert!(has_key(rt, key), "{key} is missing at {width} pt ({state})");
+            rects.push((key, rect_of(rt, key)));
+        }
+        let centers: Vec<f32> = rects.iter().map(|(_, r)| r[1] + r[3] * 0.5).collect();
+        let lo = centers.iter().fold(f32::INFINITY, |a, c| a.min(*c));
+        let hi = centers.iter().fold(f32::NEG_INFINITY, |a, c| a.max(*c));
+        assert!(
+            hi - lo <= 12.0,
+            "Text Plain controls are not on one row at {width} pt ({state}; centre Ys {centers:?}, spread {:.1} pt)",
+            hi - lo
+        );
+        for (i, (ka, a)) in rects.iter().enumerate() {
+            for (kb, b) in &rects[i + 1..] {
+                let disjoint = a[0] + a[2] <= b[0] + 0.5 || b[0] + b[2] <= a[0] + 0.5 || a[1] + a[3] <= b[1] + 0.5 || b[1] + b[3] <= a[1] + 0.5;
+                assert!(disjoint, "{ka} {a:?} overlaps {kb} {b:?} at {width} pt ({state})");
+            }
+        }
+        let bar = rect_of(rt, "editor-toolbar");
+        assert!(bar[3] <= 64.0, "the Text Plain toolbar stacks vertically at {width} pt ({state}; {} pt tall: {bar:?})", bar[3]);
+        let print_r = rect_of(rt, "toolbar-print-options-trigger");
+        let right = print_r[0] + print_r[2];
+        let inner_right = bar[0] + bar[2] - 12.0;
+        assert!(
+            (right - inner_right).abs() <= 1.0,
+            "Print options is not flush right at {width} pt ({state}): right edge {right:.1}, \
+             bar inner right edge {inner_right:.1} (bar {bar:?}, pill {print_r:?}) — \
+             the row overflows the bar instead of fitting it"
+        );
+    }
+
+    #[test]
+    fn text_plain_toolbar_fits_one_row_at_1000_and_1280() {
+        // #345: with the library closed, every Text Plain group — Themes, Font, Size, Align,
+        // Ink (both polarities), Pictograms, Presets and Print options — shares one line at
+        // 1000 pt and at 1280 pt instead of wrapping Print options onto a second row.
+        for width in [1000.0f32, 1280.0] {
+            let rt = scene_width(width, 800.0, |s| {
+                s.mode = Mode::Text;
+                s.theme = Theme::Plain;
+                s.drawer_open = false;
+            });
+            assert_text_plain_one_row(&rt, width, "default state");
+        }
+    }
+
+    #[test]
+    fn text_plain_toolbar_fits_one_row_at_1000_in_widest_reachable_state() {
+        // The default state above is not the widest the row can get: the longest font display
+        // name (capped in the trigger), a non-empty pictogram badge and the widest Print
+        // summary each widen it — by ~70 pt together, against ~22 pt of default slack. Pin
+        // both widest summaries at 1000 pt: the label printer's "Normal · label" and the
+        // pocket printer's "Normal · ×5" (Normal is also the widest density word), with the
+        // longest font by measured advance and a two-digit placement badge (12 placements).
+        let longest_font = FontChoice::ALL
+            .iter()
+            .copied()
+            .max_by(|a, b| {
+                let (wa, _) = rune::text::measure(a.display_name(), &[], type_::LABEL, None);
+                let (wb, _) = rune::text::measure(b.display_name(), &[], type_::LABEL, None);
+                wa.partial_cmp(&wb).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .expect("the font list is not empty");
+        let widest = |s: &mut App| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+            s.drawer_open = false;
+            s.text_opts.font = longest_font;
+            for _ in 0..12 {
+                s.add_icon("heart-fill");
+            }
+            s.density = 1;
+            s.copies = 5;
+        };
+        let pocket = scene_width(1000.0, 800.0, |s| {
+            widest(s);
+            s.preferred_kind = Some(crate::protocol::Kind::Pocket);
+        });
+        assert!(has_key(&pocket, "toolbar-pictogram-count"), "the placements badge is missing with 12 pictograms placed");
+        assert!(has_text(&pocket, "12"), "the two-digit placements badge is not shown");
+        assert!(has_text(&pocket, "Normal · ×5"), "the pocket widest summary is missing");
+        assert_text_plain_one_row(&pocket, 1000.0, "widest pocket state: longest font, badge, Normal · ×5");
+
+        let label = scene_width(1000.0, 800.0, |s| {
+            widest(s);
+            s.preferred_kind = Some(crate::protocol::Kind::Label);
+        });
+        assert!(has_key(&label, "toolbar-pictogram-count"), "the placements badge is missing with 12 pictograms placed");
+        assert!(has_text(&label, "Normal · label"), "the label widest summary is missing");
+        assert_text_plain_one_row(&label, 1000.0, "widest label state: longest font, badge, Normal · label");
+    }
+
+    #[test]
+    fn compact_align_and_ink_keep_accessible_names_and_clicks() {
+        // #345: Align wears drawn bar glyphs (no visible Left/Center/Right words) and Ink
+        // drops its "Ink" caption, but the radio semantics, accessible phrases and clicks
+        // are unchanged — and every Align segment stays at most ~32 pt wide.
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+            s.drawer_open = false;
+        });
+        for word in ["Left", "Center", "Right", "Ink"] {
+            assert!(!has_text(&rt, word), "the wide visible word {word:?} is still drawn in the compact toolbar");
+        }
+        let group = element_with(&rt, "toolbar-align");
+        assert_eq!(group.role, "radiogroup", "toolbar-align lost its radiogroup role");
+        let prefix = format!("{}/", group.path);
+        let segments: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&prefix) && e.key.as_deref().is_some_and(|k| k.starts_with("segment")))
+            .collect();
+        assert_eq!(segments.len(), 3, "the Align control should have three segments");
+        for seg in &segments {
+            assert_eq!(seg.role, "radio", "an Align segment lost its radio role");
+            assert!(seg.rect[2] <= 32.5, "an Align segment is {} pt wide, over the ~32 pt budget: {:?}", seg.rect[2], seg.rect);
+        }
+        for key in ["toolbar-align-glyph-left", "toolbar-align-glyph-center", "toolbar-align-glyph-right"] {
+            assert!(has_key(&rt, key), "{key} glyph is missing");
+            let r = rect_of(&rt, key);
+            assert!(r[2] > 0.0 && r[3] > 0.0, "{key} glyph has no box: {r:?}");
+        }
+        for (label, want) in [("Align left", Align::Left), ("Align center", Align::Center), ("Align right", Align::Right)] {
+            click_role_label(&mut rt, "radio", label);
+            assert_eq!(rt.state.text_opts.align, want, "clicking {label} did not set the alignment");
+        }
+        click_role_label(&mut rt, "radio", "XL");
+        assert_eq!(rt.state.text_opts.px, 72.0, "the compact Size control lost its XL click");
+        click_role_label(&mut rt, "radio", "S");
+        assert_eq!(rt.state.text_opts.px, 22.0, "the compact Size control lost its S click");
+
+        for (key, full) in [("toolbar-ink-black", "Black on white"), ("toolbar-ink-white", "White on black")] {
+            assert_eq!(element_with(&rt, key).label.as_deref(), Some(full), "{key} lost its full accessible name");
+        }
+        assert!(!rt.state.text_opts.invert, "the scene starts black on white");
+        click_key(&mut rt, "toolbar-ink-white");
+        assert!(rt.state.text_opts.invert, "the compact Ink white choice did not invert the text");
+        click_key(&mut rt, "toolbar-ink-black");
+        assert!(!rt.state.text_opts.invert, "the compact Ink black choice did not clear the inversion");
+    }
+
+    /// The `segment{ix}` radio of the compact group `group_key`, found by path so the identical
+    /// segment keys of the Size and Align groups cannot be confused.
+    fn segment_element(rt: &rune::Runtime<App>, group_key: &str, ix: usize) -> rune::ElementInfo {
+        let group = element_with(rt, group_key);
+        let prefix = format!("{}/", group.path);
+        let key = format!("segment{ix}");
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.path.starts_with(&prefix) && e.key.as_deref() == Some(key.as_str()))
+            .unwrap_or_else(|| panic!("no {key} in {group_key}"))
+    }
+
+    #[test]
+    fn compact_align_glyph_bars_and_unselected_segments_are_pinned() {
+        // The glyph bars themselves, not just their parent box: three 2 pt bars (16/11/14 pt
+        // wide, 4 pt apart) flush left for Align left, centred for Align center and flush
+        // right for Align right. Swapping the left/right x computation in `align_glyph` (or
+        // losing a bar) fails here even though the parent box and the clicks stay green.
+        let mut rt = scene(|s| {
+            s.mode = Mode::Text;
+            s.theme = Theme::Plain;
+            s.drawer_open = false;
+        });
+        for (key, mode) in [
+            ("toolbar-align-glyph-left", 0usize),
+            ("toolbar-align-glyph-center", 1usize),
+            ("toolbar-align-glyph-right", 2usize),
+        ] {
+            let glyph = element_with(&rt, key);
+            let gr = glyph.rect;
+            assert!((gr[2] - 16.0).abs() <= 1.0 && (gr[3] - 10.0).abs() <= 1.0, "{key} glyph box is {gr:?}, not 16x10");
+            let prefix = format!("{}/", glyph.path);
+            let mut bars: Vec<rune::ElementInfo> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.path.starts_with(&prefix))
+                .collect();
+            bars.sort_by(|a, b| a.rect[1].partial_cmp(&b.rect[1]).unwrap_or(std::cmp::Ordering::Equal));
+            assert_eq!(bars.len(), 3, "the {key} glyph should draw three bars, got {} elements", bars.len());
+            for (row_i, bar) in bars.iter().enumerate() {
+                let r = bar.rect;
+                let want_w = [16.0, 11.0, 14.0][row_i];
+                assert!((r[2] - want_w).abs() <= 1.0, "{key} bar {row_i} is {r:?}, expected {want_w:.0} pt wide");
+                assert!((r[3] - 2.0).abs() <= 1.0, "{key} bar {row_i} is {r:?}, expected 2 pt tall");
+                assert!((r[1] - (gr[1] + row_i as f32 * 4.0)).abs() <= 1.0, "{key} bar {row_i} at {r:?} is not {} pt below the glyph top {gr:?}", row_i * 4);
+                let flush = match mode {
+                    0 => (r[0] - gr[0]).abs(),
+                    1 => ((r[0] + r[2] * 0.5) - (gr[0] + gr[2] * 0.5)).abs(),
+                    _ => ((r[0] + r[2]) - (gr[0] + gr[2])).abs(),
+                };
+                assert!(flush <= 1.0, "{key} bar {row_i} {r:?} is not flush for its alignment against glyph {gr:?} (off by {flush:.1} pt)");
+            }
+        }
+        // Hover/press overlays on the compact segments: the selected segment (Size M and
+        // Align left at rest) wears none, an unselected one answers both and picks on release.
+        assert_eq!(rt.state.text_opts.px, 32.0, "the scene should start at Size M");
+        assert_eq!(rt.state.text_opts.align, Align::Left, "the scene should start Align left");
+        let seg = segment_element(&rt, "toolbar-size", 1);
+        let at = (seg.rect[0] + seg.rect[2] * 0.5, seg.rect[1] + seg.rect[3] * 0.5);
+        rt.pointer_move(at.0, at.1);
+        settle(&mut rt);
+        settle(&mut rt);
+        assert_eq!(segment_element(&rt, "toolbar-size", 1).hover, 0.0, "the selected Size segment wears a hover overlay");
+        let seg = segment_element(&rt, "toolbar-size", 3);
+        let at = (seg.rect[0] + seg.rect[2] * 0.5, seg.rect[1] + seg.rect[3] * 0.5);
+        rt.pointer_move(at.0, at.1);
+        settle(&mut rt);
+        settle(&mut rt);
+        assert!(segment_element(&rt, "toolbar-size", 3).hover > 0.0, "an unselected Size segment does not answer hover");
+        rt.pointer_down(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(segment_element(&rt, "toolbar-size", 3).press > 0.0, "an unselected Size segment does not answer press");
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.text_opts.px, 72.0, "pressing the unselected XL Size segment did not pick it");
+
+        let seg = segment_element(&rt, "toolbar-align", 0);
+        let at = (seg.rect[0] + seg.rect[2] * 0.5, seg.rect[1] + seg.rect[3] * 0.5);
+        rt.pointer_move(at.0, at.1);
+        settle(&mut rt);
+        settle(&mut rt);
+        assert_eq!(segment_element(&rt, "toolbar-align", 0).hover, 0.0, "the selected Align segment wears a hover overlay");
+        let seg = segment_element(&rt, "toolbar-align", 2);
+        let at = (seg.rect[0] + seg.rect[2] * 0.5, seg.rect[1] + seg.rect[3] * 0.5);
+        rt.pointer_move(at.0, at.1);
+        settle(&mut rt);
+        settle(&mut rt);
+        assert!(segment_element(&rt, "toolbar-align", 2).hover > 0.0, "an unselected Align segment does not answer hover");
+        rt.pointer_down(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert!(segment_element(&rt, "toolbar-align", 2).press > 0.0, "an unselected Align segment does not answer press");
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.text_opts.align, Align::Right, "pressing the unselected Align right segment did not pick it");
     }
 }
