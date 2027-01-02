@@ -238,6 +238,163 @@ pub fn parse_status(frame: &[u8]) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tear_pbt::prelude::*;
+
+    // --- TEAR Pass 1a property tests (small ranges so edge cases collide often) ---
+
+    /// One small random bitmap: width 1..=64, height 1..=32, a few inked dots.
+    fn small_bitmap_gen() -> Gen<(usize, usize, Vec<(usize, usize)>)> {
+        gens::tuple((
+            gens::usize_range(1..=64),
+            gens::usize_range(1..=32),
+            gens::vec(gens::tuple((gens::usize_range(0..=63), gens::usize_range(0..=31))), 0..=8),
+        ))
+    }
+
+    fn bitmap_with_dots(width: usize, height: usize, dots: &[(usize, usize)]) -> Bitmap {
+        let mut b = Bitmap::blank_at(width, height);
+        for &(x, y) in dots {
+            b.set(x, y);
+        }
+        b
+    }
+
+    #[tear_pbt::test]
+    fn set_get_agree_on_small_bitmaps() {
+        property(small_bitmap_gen(), |_cx, (w, h, dots)| {
+            let mut b = Bitmap::blank_at(w, h);
+            for &(x, y) in &dots {
+                let (x, y) = (x % w, y % h);
+                b.set(x, y);
+                prop_assert!(b.get(x, y), "set then get must agree at ({x}, {y})");
+            }
+            prop_assert!(!b.get(w, 0), "out of width reads blank");
+            prop_assert!(!b.get(0, h), "out of height reads blank");
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn trimmed_never_grows_and_keeps_ink() {
+        property(small_bitmap_gen(), |_cx, (w, h, dots)| {
+            let keep = dots.len() % 5;
+            let b = bitmap_with_dots(w, h, &dots);
+            let t = b.trimmed(keep);
+            prop_assert!(t.height <= b.height, "trimmed must not grow: {} > {}", t.height, b.height);
+            prop_assert_eq!(t.width, b.width);
+            // Every inked pixel of the input survives, shifted by the trimmed top offset.
+            let wb = b.width_bytes();
+            let first_ink = (0..b.height).find(|y| b.data[y * wb..(y + 1) * wb].iter().any(|v| *v != 0));
+            if let Some(first) = first_ink {
+                let top = first.saturating_sub(keep);
+                for y in first..b.height {
+                    for x in 0..w {
+                        if b.get(x, y) {
+                            prop_assert!(t.get(x, y - top), "ink at ({x}, {y}) lost by trimming");
+                        }
+                    }
+                }
+            }
+            prop_assert_eq!(t.trimmed(keep).height, t.height, "trimming twice is a no-op");
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn trimmed_keep_zero_is_idempotent() {
+        property(small_bitmap_gen(), |_cx, (w, h, dots)| {
+            let b = bitmap_with_dots(w, h, &dots);
+            let once = b.trimmed(0);
+            prop_assert_eq!(once.trimmed(0), once, "trimmed(0) must be idempotent");
+        })
+        .check();
+    }
+
+    /// GS v 0 bands of a job: each must declare at most BAND_LINES lines and carry exactly
+    /// 8 header bytes plus lines * width_bytes payload. Returns the total content lines.
+    fn check_bands(cmds: &[Vec<u8>], wb: usize) -> usize {
+        let mut total = 0usize;
+        for c in cmds.iter().filter(|c| c.starts_with(&[0x1D, 0x76, 0x30])) {
+            prop_assert!(c.len() >= 8, "band header truncated");
+            let lines = u16::from_le_bytes([c[6], c[7]]) as usize;
+            prop_assert!(lines <= BAND_LINES, "band of {lines} lines exceeds {BAND_LINES}");
+            prop_assert_eq!(c.len(), 8 + lines * wb, "band length must match its header");
+            total += lines;
+        }
+        total
+    }
+
+    #[tear_pbt::test]
+    fn job_framing_is_activation_bands_stop() {
+        let density = gens::constant_from([Density::Light, Density::Medium, Density::Dark]);
+        let case = gens::tuple((small_bitmap_gen(), density));
+        property(case, |_cx, ((w, h, dots), density)| {
+            let b = bitmap_with_dots(w, h, &dots);
+            let cmds = job_with_feed(&b, density, 0);
+            prop_assert_eq!(cmds.first().map(Vec::as_slice), Some(&ENABLE[..]), "activation first");
+            prop_assert_eq!(cmds.get(1).map(Vec::as_slice), Some(&WAKE[..]), "wake second");
+            prop_assert_eq!(cmds.last().map(Vec::as_slice), Some(&STOP[..]), "stop last");
+            prop_assert_eq!(check_bands(&cmds, b.width_bytes()), b.height, "content lines must match height");
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn label_job_framing_has_no_density_command() {
+        property(small_bitmap_gen(), |_cx, (w, h, dots)| {
+            let b = bitmap_with_dots(w, h, &dots);
+            let cmds = label_job(&b, Density::Medium);
+            prop_assert_eq!(cmds.first().map(Vec::as_slice), Some(&ENABLE[..]), "activation first");
+            prop_assert_eq!(cmds.get(1).map(Vec::as_slice), Some(&WAKE[..]), "wake second");
+            prop_assert_eq!(cmds.last().map(Vec::as_slice), Some(&STOP[..]), "stop last");
+            prop_assert!(
+                !cmds.iter().any(|c| c.starts_with(&[0x10, 0xFF, 0x10, 0x00])),
+                "label jobs never emit a density command"
+            );
+            // Content bands carry the bitmap; one extra blank band follows, so only the
+            // content bands are summed against the height.
+            let wb = b.width_bytes();
+            let mut content_lines = 0usize;
+            let bands: Vec<&Vec<u8>> = cmds.iter().filter(|c| c.starts_with(&[0x1D, 0x76, 0x30])).collect();
+            for (i, c) in bands.iter().enumerate() {
+                prop_assert!(c.len() >= 8, "band header truncated");
+                let lines = u16::from_le_bytes([c[6], c[7]]) as usize;
+                prop_assert!(lines <= BAND_LINES, "band of {lines} lines exceeds {BAND_LINES}");
+                prop_assert_eq!(c.len(), 8 + lines * wb, "band length must match its header");
+                if i + 1 < bands.len() {
+                    content_lines += lines;
+                } else {
+                    prop_assert!(c[8..].iter().all(|v| *v == 0), "trailing band is blank");
+                }
+            }
+            prop_assert_eq!(content_lines, b.height, "content lines must match height");
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn parsers_never_panic_and_battery_stays_in_range() {
+        property(gens::bytes_len(0..=8), |_cx, frame| {
+            let _ = parse_status(&frame);
+            let _ = parse_battery(&frame);
+            let _ = parse_text(&frame);
+            if let Some(b) = parse_battery(&frame) {
+                prop_assert!(b <= 100, "battery parse above 100: {b}");
+            }
+            if let Status::Battery(b) = parse_status(&frame) {
+                prop_assert!(b <= 100, "battery status above 100: {b}");
+            }
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn kind_of_never_panics_on_arbitrary_names() {
+        property(gens::string_of(gens::char(), 0..=32), |_cx, name| {
+            let _ = kind_of(&name);
+        })
+        .check();
+    }
 
     #[test]
     fn a_job_starts_with_the_activation_and_ends_with_stop() {
